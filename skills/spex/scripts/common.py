@@ -21,6 +21,8 @@ from config import (
     get_project_storage,
     safe_update_toml,
 )
+from spec_artifacts import META_FILE as META_FILE
+from spec_artifacts import TODO_FILE as TODO_FILE
 from task_mode import SOFTWARE, TaskModeError, validate_task_mode
 
 logger = logging.getLogger("spex")
@@ -38,8 +40,6 @@ def setup_logging(verbose=False):
     return handler
 
 
-TODO_FILE = "todo.json"
-META_FILE = "meta.json"
 DEFAULT_SPEX_BRANCH_PREFIX = "spex/"
 TEMPLATE_DIR = "templates"
 EXAMPLES_TEMPLATE_DIR = "examples"
@@ -52,7 +52,7 @@ ICON_ARCHIVED = "\U0001f4e6"
 _SPEC_META_FIELD_ORDER = [
     "name", "workdir", "main_worktree", "remote_url", "branch",
     "user_name", "user_email", "created_at", "prompts", "description",
-    "spex_branch", "use_git_worktree", "spex_worktree", "task_mode", "version",
+    "spex_branch", "use_git_worktree", "spex_worktree", "task_mode", "version", "artifacts",
 ]
 
 
@@ -76,6 +76,7 @@ class SpecMeta:
     extras: dict = field(default_factory=dict)
     task_mode: str = SOFTWARE
     version: int = 1
+    artifacts: list = field(default_factory=list)
 
     def __post_init__(self):
         validate_task_mode(self.task_mode)
@@ -104,6 +105,8 @@ class SpecMeta:
         for key in _SPEC_META_FIELD_ORDER:
             value = getattr(self, key)
             if key in ("description", "spex_branch", "spex_worktree") and not value:
+                continue
+            if key == "artifacts" and value == []:
                 continue
             result[key] = value
         result.update(self.extras)
