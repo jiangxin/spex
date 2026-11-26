@@ -77,6 +77,17 @@ def _git(worktree: Path, *args: str) -> bytes:
     ).stdout
 
 
+def pin_repository_head(worktree: Path) -> str:
+    """Pin the full commit OID of the bound worktree's current HEAD."""
+    try:
+        actual_root = Path(os.fsdecode(_git(worktree, "rev-parse", "--show-toplevel").strip()))
+        if worktree.resolve() != actual_root.resolve():
+            raise ValueError("bound checkout is not a Git worktree root")
+        return _git(worktree, "rev-parse", "--verify", "HEAD^{commit}").strip().decode("ascii")
+    except (OSError, subprocess.CalledProcessError, ValueError) as exc:
+        raise ArtifactError(f"{worktree}: cannot pin repository HEAD: {exc}") from exc
+
+
 def _tree_entry(worktree: Path, oid: str, path: str) -> bytes:
     raw = _git(worktree, "ls-tree", "-z", oid, "--", path)
     fields, sep, name = raw.rstrip(b"\0").partition(b"\t")

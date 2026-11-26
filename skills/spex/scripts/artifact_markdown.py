@@ -148,8 +148,7 @@ def _iter_links(text: str, definitions: dict[str, str]):
             yield from _iter_links(label, definitions)
 
 
-def markdown_links(text: str) -> list[MarkdownLink]:
-    """Return inline and defined reference links in source order."""
+def _link_body_and_definitions(text: str) -> tuple[str, dict[str, str]]:
     definitions = {}
     body = _visible_markdown(text)
     for index, line in enumerate(body):
@@ -169,7 +168,15 @@ def markdown_links(text: str) -> list[MarkdownLink]:
             continue
         definitions.setdefault(_key(match[1]), destination)
         body[index] = body[destination_line] = ""
-    return list(_iter_links("\n".join(body), definitions))
+    return "\n".join(body), definitions
+
+
+def markdown_links(text: str, *, definition_source: str | None = None) -> list[MarkdownLink]:
+    """Return links in source order, with definitions from the containing document if supplied."""
+    body, definitions = _link_body_and_definitions(text)
+    if definition_source is not None:
+        _, definitions = _link_body_and_definitions(definition_source)
+    return list(_iter_links(body, definitions))
 
 
 def _heading_level(lines: list[str], index: int) -> int:

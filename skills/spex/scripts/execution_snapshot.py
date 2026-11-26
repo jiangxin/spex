@@ -10,7 +10,6 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from common import atomic_write_json
-from modify_publish import copy_managed_files
 from modify_stage import bundle_files, fingerprint, read_bundle_metadata
 from spec_artifacts import EXECUTIONS_DIR, META_FILE, VERSIONS_DIR
 
@@ -62,23 +61,55 @@ def resolve_execution_snapshot(spec_dir, task_id, metadata):
     if key not in bindings:
         return ExecutionSnapshot(spec_dir, None)
     record = bindings[key]
-    if not isinstance(record, dict) or not isinstance(record.get("commit_oid"), str) or not (
-        _OID.fullmatch(record["commit_oid"])
-    ):
+    if not isinstance(record, dict):
         raise ValueError(f"{spec_dir}: invalid execution binding for step {task_id}")
+    oid = record.get("commit_oid")
     identifier = record.get("snapshot")
-    directory = _location(spec_dir, identifier)
-    if not directory.exists():
-        previous = _location(spec_dir, identifier, legacy=True)
-        if previous.exists():
-            directory = previous
+    baseline = record.get("origin") == "pre-modification"
+    if not (baseline and oid is None) and (not isinstance(oid, str) or not _OID.fullmatch(oid)):
+        raise ValueError(f"{spec_dir}: invalid execution binding for step {task_id}")
+    if baseline and record.get("storage") != "execution":
+        from modify_publish import history_path
+
+        directory = history_path(spec_dir, record.get("version"))
+    else:
+        directory = _location(spec_dir, identifier)
+        if not baseline and not directory.exists():
+            previous = _location(spec_dir, identifier, legacy=True)
+            if previous.exists():
+                directory = previous
     _verify(directory, identifier)
-    return ExecutionSnapshot(directory, record["commit_oid"])
+    return ExecutionSnapshot(directory, oid)
+
+
+def baseline_execution_binding(files, version, commit_oid):
+    """Refer to an independent execution snapshot of the frozen baseline."""
+    return {
+        "snapshot": _digest(files), "commit_oid": commit_oid, "origin": "pre-modification",
+        "version": version, "storage": "execution",
+    }
+
+
+def preserve_baseline_execution(spec_dir, baseline, files, metadata):
+    """Install a baseline snapshot when the pending plan delegates tasks to it."""
+    identifier = _digest(files)
+    for record in execution_bindings(metadata).values():
+        if record.get("origin") == "pre-modification" and (
+            record.get("storage") == "execution" and record.get("snapshot") == identifier
+        ):
+            freeze_execution_snapshot(
+                spec_dir, baseline, record["commit_oid"], origin="pre-modification",
+            )
+            break
 
 
 def freeze_execution_snapshot(spec_dir, source, commit_oid, *, origin="execution"):
     """Install and verify an immutable snapshot before returning its binding record."""
-    if not isinstance(commit_oid, str) or not _OID.fullmatch(commit_oid):
+    from modify_publish import copy_managed_files
+
+    if not (origin == "pre-modification" and commit_oid is None) and (
+        not isinstance(commit_oid, str) or not _OID.fullmatch(commit_oid)
+    ):
         raise ValueError(f"{spec_dir}: expected a full Git commit OID, got {commit_oid!r}")
     files = fingerprint(source, bundle_files(source))
     identifier = _digest(files)

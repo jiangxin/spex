@@ -710,7 +710,7 @@ class TestModifyPlanOnlySop:
         _index(targeted, "Keep unaffected entries and their relative order")
         _index(phase7, "Refresh positions with")
         _index(phase7, "Preserve review recovery")
-        _index(phase7, "alter its contents or position")
+        _index(phase7, "keep its contents and position")
 
     def test_completed_review_slots_are_preserved(self):
         phase7 = _h3_section(_read(MODIFY_MD), "Phase 7: Update Development Steps")

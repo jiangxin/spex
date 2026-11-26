@@ -339,7 +339,9 @@ def owned_modify(spec_dir, monkeypatch, capsys):
     return json.loads(capsys.readouterr().out)["owner"]
 
 
-def test_modify_gate_leaves_pending_review_available(spec_dir, monkeypatch):
+def test_modify_selection_permits_pending_review_to_reach_publication_gate(
+    spec_dir, monkeypatch, capsys,
+):
     monkeypatch.setattr(create_helper, "resolve_spec_dir", lambda *_args, **_kwargs: spec_dir)
     todo = spec_dir / "todo.json"
     todo.write_text(json.dumps([
@@ -348,10 +350,15 @@ def test_modify_gate_leaves_pending_review_available(spec_dir, monkeypatch):
     ]), encoding="utf-8")
     before = fingerprint(spec_dir)
 
-    with pytest.raises(SystemExit, match="step-2 is pending review.*apply-one-step example"):
-        create_helper.main(["start-modify", "example"])
+    create_helper.main(["start-modify", "example"])
+    owner = json.loads(capsys.readouterr().out)["owner"]
+    monkeypatch.setenv(SESSION_ENV, owner)
+    with guard_spec(spec_dir, write=True) as active:
+        assert active["phase"] == "selected"
+    create_helper.main(["cancel-modify", "example"])
 
     assert fingerprint(spec_dir) == before
+    monkeypatch.delenv(SESSION_ENV)
     with guard_spec(spec_dir, write=True) as active:
         assert active is None
 

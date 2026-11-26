@@ -850,7 +850,7 @@ def _build_metadata(template_name, spec_name=None):
                         title = (task.get("commit_title") or "").strip()
                         phase = "review" if title else "implement"
                         checkout = bind_task(spec_dir, active, task_id, phase)
-                        if phase == "implement" and snapshot.commit_oid is None:
+                        if phase == "implement" and snapshot.directory == spec_dir:
                             snapshot = bind_execution_snapshot(
                                 spec_dir, task_id, checkout["base_head"],
                             )
@@ -917,7 +917,7 @@ def _build_spec_metadata(template_name, spec_name, spec_dir=None, *, staged=Fals
         modify = template_name in ("modify-spec", "modify-todo")
         manifest = (meta.artifacts if meta else []) if modify or snapshot else None
         design_dir = spec_dir
-        if snapshot and snapshot.commit_oid is not None:
+        if snapshot and snapshot.directory != spec_dir:
             design_dir = snapshot.directory
             manifest = load_meta(design_dir).artifacts
             metadata.update(

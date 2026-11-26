@@ -69,6 +69,19 @@ def _reference_content(spec_dir, artifacts, references, source):
             raise ArtifactError(f"{source}: {reference!r}: {exc}") from exc
 
 
+def task_design_sections(spec_dir, artifacts, details, *, source):
+    """Return the original paths and bodies in the task's reference scope."""
+    references = task_artifact_references(spec_dir, artifacts, details, source=source)
+    if not references:
+        return tuple((item.path, "", read_artifact(spec_dir, item)) for item in artifacts)
+    return tuple(
+        (path, fragment, body)
+        for (path, fragment, _), (_, body) in zip(
+            references, _reference_content(spec_dir, artifacts, references, source),
+        )
+    )
+
+
 def validate_task_references(
     spec_dir: Path, manifest: list, tasks: list[dict], *, current_only: bool = False,
 ) -> None:

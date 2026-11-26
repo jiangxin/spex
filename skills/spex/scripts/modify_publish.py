@@ -16,10 +16,12 @@ from common import (
     atomic_json_text,
     atomic_write_json,
     logger,
+    number_todo_items,
     parse_front_matter_description,
     wrap_text,
 )
 from config import get_project_context, load_config
+from execution_snapshot import preserve_baseline_execution
 from modify_stage import (
     bundle_files,
     discard_stage_copy,
@@ -29,8 +31,9 @@ from modify_stage import (
     staged_todo_path,
     verify_baseline,
 )
+from publication_bindings import publication_bindings
 from published_revision import finish_publication
-from repo_artifacts import bound_repository_worktree
+from repo_artifacts import bound_repository_worktree, pin_repository_head
 from spec_artifacts import (
     META_FILE,
     TODO_FILE,
@@ -119,12 +122,24 @@ def prepare_publication(spec_dir: Path, active: dict) -> PublicationPlan:
     version, proposed = _publication_metadata(baseline, candidate)
     artifacts = resolve_artifacts(candidate, proposed.get("artifacts", []))
     worktree = bound_repository_worktree(proposed, get_project_context())
-    oid = validate_document_links(candidate, artifacts, worktree=worktree)
+    oid = pin_repository_head(worktree) if worktree else None
     todo = validate_todo(staged_todo_path(candidate), allow_empty=False)
     previous = validate_todo(staged_todo_path(baseline))
     _verify_todo_progress(previous, todo)
     manifest = [asdict(item) for item in artifacts]
+    old_bindings = proposed.get("execution_bindings")
+    bindings = publication_bindings(
+        spec_dir, baseline, candidate, previous, todo,
+        baseline_files=live_files, version=version,
+        baseline_oid=active.get("baseline_repository_oid", oid), candidate_oid=oid,
+        worktree=worktree, candidate_manifest=manifest,
+    )
+    if bindings or old_bindings is not None:
+        proposed["execution_bindings"] = bindings
+    validate_document_links(candidate, artifacts, worktree=worktree, commit_oid=oid)
     validate_task_references(candidate, manifest, todo, current_only=True)
+    if (candidate / TODO_LOCK).exists():
+        number_todo_items(todo)
     proposed["artifacts"] = manifest
     description = parse_front_matter_description(read_artifact(candidate, artifacts[0]))
     if description:
@@ -281,13 +296,9 @@ def _start_publication(spec_dir, active, capture_branch):
     files = fingerprint(plan.candidate, bundle_files(plan.candidate))
     if files != plan.candidate_files:
         raise ValueError(f"staged candidate changed after validation: {plan.candidate}")
-    atomic_write_json(plan.candidate / META_FILE, plan.metadata)
-    atomic_write_json(plan.candidate / TODO_FILE, plan.todo)
     files = {**plan.candidate_files}
     for name, payload in ((META_FILE, plan.metadata), (TODO_FILE, plan.todo)):
         files[name] = hashlib.sha256(atomic_json_text(payload).encode("utf-8")).hexdigest()
-    if fingerprint(plan.candidate, bundle_files(plan.candidate)) != files:
-        raise ValueError(f"staged candidate changed after validation: {plan.candidate}")
     created_directories = {
         str(parent) for name in files for parent in PurePosixPath(name).parents
         if not (spec_dir / parent).exists()
@@ -300,7 +311,26 @@ def _start_publication(spec_dir, active, capture_branch):
         save_spec_versions=save_versions,
         created_directories=sorted(created_directories, key=lambda name: (-name.count("/"), name)),
         created_versions=created_versions,
+        candidate_files=plan.candidate_files,
+        candidate_normalization={META_FILE: plan.metadata, TODO_FILE: plan.todo},
     )
+
+
+def _normalize_publication_candidate(candidate, active):
+    # The durable intent permits either byte sequence after an interrupted write.
+    normalization = active.get("candidate_normalization")
+    if normalization is None:
+        return
+    before = active["candidate_files"]
+    after = active["publish_files"]
+    actual = fingerprint(candidate, bundle_files(candidate))
+    if actual.keys() != before.keys() or any(
+        digest not in (before[name], after[name]) for name, digest in actual.items()
+    ):
+        raise ValueError(f"staged candidate changed after publication intent: {candidate}")
+    for name, payload in normalization.items():
+        if actual[name] != after[name]:
+            atomic_write_json(candidate / name, payload)
 
 
 def _install_publication(spec_dir, active, candidate):
@@ -348,7 +378,9 @@ def publish(spec_dir, active, *, capture_branch, sync_branch, run_post_action, c
         return
     if active["phase"] not in ("publishing", "publish-hook", "publish-commit"):
         raise ValueError(f"{spec_dir}: cannot publish during modify phase {active['phase']}")
-    _, candidate = verify_baseline(spec_dir, active)
+    baseline, candidate = verify_baseline(spec_dir, active)
+    if active["phase"] == "publishing":
+        _normalize_publication_candidate(candidate, active)
     if fingerprint(candidate, bundle_files(candidate)) != active["publish_files"]:
         raise ValueError(f"staged candidate changed after publication intent: {candidate}")
     if not fresh:
@@ -359,6 +391,9 @@ def publish(spec_dir, active, *, capture_branch, sync_branch, run_post_action, c
             commit_oid=active.get("repository_oid"),
         )
     if active["phase"] == "publishing":
+        preserve_baseline_execution(
+            spec_dir, baseline, active["baseline_files"], read_bundle_metadata(candidate),
+        )
         active = _install_publication(spec_dir, active, candidate)
     if fingerprint(spec_dir, bundle_files(spec_dir)) != active["publish_files"]:
         raise ValueError(f"live specification changed after installation: {spec_dir}")

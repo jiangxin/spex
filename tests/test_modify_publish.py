@@ -148,12 +148,18 @@ def test_publication_retains_progress_without_repeating_hook(owned_draft, monkey
 
 
 def test_staged_finalize_without_numbered_snapshots(owned_draft, monkeypatch):
+    from execution_snapshot import resolve_execution_snapshot
+
     live, _, finalize = owned_draft
     monkeypatch.setattr(modify_publish, "load_config", lambda: {"save_spec_versions": False})
     finalize()
     assert read_session(live) is None
     assert not (live / "versions").exists()
-    assert json.loads((live / "meta.json").read_text())["version"] == 2
+    metadata = json.loads((live / "meta.json").read_text())
+    assert metadata["version"] == 2
+    historical = resolve_execution_snapshot(live, 1, metadata)
+    assert historical.directory.parent == live / ".executions"
+    assert (historical.directory / "spec.md").read_text() == "# Original"
 
 
 @pytest.mark.parametrize("phase", ["publish-hook", "published"])
@@ -267,6 +273,295 @@ def test_recover_after_publication_boundary(owned_draft, monkeypatch, save_versi
     assert read_session(live) is None
 
 
+def _open_modify(live, monkeypatch, capsys):
+    import create_helper
+
+    monkeypatch.setattr(create_helper, "_modify_spec_dir", lambda _name: live)
+    monkeypatch.setattr(create_helper, "resolve_spec_dir", lambda _name: live)
+    create_helper.main(["start-modify", live.name])
+    monkeypatch.setenv(SESSION_ENV, json.loads(capsys.readouterr().out)["owner"])
+    create_helper.main(["begin-modify", live.name, "--staged"])
+    path = json.loads(capsys.readouterr().out)["staging_path"]
+    return live / path
+
+
+@pytest.mark.parametrize("change", ["anchor", "move"])
+def test_pending_review_design_gate_releases_modify_and_preserves_history(
+    draft, monkeypatch, capsys, change,
+):
+    import create_helper
+    from execution_snapshot import resolve_execution_snapshot
+
+    live, _ = draft
+    old_text = '<a id="original"></a>\n## Original\nReviewed behavior'
+    (live / "spec.md").write_text(old_text, encoding="utf-8")
+    todo_path = live / "todo.json"
+    tasks = json.loads(todo_path.read_text())
+    tasks[1]["commit_title"] = "182938ab: implement behavior"
+    tasks[1]["details"] = "[Design](spec.md#original)"
+    todo_path.write_text(json.dumps(tasks), encoding="utf-8")
+    old = fingerprint(live, bundle_files(live))
+
+    def edit(candidate):
+        source = candidate / "spec.md"
+        if change == "anchor":
+            source.write_text(old_text.replace('id="original"', 'id="new"'), encoding="utf-8")
+        else:
+            source.rename(candidate / "moved.md")
+            meta = json.loads((candidate / "meta.json").read_text())
+            meta["artifacts"] = [{**asdict(DEFAULT_MAIN), "path": "moved.md"}]
+            (candidate / "meta.json").write_text(json.dumps(meta), encoding="utf-8")
+
+    candidate = _open_modify(live, monkeypatch, capsys)
+    edit(candidate)
+    with pytest.raises(SystemExit, match=r"step-2 is pending review.*?/spex apply-one-step spec"):
+        create_helper.main(["finalize-modify", live.name])
+    assert read_session(live) is None
+    assert not candidate.exists()
+    assert fingerprint(live, bundle_files(live)) == old
+
+    monkeypatch.delenv(SESSION_ENV)
+    tasks[1]["completed_at"] = "review recovered"
+    todo_path.write_text(json.dumps(tasks), encoding="utf-8")
+    candidate = _open_modify(live, monkeypatch, capsys)
+    edit(candidate)
+    create_helper.main(["finalize-modify", live.name])
+    metadata = json.loads((live / "meta.json").read_text())
+    assert metadata["version"] == 2
+    assert json.loads(todo_path.read_text()) == tasks
+    binding = metadata["execution_bindings"]["2"]
+    assert binding["origin"] == "pre-modification" and binding["version"] == 1
+    historical = resolve_execution_snapshot(live, 2, metadata)
+    assert (historical.directory / "spec.md").read_text() == old_text
+
+
+def test_unchanged_pending_review_dependencies_allow_publication(draft, monkeypatch, capsys):
+    import create_helper
+
+    live, _ = draft
+    (live / "spec.md").write_text(
+        '<a id="kept"></a>\n## Bound section\nPreserved\n\n## Other\nOld',
+    )
+    todo = live / "todo.json"
+    tasks = json.loads(todo.read_text())
+    tasks[1]["commit_title"] = "182938ab: implement behavior"
+    tasks[1]["details"] = "[Design](spec.md#kept)"
+    todo.write_text(json.dumps(tasks))
+    candidate = _open_modify(live, monkeypatch, capsys)
+    spec = candidate / "spec.md"
+    spec.write_text(spec.read_text().replace("Old", "Revised"))
+    create_helper.main(["finalize-modify", live.name])
+    assert json.loads(todo.read_text()) == tasks
+    assert "Revised" in (live / "spec.md").read_text()
+    assert "2" in json.loads((live / "meta.json").read_text())["execution_bindings"]
+
+
+@pytest.mark.parametrize("pending_review", [False, True])
+def test_nested_design_change_affects_binding_even_when_anchor_stays(
+    draft, monkeypatch, capsys, pending_review,
+):
+    import create_helper
+    from execution_snapshot import bind_execution_snapshot
+
+    live, _ = draft
+    documents = {
+        "design/scope.md": (
+            '<a id="scope"></a>\n## Scope\n[Contract][dependency]\n'
+            '\n## Definitions\n[dependency]: nested/data.md#contract'
+        ),
+        "design/nested/data.md": '<a id="contract"></a>\n## Contract\n[Runtime](ops.md#runtime)',
+        "design/nested/ops.md": (
+            '<a id="runtime"></a>\n## Runtime\nUse a short deadline.\n'
+            '[Scope](../scope.md#scope)\n\n## Unrelated\nOther notes.'
+        ),
+    }
+    artifacts = [asdict(DEFAULT_MAIN)]
+    for name, text in documents.items():
+        path = live / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+        artifacts.append({**asdict(DEFAULT_MAIN), "path": name, "role": "supporting"})
+    metadata = live / "meta.json"
+    metadata.write_text(json.dumps({"artifacts": artifacts}), encoding="utf-8")
+    todo = live / "todo.json"
+    tasks = json.loads(todo.read_text())
+    tasks[1]["details"] = "[Scope](design/scope.md#scope)"
+    if pending_review:
+        tasks[1]["commit_title"] = "182938ab: implement behavior"
+    todo.write_text(json.dumps(tasks), encoding="utf-8")
+    if not pending_review:
+        bind_execution_snapshot(live, 2, "a" * 40)
+    candidate = _open_modify(live, monkeypatch, capsys)
+    runtime = candidate / "design/nested/ops.md"
+    runtime.write_text(runtime.read_text().replace("short deadline", "long deadline"))
+    finalize = ["finalize-modify", live.name]
+
+    if pending_review:
+        with pytest.raises(SystemExit, match="step-2 is pending review.*referenced design changed"):
+            create_helper.main(finalize)
+        assert "short deadline" in (live / "design/nested/ops.md").read_text()
+    else:
+        create_helper.main(finalize)
+        assert "2" not in json.loads(metadata.read_text())["execution_bindings"]
+        assert "long deadline" in (live / "design/nested/ops.md").read_text()
+
+
+@pytest.mark.parametrize("edit", ["insert", "delete"])
+def test_publication_invalidates_ambiguous_duplicate_task_bindings(
+    draft, capsys, monkeypatch, edit,
+):
+    import create_helper
+    from execution_snapshot import bind_execution_snapshot
+
+    live, _ = draft
+    todo = live / "todo.json"
+    tasks = json.loads(todo.read_text())
+    tasks.append({**tasks[1], "id": 3})
+    todo.write_text(json.dumps(tasks), encoding="utf-8")
+    bind_execution_snapshot(live, 2, "a" * 40)
+    bind_execution_snapshot(live, 3, "b" * 40)
+    candidate = _open_modify(live, monkeypatch, capsys)
+    if edit == "delete":
+        del tasks[1]
+    else:
+        todo_helper.cmd_transaction(candidate / "todo.json", "start")
+        tasks.insert(1, {key: value for key, value in tasks[1].items() if key != "id"})
+    (candidate / "todo.json").write_text(json.dumps(tasks), encoding="utf-8")
+    create_helper.main(["finalize-modify", live.name])
+
+    metadata = json.loads((live / "meta.json").read_text())
+    assert set(metadata["execution_bindings"]) == {"1"}
+
+
+@pytest.mark.parametrize("edit_task", [False, True])
+def test_publication_reconciles_renumbered_bindings_after_interrupted_normalization(
+    draft, monkeypatch, capsys, edit_task,
+):
+    import create_helper
+    from execution_snapshot import bind_execution_snapshot
+
+    live, _ = draft
+    oid = "a" * 40
+    original = bind_execution_snapshot(live, 2, oid)
+    original_binding = json.loads((live / "meta.json").read_text())["execution_bindings"]["2"]
+    candidate = _open_modify(live, monkeypatch, capsys)
+    todo = candidate / "todo.json"
+    todo_helper.cmd_transaction(todo, "start")
+    tasks = json.loads(todo.read_text())
+    inserted = {**tasks[1], "name": "Inserted", "details": "Independent acceptance"}
+    del inserted["id"]
+    tasks.insert(1, inserted)
+    if edit_task:
+        tasks[2]["details"] = "New requirements for this task"
+    todo.write_text(json.dumps(tasks))
+    write = modify_publish.atomic_write_json
+
+    def interrupt_after_metadata(path, data):
+        write(path, data)
+        if path == candidate / "meta.json":
+            raise KeyboardInterrupt
+
+    with monkeypatch.context() as patch:
+        patch.setattr(modify_publish, "atomic_write_json", interrupt_after_metadata)
+        with pytest.raises(KeyboardInterrupt):
+            create_helper.main(["finalize-modify", live.name])
+    assert read_session(live)["phase"] == "publishing"
+    assert "2" in json.loads((live / "meta.json").read_text())["execution_bindings"]
+    create_helper.main(["resume-modify", live.name])
+    bindings = json.loads((live / "meta.json").read_text())["execution_bindings"]
+    assert "2" not in bindings
+    assert bindings.get("3") == (None if edit_task else original_binding)
+    assert original.directory.exists()
+    published_tasks = json.loads((live / "todo.json").read_text())
+    assert published_tasks == [{**task, "id": index} for index, task in enumerate(tasks, 1)]
+
+
+@pytest.mark.slow
+def test_publication_rebinds_abandoned_task_after_git_change_and_can_rollback(
+    draft, monkeypatch, capsys,
+):
+    import apply_commit
+    import apply_recovery
+    import apply_session
+    import create_helper
+    import prompt
+    from execution_snapshot import resolve_execution_snapshot
+    from repo_artifacts import resolve_repo_reference
+
+    live, _ = draft
+    repo = live.with_name("repo")
+    repo.mkdir()
+
+    def git(*args):
+        return subprocess.check_output(["git", "-C", str(repo), *args], text=True).strip()
+
+    git("init")
+    git("config", "user.name", "Bindings Test")
+    git("config", "user.email", "test@example.invalid")
+    reference = repo / "design.md"
+    reference.write_text("Repository version A")
+    git("add", "design.md")
+    git("commit", "-m", "Design A")
+    first_oid = git("rev-parse", "HEAD")
+    ctx = SimpleNamespace(
+        top_workdir=repo, cwd=repo, is_related_to=lambda _meta: True,
+        config={}, spex_root=str(live.parent),
+    )
+    for module in (apply_commit, modify_publish):
+        monkeypatch.setattr(module, "get_project_context", lambda: ctx)
+    monkeypatch.setattr("config.get_project_context", lambda: ctx)
+    monkeypatch.setattr(prompt, "resolve_spec_dir", lambda _name: live)
+    monkeypatch.setattr("hooks.run_post_action", lambda *_args, **_kwargs: None)
+    meta = live / "meta.json"
+    meta.write_text(json.dumps({"workdir": str(repo)}))
+    (live / "spec.md").write_text("# Design\n[Repository](spex-repo:/design.md)")
+
+    def execute():
+        monkeypatch.setenv(SESSION_ENV, apply_session.start(live)["owner"])
+        return prompt._build_metadata("apply-one-task", live.name)
+
+    assert execute()["execution_repository_oid"] == first_oid
+    old_metadata = meta.read_bytes()
+    assert apply_recovery.recover(live, abandon=True) == {"abandoned": True}
+    monkeypatch.delenv(SESSION_ENV)
+
+    candidate = _open_modify(live, monkeypatch, capsys)
+    reference.write_text("Repository version B")
+    git("add", "design.md")
+    git("commit", "-m", "Design B")
+    second_oid = git("rev-parse", "HEAD")
+
+    def interrupt(*_args, **_kwargs):
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patch:
+        patch.setattr(modify_publish, "_run_publication_hook", interrupt)
+        with pytest.raises(KeyboardInterrupt):
+            create_helper.main(["finalize-modify", live.name])
+    assert read_session(live)["phase"] == "publish-hook"
+    published = json.loads(meta.read_bytes())
+    assert "2" not in published["execution_bindings"]
+    assert published["execution_bindings"]["1"]["commit_oid"] == first_oid
+    create_helper.main(["rollback-modify", live.name])
+    assert meta.read_bytes() == old_metadata
+    assert not candidate.exists()
+    restored = resolve_execution_snapshot(live, 2, json.loads(old_metadata))
+    assert resolve_repo_reference(
+        "spex-repo:/design.md", repo, commit_oid=restored.commit_oid,
+    ).content == b"Repository version A"
+
+    monkeypatch.delenv(SESSION_ENV)
+    _open_modify(live, monkeypatch, capsys)
+    create_helper.main(["finalize-modify", live.name])
+    assert "2" not in json.loads(meta.read_bytes())["execution_bindings"]
+    monkeypatch.delenv(SESSION_ENV)
+    assert execute()["execution_repository_oid"] == second_oid
+    fresh = resolve_execution_snapshot(live, 2, json.loads(meta.read_bytes()))
+    assert resolve_repo_reference(
+        "spex-repo:/design.md", repo, commit_oid=fresh.commit_oid,
+    ).content == b"Repository version B"
+
+
 def test_publication_plan_validates_moves_and_normalizes_candidate(draft):
     live, stage = draft
     candidate, active = stage()
@@ -284,7 +579,9 @@ def test_publication_plan_validates_moves_and_normalizes_candidate(draft):
     (candidate / "todo.json").write_text(json.dumps(tasks), encoding="utf-8")
 
     plan = prepare_publication(live, active)
-    assert plan.version == 1 and plan.metadata == {**metadata, "description": "Updated"}
+    assert plan.version == 1 and plan.metadata["description"] == "Updated"
+    assert plan.metadata["artifacts"] == metadata["artifacts"]
+    assert plan.metadata["execution_bindings"]["1"]["origin"] == "pre-modification"
     assert plan.todo == tasks
     assert set(plan.candidate_files) == {"notes/entry.md", "meta.json", "todo.json"}
     assert fingerprint(live, bundle_files(live)) == active["baseline_files"]
@@ -359,11 +656,14 @@ def test_publish_rejects_candidate_drift_before_install(owned_draft, monkeypatch
         monkeypatch.setattr(modify_publish, "atomic_write_json", edit_during_json_write)
     before = read_session(live)
 
-    with pytest.raises(SystemExit, match="staged candidate changed after validation"):
+    with pytest.raises(SystemExit, match="staged candidate changed after"):
         finalize()
 
     assert fingerprint(live, bundle_files(live)) == original
-    assert read_session(live) == before
+    if boundary == "after-validation":
+        assert read_session(live) == before
+    else:
+        assert read_session(live)["phase"] == "publishing"
     assert not (live / "versions").exists()
     assert document.read_text(encoding="utf-8") == broken
 

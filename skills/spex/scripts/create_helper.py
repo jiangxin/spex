@@ -20,14 +20,13 @@ from common import (
     SpecMeta,
     atomic_write_json,
     get_spex_root,
-    load_and_validate_todo_json,
     load_meta,
     logger,
     resolve_spec_dir,
     strip_date_prefix,
     wrap_text,
 )
-from repo_artifacts import bound_git_environment
+from repo_artifacts import bound_git_environment, bound_repository_worktree, pin_repository_head
 from spec_artifacts import (
     DEFAULT_MAIN,
     META_FILE,
@@ -74,17 +73,6 @@ def _start_modify(args):
         backup = spec_dir / TODO_LOCK
         if backup.exists() or backup.is_symlink():
             sys.exit(f"Unfinished todo transaction: {backup}")
-        todo = spec_dir / TODO_FILE
-        if todo.exists() or todo.is_symlink():
-            for index, item in enumerate(load_and_validate_todo_json(todo, allow_empty=True), 1):
-                if (
-                    isinstance(item, dict) and item.get("commit_title")
-                    and not item.get("completed_at")
-                ):
-                    sys.exit(
-                        f"{spec_dir.name}: step-{index} is pending review. "
-                        f"Resume with /spex apply-one-step {spec_dir.name} before modifying.",
-                    )
         record = start_session(spec_dir, "modify", phase="selected")
         print(json.dumps({"owner": record["owner"]}))
 
@@ -157,12 +145,19 @@ def _do_modify_session(args):
 
 
 def _prepare_staged_modify(spec_dir, active, request):
-    from modify_stage import materialize, read_staged_meta, verify_baseline
+    from config import get_project_context
+    from modify_stage import materialize, read_bundle_metadata, read_staged_meta, verify_baseline
 
     phase = active.get("phase")
     owner = active["owner"]
     if phase == "selected":
-        active = update_session(spec_dir, owner, phase="stage-copy", staged=True)
+        repository = bound_repository_worktree(
+            read_bundle_metadata(spec_dir), get_project_context(),
+        )
+        oid = pin_repository_head(repository) if repository else None
+        active = update_session(
+            spec_dir, owner, phase="stage-copy", staged=True, baseline_repository_oid=oid,
+        )
         phase = "stage-copy"
     if not active.get("staged") or phase not in (
         "stage-copy", "stage-ready", "stage-request-saving", "editing",
@@ -1213,7 +1208,8 @@ def _recover_modify(args, *, rollback=False):
 
 
 def _finalize_staged(spec_dir, args, active, *, recover=False):
-    from modify_publish import publish
+    from modify_publish import publish, rollback
+    from publication_bindings import PendingReviewDesignError
 
     args.event_type = "modify"
 
@@ -1232,6 +1228,9 @@ def _finalize_staged(spec_dir, args, active, *, recover=False):
             sync_branch=sync_staged_branch_description,
             run_post_action=run_hook, commit_todo=commit_todo,
         )
+    except PendingReviewDesignError as exc:
+        rollback(spec_dir, active, restore_branch=sync_staged_branch_description)
+        sys.exit(str(exc))
     except (OSError, RuntimeError, ValueError, subprocess.CalledProcessError) as exc:
         if recover:
             raise

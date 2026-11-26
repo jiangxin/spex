@@ -230,7 +230,7 @@ def test_execute_fails_before_rendering_if_snapshot_cannot_be_written(
     def fail(*_args, **_kwargs):
         raise OSError("snapshot storage is unavailable")
 
-    monkeypatch.setattr("execution_snapshot.copy_managed_files", fail)
+    monkeypatch.setattr("modify_publish.copy_managed_files", fail)
     with pytest.raises(SystemExit, match="snapshot storage is unavailable"):
         prompt.main(["apply-one-task", "example", "--json"])
     assert capsys.readouterr().out == ""

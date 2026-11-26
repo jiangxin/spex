@@ -45,8 +45,6 @@ $spex_skill_dir/scripts/spex list --read-only --json -- "<probe>"
 $spex_skill_dir/scripts/spex create-helper start-modify "$spec_name"
 ```
 
-- If the helper reports a step pending review, it acquired no session.
-  Report its `/spex apply-one-step` command and STOP.
 - On exit 0 bind `$modify_owner` from JSON `owner`. STOP on other failures.
   Prefix each spec-specific CLI call through Phase 8 with
   `SPEX_SPEC_SESSION="$modify_owner"`, including image and todo helpers.
@@ -137,10 +135,9 @@ SPEX_SPEC_SESSION="$modify_owner" $spex_skill_dir/scripts/spex prompt modify-tod
     shifts a completed step is unsafe, including a rebuild that would
     remove unfinished entries before it. Use targeted edits that keep
     those positions, or stop before editing if none fit.
-  - Preserve review recovery: if a step with `commit_title` and no
-    `completed_at` appears despite the Phase 2 gate, STOP before editing
-    the list. An edit must never alter its contents or position. Report
-    the step and retain the owned session for recovery.
+  - Preserve review recovery: for each step with `commit_title` and no
+    `completed_at`, keep its contents and position. Phase 8 checks
+    whether the revised design affects the pending review.
   - Small batches: each new step is a minimal, independently verifiable
     increment. Steps that produce commits are independently committable.
   - Self-contained: production code + tests in same step — never split
@@ -188,6 +185,9 @@ SPEX_SPEC_SESSION="$modify_owner" $spex_skill_dir/scripts/spex create-helper fin
 - If `todo.json.lock` exists in the candidate, the helper commits after post-action.
 - Exit `0` releases ownership. Proceed to Phase 9.
 - Exit `1` -> report the failure and inspect the session phase.
+  If publication rejected a pending-review design change and released
+  the session, use its `/spex apply-one-step` command to report how to
+  recover the review, then STOP. Retry modify from the resulting baseline.
   In `editing`, correct validation errors in the candidate and retry
   finalization. Use Phase 7 for todo fixes. Once publication starts,
   follow the staged recovery reference.
