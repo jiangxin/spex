@@ -121,7 +121,7 @@ class TestDiscardIncompleteSpec:
         spec = specs / "2026-05-20-14-30-done"
         spec.mkdir()
         (spec / "spec.md").write_text("# ok\n", encoding="utf-8")
-        with pytest.raises(ValueError, match="spec.md already exists"):
+        with pytest.raises(ValueError, match="main document already exists"):
             discard_incomplete_spec(spec, specs_dir=specs)
         assert spec.is_dir()
 
@@ -138,6 +138,24 @@ class TestDiscardIncompleteSpec:
         with pytest.raises(ValueError, match="not a prepare-spec stub"):
             discard_incomplete_spec(stub, specs_dir=specs)
         assert stub.is_dir()
+
+    @pytest.mark.parametrize("version, main", [(1, "design/entry.md"), (2, "spec.md")])
+    def test_preserves_damaged_registered_spec(self, tmp_path, version, main):
+        spec = tmp_path / "specs" / "2026-05-20-14-30-registered"
+        spec.mkdir(parents=True)
+        meta = spec / "meta.json"
+        original = json.dumps({
+            "version": version,
+            "artifacts": [{
+                "path": main, "role": "main", "kind": "specification", "format": "markdown",
+            }],
+        })
+        meta.write_text(original, encoding="utf-8")
+        assert create_helper.is_incomplete_spec_dir(spec)
+        assert not create_helper.is_incomplete_spec_stub(spec, specs_dir=spec.parent)
+        with pytest.raises(ValueError, match="not a prepare-spec stub"):
+            create_helper.discard_incomplete_spec(spec, specs_dir=spec.parent)
+        assert meta.read_text(encoding="utf-8") == original
 
     def test_refuses_outside_specs_dir(self, tmp_path):
         from create_helper import discard_incomplete_spec

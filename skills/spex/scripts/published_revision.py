@@ -10,9 +10,10 @@ import shutil
 from contextlib import contextmanager
 
 from common import atomic_write_json
+from spec_artifacts import resolve_artifacts
 
 CREATE_PENDING = "create-pending.json"
-BUNDLE_FILES = ("spec.md", "meta.json", "todo.json")
+BUNDLE_FILES = ("meta.json", "todo.json")
 
 
 class PublicationBusyError(OSError):
@@ -56,6 +57,12 @@ def fingerprint(directory):
     if directory.is_symlink() or not directory.is_dir():
         raise ValueError(f"Expected a revision directory: {directory}")
     result = {name: _file_digest(directory / name) for name in BUNDLE_FILES}
+    try:
+        metadata = json.loads((directory / "meta.json").read_text(encoding="utf-8"))
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"Revision metadata does not match JSON: {directory}") from exc
+    for artifact in resolve_artifacts(directory, metadata.get("artifacts", [])):
+        result[artifact.path] = _file_digest(directory / artifact.path)
     assets = directory / "assets"
     if assets.is_symlink() or (assets.exists() and not assets.is_dir()):
         raise ValueError(f"Expected a revision assets directory: {assets}")

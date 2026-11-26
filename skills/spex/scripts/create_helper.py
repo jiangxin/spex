@@ -20,11 +20,13 @@ from common import (
     SpecMeta,
     atomic_write_json,
     get_spex_root,
+    load_meta,
     logger,
     resolve_spec_dir,
     strip_date_prefix,
     wrap_text,
 )
+from spec_artifacts import DEFAULT_MAIN, ArtifactError, manifest_entries, read_main_artifact
 from task_mode import SOFTWARE, TASK_MODES, template_filename
 
 SPEC_NAME_PATTERN = re.compile(r"^\d{4}-\d{2}-\d{2}-\d{2}-\d{2}-[a-z0-9][a-z0-9-]*$")
@@ -239,13 +241,18 @@ def create_spec(spec, specs_dir, auto_prefix=True):
 
 
 def is_incomplete_spec_dir(spec_dir: Path) -> bool:
-    """True when a directory exists but has no ``spec.md`` yet.
+    """True when a directory exists but has no main document yet.
 
     Prefer :func:`is_incomplete_spec_stub` before deleting; this helper only
-    answers whether ``spec.md`` is missing.
+    answers whether the main document is missing.
     """
     path = Path(spec_dir)
-    return path.is_dir() and not (path / "spec.md").is_file()
+    if not path.is_dir():
+        return False
+    meta = load_meta(path)
+    main = manifest_entries(meta.artifacts if meta else [])[0]
+    main_path = path / main.path
+    return not (main_path.exists() or main_path.is_symlink())
 
 
 def is_incomplete_spec_stub(
@@ -255,11 +262,11 @@ def is_incomplete_spec_stub(
     """True for a prepare-spec stub that is safe to discard.
 
     Requires a dated spec directory name, no ``spec.md``, and either an empty
-    directory or only stub allowlist files with ``meta.json`` present. When
+    directory or only stub allowlist files with prepare-stage metadata. When
     ``specs_dir`` is set, the path must be a direct child of that directory.
     """
     path = Path(spec_dir)
-    if path.is_symlink() or not path.is_dir() or (path / "spec.md").is_file():
+    if path.is_symlink() or not is_incomplete_spec_dir(path):
         return False
     if not SPEC_NAME_PATTERN.match(path.name):
         return False
@@ -273,8 +280,13 @@ def is_incomplete_spec_stub(
         return True
     from debug_log import spec_logs_only
 
-    meta = path / "meta.json"
-    return meta.is_file() and not meta.is_symlink() and spec_logs_only(
+    meta_path = path / "meta.json"
+    if not meta_path.is_file() or meta_path.is_symlink():
+        return False
+    meta = load_meta(path)
+    if meta is None or meta.version != 1 or manifest_entries(meta.artifacts) != (DEFAULT_MAIN,):
+        return False
+    return spec_logs_only(
         [entry for entry in entries if entry.name != "meta.json"],
     )
 
@@ -294,9 +306,9 @@ def discard_incomplete_spec(
         return False
     if not path.is_dir():
         raise ValueError(f"Not a spec directory: {path}")
-    if (path / "spec.md").is_file():
+    if not is_incomplete_spec_dir(path):
         raise ValueError(
-            f"Refusing to discard '{path.name}': spec.md already exists"
+            f"Refusing to discard '{path.name}': main document already exists"
         )
     if not is_incomplete_spec_stub(path, specs_dir=specs_dir):
         raise ValueError(
@@ -695,11 +707,7 @@ def _sync_modified_description(
 
 def _do_post_action(args, *, spec_dir=None, before_notify=None):
     """Validate todo.json and trigger post-action hook."""
-    from common import (
-        SpecMeta,
-        load_meta,
-        parse_front_matter_description,
-    )
+    from common import parse_front_matter_description
     from config import get_project_context
     from todo_helper import validate_todo
 
@@ -713,14 +721,16 @@ def _do_post_action(args, *, spec_dir=None, before_notify=None):
     data = validate_todo(json_path, allow_empty=False)
     logger.info(f"OK: {len(data)} step(s) validated.")
 
-    # Update description from spec.md front-matter
-    spec_path = spec_dir / "spec.md"
-    if spec_path.is_file():
-        spec_content = spec_path.read_text(encoding="utf-8")
+    # Synchronize the main document's description.
+    meta_data = load_meta(spec_dir)
+    try:
+        spec_content = read_main_artifact(spec_dir, meta_data.artifacts if meta_data else [])
+    except ArtifactError as exc:
+        sys.exit(str(exc))
+    if spec_content is not None:
         desc = parse_front_matter_description(spec_content)
         if desc:
             meta_path = spec_dir / "meta.json"
-            meta_data = load_meta(spec_dir)
             description = wrap_text(desc)
             if args.event_type == "modify":
                 if meta_data is None:

@@ -98,8 +98,8 @@ def read_artifact(spec_dir: Path, artifact: Artifact) -> str:
     return _read_document(path, artifact)
 
 
-def resolve_artifacts(spec_dir: Path, manifest: list) -> tuple[Artifact, ...]:
-    """Return the main entry first, followed by supporting entries in manifest order."""
+def manifest_entries(manifest: list) -> tuple[Artifact, ...]:
+    """Normalize entries in main-first order without opening documents."""
     if not isinstance(manifest, list):
         raise ArtifactError("meta.json: artifacts must be an array")
     parsed = [_parse_entry(entry) for entry in manifest]
@@ -117,6 +117,12 @@ def resolve_artifacts(spec_dir: Path, manifest: list) -> tuple[Artifact, ...]:
         if artifact.path in paths:
             raise ArtifactError(f"Duplicate artifact path: {artifact.path}")
         paths.add(artifact.path)
+    return artifacts
+
+
+def resolve_artifacts(spec_dir: Path, manifest: list) -> tuple[Artifact, ...]:
+    """Resolve and validate all Markdown documents in the manifest."""
+    artifacts = manifest_entries(manifest)
     files = {}
     for artifact in artifacts:
         path, info = _locate_artifact(spec_dir, artifact)
@@ -128,3 +134,14 @@ def resolve_artifacts(spec_dir: Path, manifest: list) -> tuple[Artifact, ...]:
         files[identity] = artifact.path
         _read_document(path, artifact)
     return artifacts
+
+
+def read_main_artifact(spec_dir: Path, manifest: list) -> str | None:
+    """Read the main document, allowing a missing implicit document in legacy stubs."""
+    main, *_ = manifest_entries(manifest)
+    try:
+        return read_artifact(spec_dir, main)
+    except ArtifactError as exc:
+        if manifest == [] and isinstance(exc.__cause__, FileNotFoundError):
+            return None
+        raise

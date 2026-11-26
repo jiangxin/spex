@@ -23,6 +23,7 @@ from config import (
 )
 from spec_artifacts import META_FILE as META_FILE
 from spec_artifacts import TODO_FILE as TODO_FILE
+from spec_artifacts import read_main_artifact
 from task_mode import SOFTWARE, TaskModeError, validate_task_mode
 
 logger = logging.getLogger("spex")
@@ -189,7 +190,7 @@ class Spec:
 
     @property
     def description(self) -> str:
-        """Return meta description, falling back to spec.md front-matter."""
+        """Return meta description, falling back to main document front matter."""
         if self.meta.description:
             return self.meta.description
         return parse_front_matter_description(self.spec_content or "")
@@ -209,14 +210,8 @@ class Spec:
 
     @property
     def spec_content(self) -> str | None:
-        """Read and return spec.md content, or None if missing."""
-        spec_path = self.path / "spec.md"
-        if not spec_path.is_file():
-            return None
-        try:
-            return spec_path.read_text(encoding="utf-8")
-        except OSError:
-            return None
+        """Read the main document, or return None for a legacy stub."""
+        return read_main_artifact(self.path, self.meta.artifacts)
 
     @property
     def todo_data(self):
@@ -856,20 +851,10 @@ def get_spec_description(spec_dir: Path) -> str:
     """Return the spec's description.
 
     Reads from meta.json first (authoritative source). Falls back to
-    spec.md front-matter description for backwards compatibility.
+    the main document's front-matter description.
     """
     meta = load_meta(spec_dir)
-    if meta and meta.description:
-        return meta.description
-
-    spec_path = spec_dir / "spec.md"
-    if not spec_path.is_file():
-        return ""
-    try:
-        content = spec_path.read_text(encoding="utf-8")
-    except OSError:
-        return ""
-    return parse_front_matter_description(content)
+    return Spec(spec_dir.name, spec_dir, meta or SpecMeta()).description
 
 
 def _sync_builtin_template(

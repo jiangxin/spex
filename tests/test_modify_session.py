@@ -50,6 +50,26 @@ def _version(spec):
     return json.loads((spec / "meta.json").read_text())["version"]
 
 
+def test_publication_preserves_registered_paths(publication):
+    spec, _ = publication
+    _command("begin-modify")
+    (spec / "guide").mkdir()
+    (spec / "guide/start.md").write_text("[Notes](notes.md)\n")
+    (spec / "guide/notes.md").write_text("# Notes\n")
+    meta_path = spec / "meta.json"
+    meta = json.loads(meta_path.read_text())
+    meta["artifacts"] = [
+        {"path": "guide/start.md", "role": "main", "kind": "specification", "format": "markdown"},
+        {"path": "guide/notes.md", "kind": "design"},
+    ]
+    meta_path.write_text(json.dumps(meta))
+    _command("finalize-modify")
+    snapshot = spec / "versions/2"
+    assert (snapshot / "guide/start.md").read_text() == "[Notes](notes.md)\n"
+    assert (snapshot / "guide/notes.md").read_text() == "# Notes\n"
+    assert not (snapshot / "spec.md").exists()
+
+
 def test_consecutive_modifications_preserve_published_versions(publication, monkeypatch):
     spec, notification = publication
     original = fingerprint(spec / "versions/1")
