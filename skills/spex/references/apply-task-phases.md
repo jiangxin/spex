@@ -6,6 +6,8 @@ Load and follow `references/cli-contract.md` exactly.
 ## Phase 2: Validate Branch
 
 - Apply the Todo status recovery gate below before running precheck.
+- If an interrupted apply session exists, use
+  [Resume an interrupted apply](#resume-an-interrupted-apply).
 - Acquire apply ownership before branch setup or task selection.
 
 ```bash
@@ -68,6 +70,21 @@ same path contract as precheck. A verified nonfinal task completion resumes at
 the next unfinished task.
 The helper restores a missing commit title only after verifying the
 commit's task marker, parent, and tree.
+
+For `resume_phase=finished`, report verified completion and stop.
+For `resume_phase=post-action`, report that todo is committed and use
+the new owner for manual recovery. When `post_action=pending`, give
+the operator this command:
+
+```bash
+SPEX_SPEC_SESSION="$apply_owner" $spex_skill_dir/scripts/spex apply-helper post-action --name "$spec_name"
+```
+
+When `post_action=started` or `failed`, ask the operator to verify
+the external outcome. Use `--confirm-succeeded` to record verified
+success or `--retry` only when the operator chooses to rerun the hook.
+These actions release ownership after success. Never run either action
+automatically during resume.
 
 Use `apply-helper abandon "$spec_name"` to release a confirmed
 uncommitted session. Follow the same executor check for takeover.
@@ -384,6 +401,9 @@ duplicate the four steps in `apply.md` / `apply-one-step.md`.
 
 - The helper starts, updates and commits the todo transaction and
   runs post-action only after this call commits the last unfinished step.
+  An owned apply records the todo and hook phases separately. If the
+  response is interrupted after todo persistence, follow
+  [Resume an interrupted apply](#resume-an-interrupted-apply).
 - Exit 0: read JSON `completion`, `remaining` and `finalization`.
   Bind `$remaining` only for `completion=completed` with a matching
   pair: positive `remaining` and `finalization=not_needed`, or zero

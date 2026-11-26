@@ -54,6 +54,50 @@ def _verify_inactive(active, confirm_stopped):
         )
 
 
+def verify_completed_step(spec_dir, active):
+    """Verify durable completion against its todo entry and the bound Git tip."""
+    todo = validate_todo(spec_dir / TODO_FILE)
+    task_id = active.get("task_id")
+    task = next((item for item in todo if item["id"] == task_id), None)
+    if not task or not task.get("completed_at"):
+        raise ValueError("apply step completion is missing")
+    cwd, head = verify_checkout(spec_dir, active)
+    title = task.get("commit_title")
+    expected = resolve_task_commit(cwd, title) if title else active["git"]["base_head"]
+    if head != expected:
+        raise ValueError(f"HEAD {head} differs from completed step {task_id} tip {expected}")
+    return todo, sum(not item.get("completed_at") for item in todo), cwd
+
+
+def _recover_completed(spec_dir, active, *, abandon):
+    from apply_helper import has_apply_post_action
+    from apply_tail import SUCCESS, explain_post_action
+
+    if abandon:
+        raise ValueError("cannot abandon a completed apply step; resume its recovery")
+    todo, remaining, cwd = verify_completed_step(spec_dir, active)
+    owner = active["owner"]
+    if remaining:
+        task = next(item for item in todo if not item.get("completed_at"))
+        if active["phase"] == "finalizing" or task["id"] <= active["task_id"]:
+            raise ValueError("cannot verify the next unfinished apply step")
+        update_session(spec_dir, owner, phase="step-completed")
+        return {"resume_phase": "select-task", "task_id": task["id"],
+                **_recovery_paths(spec_dir, active, cwd)}
+
+    state = active.get("post_action")
+    if state in SUCCESS or (state in (None, "pending") and not has_apply_post_action(spec_dir)):
+        finish_session(spec_dir, owner)
+        return {"resume_phase": "finished", "finalization": "succeeded"}
+    if state is None:
+        state = "started" if active["phase"] == "step-completed" else "pending"
+    if state not in ("pending", "started", "failed"):
+        raise ValueError(f"invalid post-action recovery state: {state}")
+    update_session(spec_dir, owner, phase="finalizing", post_action=state)
+    explain_post_action(spec_dir, state)
+    return {"resume_phase": "post-action", "post_action": state}
+
+
 def _recover_task(spec_dir, active, *, abandon):
     phase = active.get("phase")
     if phase in ("selected", "precheck-validating"):
@@ -66,28 +110,16 @@ def _recover_task(spec_dir, active, *, abandon):
             "resume_phase": "select-task",
             **_recovery_paths(spec_dir, active, checkout["worktree"]),
         }
-    if phase == "step-completed":
-        if abandon:
-            raise ValueError("cannot abandon a completed apply step; resume at the next task")
+    if phase in ("step-completed", "finalizing"):
+        return _recover_completed(spec_dir, active, abandon=abandon)
+    if phase == "completing":
         todo = validate_todo(spec_dir / TODO_FILE)
-        completed_id = active.get("task_id")
-        completed = next((item for item in todo if item["id"] == completed_id), None)
-        if not completed or not completed.get("completed_at"):
-            raise ValueError("apply step completion is missing")
-        next_task = next((item for item in todo if not item.get("completed_at")), None)
-        if not next_task or next_task["id"] <= completed_id:
-            raise ValueError("cannot verify the next unfinished apply step")
-        cwd, head = verify_checkout(spec_dir, active)
-        title = completed.get("commit_title")
-        expected = resolve_task_commit(cwd, title) if title else active["git"]["base_head"]
-        if head != expected:
-            raise ValueError(
-                f"HEAD {head} differs from completed step {completed_id} tip {expected}",
-            )
-        return {
-            "resume_phase": "select-task", "task_id": next_task["id"],
-            **_recovery_paths(spec_dir, active, cwd),
-        }
+        task = next((item for item in todo if item["id"] == active.get("task_id")), None)
+        if task and task.get("completed_at"):
+            return _recover_completed(spec_dir, active, abandon=abandon)
+        result = _recover_task(spec_dir, {**active, "phase": "running"}, abandon=abandon)
+        update_session(spec_dir, active["owner"], phase="running")
+        return result
     if phase != "running":
         raise ValueError(f"cannot recover an apply session in phase {phase}")
     todo_path = spec_dir / TODO_FILE
@@ -148,5 +180,7 @@ def recover(spec_dir, *, abandon=False, confirm_stopped=False, owner_pid=None):
         if abandon:
             finish_session(spec_dir, owner)
             return {"abandoned": True}
+        if result["resume_phase"] == "finished":
+            return result
         record = rotate_owner(spec_dir, owner, owner_pid)
         return {**result, "owner": record["owner"]}

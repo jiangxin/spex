@@ -76,20 +76,43 @@ def verify_task(spec_dir, active, task_id):
         raise SystemExit(f"{spec_dir}: apply does not own running step {task_id}")
 
 
+def verify_completion_tip(spec_dir, active, task_id, commit_title):
+    """Check the bound task tip before saving completion."""
+    from apply_commit import resolve_task_commit, verify_checkout, verify_review_checkout
+
+    cwd, head = verify_checkout(spec_dir, active)
+    task = next((item for item in load_todo(spec_dir) or [] if item["id"] == task_id), None)
+    if task is None:
+        raise ValueError(f"step {task_id} is missing from the todo")
+    recorded_title = task.get("commit_title")
+    if recorded_title:
+        verify_review_checkout(spec_dir, active, task_id, cwd, head, allow_pending=False)
+        final_title = recorded_title if commit_title is None else commit_title
+        expected = resolve_task_commit(cwd, final_title)
+    else:
+        if commit_title or active.get("commit_intent"):
+            raise ValueError(f"step {task_id} has no recorded Git commit")
+        expected = active["git"]["base_head"]
+    if head != expected:
+        raise ValueError(f"HEAD {head} differs from step {task_id} completion tip {expected}")
+
+
 def mark_step_completed(spec_dir, active):
     if active:
         update_session(spec_dir, active["owner"], phase="step-completed")
 
 
 def finish(spec_dir):
+    from apply_recovery import verify_completed_step
+
     with guard_apply(spec_dir, write=True) as active:
         if not active or active.get("phase") != "step-completed":
             raise SystemExit(f"{spec_dir}: apply has no verified completed step to release")
         backup = spec_dir / TODO_LOCK
         if backup.exists() or backup.is_symlink():
             raise SystemExit(f"{spec_dir}: unfinished todo transaction at {backup}")
-        todo = load_todo(spec_dir) or []
-        task = next((item for item in todo if item.get("id") == active.get("task_id")), None)
-        if not task or not task.get("completed_at"):
-            raise SystemExit(f"{spec_dir}: apply step completion is missing")
+        try:
+            verify_completed_step(spec_dir, active)
+        except (OSError, ValueError) as exc:
+            raise SystemExit(f"{spec_dir}: {exc}") from exc
         finish_session(spec_dir, active["owner"])

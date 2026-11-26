@@ -980,7 +980,9 @@ def evidence_is_successful(evidence: dict, expected_sha: str) -> bool:
     )
 
 
-def general_review_head(path: Path, original_sha: str, *, review_enabled: bool) -> str:
+def review_completion_head(
+    path: Path, original_sha: str, *, review_enabled: bool, general: bool,
+) -> str:
     """Return the step's accepted commit identity from its durable review batch."""
     if not path.is_file():
         return original_sha
@@ -995,7 +997,7 @@ def general_review_head(path: Path, original_sha: str, *, review_enabled: bool) 
         if data["commit_sha"] and not sha_matches(data["commit_sha"], original_sha):
             raise ValueError("the review does not match the step's recorded commit")
         return original_sha
-    evidence = normalize_check_evidence(data["check_evidence"], general=True)
+    evidence = normalize_check_evidence(data["check_evidence"], general=general)
     if not (
         sha_matches(data.get("original_commit_sha", ""), original_sha)
         and sha_matches(data["commit_sha"], fixed)

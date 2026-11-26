@@ -629,33 +629,75 @@ def cli_ensure_branch(argv=None):
 
 
 def _do_post_action(args):
-    from common import is_spec_completed, resolve_spec_dir
+    from common import resolve_spec_dir
 
     spec_dir = resolve_spec_dir(args.name)
     with guard_apply(spec_dir, write=True) as active:
-        if active and (active.get("phase") != "running" or not is_spec_completed(spec_dir)):
-            sys.exit(f"{spec_dir}: post-action recovery requires completed todo and pending tail")
-        _run_post_action(spec_dir)
-        mark_step_completed(spec_dir, active)
+        if active:
+            _recover_post_action(spec_dir, active, args)
+        elif getattr(args, "confirm_succeeded", False) or getattr(args, "retry", False):
+            sys.exit("Post-action recovery flags require an owned apply session")
+        else:
+            _run_post_action(spec_dir)
 
 
-def _run_post_action(spec_dir):
-    """Run post-action hook, and show hint."""
+def _recover_post_action(spec_dir, active, args):
+    from apply_recovery import verify_completed_step
+    from apply_session import finish
+    from apply_tail import execute_post_action, explain_post_action, finish_post_action
+    from spec_artifacts import TODO_LOCK
+
+    backup = spec_dir / TODO_LOCK
+    if backup.exists() or backup.is_symlink():
+        sys.exit(f"{spec_dir}: unfinished todo transaction at {backup}")
+    try:
+        _, remaining, _ = verify_completed_step(spec_dir, active)
+    except (OSError, ValueError) as exc:
+        sys.exit(f"{spec_dir}: {exc}")
+    if remaining or active.get("phase") != "finalizing":
+        sys.exit(f"{spec_dir}: post-action recovery requires completed todo and pending tail")
+    state = active.get("post_action")
+    if state in ("started", "failed") and args.confirm_succeeded:
+        finish_post_action(spec_dir, active, "succeeded")
+    elif state == "pending" and not (args.confirm_succeeded or args.retry):
+        execute_post_action(spec_dir, active, _run_post_action)
+    elif state in ("started", "failed") and args.retry:
+        execute_post_action(spec_dir, active, _run_post_action, retry=True)
+    else:
+        explain_post_action(spec_dir, state)
+        sys.exit(5)
+    finish(spec_dir)
+
+
+def _post_action_target(spec_dir):
     import common
     import config as cfg
+
+    meta = common.load_meta(spec_dir)
+    if meta is None or not meta.spex_branch:
+        return "", "", None
+    ctx = cfg.get_project_context()
+    return meta.spex_branch, meta.branch or "main", resolve_apply_git_cwd(meta, ctx.top_workdir)
+
+
+def has_apply_post_action(spec_dir):
+    from hooks import has_post_action
+
+    branch, _, workdir = _post_action_target(spec_dir)
+    return bool(branch) and has_post_action(workdir)
+
+
+def _run_post_action(spec_dir, *, before_execute=None, require_success=False):
+    """Run post-action hook, and show hint."""
     import hooks
     from debug_log import emit_apply_anchor
 
-    spec_name = spec_dir.name
-    meta = common.load_meta(spec_dir)
-    spex_branch = meta.spex_branch if meta else ""
+    spex_branch, target, workdir = _post_action_target(spec_dir)
     if not spex_branch:
         return
-
-    target = meta.branch or "main"
-    ctx = cfg.get_project_context()
-    workdir = resolve_apply_git_cwd(meta, ctx.top_workdir)
-
+    options = {}
+    if before_execute is not None:
+        options = {"before_execute": before_execute, "require_success": require_success}
     hook_found = hooks.run_post_action(
         "apply",
         {
@@ -663,7 +705,8 @@ def _run_post_action(spec_dir):
             "target_branch": target,
         },
         workdir,
-        spec_name,
+        spec_dir.name,
+        **options,
     )
 
     emit_apply_anchor(spec_dir, "===== APPLY post-action ok =====")
@@ -747,7 +790,7 @@ def _verify_handoff(spec_dir, args):
     from branch import get_current_branch
     from common import load_meta, sha_from_commit_title
     from config import get_project_context
-    from review_helper import general_review_head, review_filename, sha_matches
+    from review_helper import review_completion_head, review_filename, sha_matches
     from todo_helper import normalize_skip_commit, validate_todo
 
     try:
@@ -771,9 +814,9 @@ def _verify_handoff(spec_dir, args):
             if skip_commit == "true":
                 raise ValueError("this general task cannot complete through the committed path")
             recorded = sha_from_commit_title(task["commit_title"])
-            expected = general_review_head(
+            expected = review_completion_head(
                 spec_dir / review_filename(args.id), recorded or "",
-                review_enabled=ctx.config.get("step_review") is not False,
+                review_enabled=ctx.config.get("step_review") is not False, general=True,
             )
             if not sha_matches(head, expected):
                 raise ValueError("HEAD does not match the step's recorded commit")
@@ -883,15 +926,34 @@ def _do_recover_session(args):
 
 
 def _complete_step(spec_dir, args, active):
+    from apply_session import verify_completion_tip
+    from apply_tail import execute_post_action, explain_post_action
     from debug_log import emit_apply_task
+    from spec_session import update_session
 
+    if active:
+        try:
+            verify_completion_tip(spec_dir, active, args.id, args.commit_title)
+        except (OSError, ValueError) as exc:
+            sys.exit(f"{spec_dir}: {exc}")
+        update_session(spec_dir, active["owner"], phase="completing", post_action=None)
     changed, remaining = _complete_step_transaction(spec_dir, args)
     finalization = "not_needed"
-    if remaining == 0:
+    if active and changed and remaining == 0:
+        active = update_session(
+            spec_dir, active["owner"], phase="finalizing", post_action="pending",
+        )
+        try:
+            emit_apply_task(spec_dir, "done", id=args.id)
+        except (OSError, KeyboardInterrupt):
+            explain_post_action(spec_dir, "pending")
+            sys.exit(5)
+        execute_post_action(spec_dir, active, _run_post_action)
+        finalization = "succeeded"
+    elif remaining == 0:
         finalization = _finalize_completed_spec(spec_dir, args.id, changed)
     elif changed:
         emit_apply_task(spec_dir, "done", id=args.id)
-    if changed:
         mark_step_completed(spec_dir, active)
     print(json.dumps({
         "completion": "completed" if changed else "already_completed",
@@ -983,6 +1045,9 @@ def _build_parser():
     p_post.add_argument(
         "--name", required=True, help="Spec name",
     )
+    recovery = p_post.add_mutually_exclusive_group()
+    recovery.add_argument("--confirm-succeeded", action="store_true")
+    recovery.add_argument("--retry", action="store_true")
 
     p_dirty = subs.add_parser(
         "dirty",

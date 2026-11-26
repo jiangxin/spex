@@ -67,9 +67,15 @@ def resolve_task_commit(cwd, commit_title):
     return _git(cwd, "rev-parse", "--verify", f"{short}^{{commit}}")
 
 
-def verify_review_checkout(spec_dir, active, task_id, cwd, head):
+def verify_review_checkout(spec_dir, active, task_id, cwd, head, *, allow_pending=True):
     """Require the recorded task commit or a verified amendment at the current tip."""
-    from review_helper import matches_review_amendment, review_filename
+    from review_helper import (
+        matches_review_amendment,
+        review_completion_head,
+        review_filename,
+        sha_matches,
+    )
+    from task_mode import GENERAL
 
     task = next((item for item in load_todo(spec_dir) or [] if item["id"] == task_id), {})
     original = resolve_task_commit(cwd, task.get("commit_title", ""))
@@ -78,9 +84,17 @@ def verify_review_checkout(spec_dir, active, task_id, cwd, head):
         raise ValueError(f"step {task_id} commit differs from durable apply intent")
     if active.get("commit_intent"):
         verify_committed_intent(cwd, active, original)
-    if head == original or matches_review_amendment(
-        spec_dir / review_filename(task_id), original, head, cwd,
-    ):
+    review_path = spec_dir / review_filename(task_id)
+    if not allow_pending:
+        meta = load_meta(spec_dir)
+        review_enabled = get_project_context().config.get("step_review") is not False
+        expected = review_completion_head(
+            review_path, original, review_enabled=review_enabled,
+            general=meta is not None and meta.task_mode == GENERAL,
+        )
+        if sha_matches(head, expected):
+            return
+    elif head == original or matches_review_amendment(review_path, original, head, cwd):
         return
     raise ValueError(f"HEAD moved to {head}; recover step {task_id} review for {original}")
 

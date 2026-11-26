@@ -8,6 +8,7 @@ from types import SimpleNamespace
 
 import apply_commit
 import apply_helper
+import apply_tail
 import common
 import create_helper
 import hooks
@@ -105,8 +106,7 @@ def test_apply_retains_ownership_until_authorized_step_completion(bundle, capsys
     with pytest.raises(SystemExit, match="no verified completed step"):
         apply_helper.main(start)
     assert prompt._build_metadata("apply-one-task", "example")["current_task_id"] == 1
-    title = "acbd: feat: implement current task"
-    todo_helper.main(["edit", "example", "--id", "1", "--commit-title", title])
+    todo_helper.main(["edit", "example", "--id", "1", "--skip-commit", "true"])
     apply_helper.main(["complete-step", "--name", "example", "--id", "1"])
     result = json.loads(capsys.readouterr().out)
     assert result["completion"] == "completed"
@@ -123,7 +123,7 @@ def test_apply_retains_ownership_until_authorized_step_completion(bundle, capsys
     apply_helper.main(start)
     assert read_session(bundle) is None
     task = json.loads(completed)[0]
-    assert task["commit_title"] == title and task["completed_at"]
+    assert not task["commit_title"] and task["completed_at"]
 
 
 def _git(repo, *args):
@@ -308,6 +308,115 @@ def test_resume_rejects_commit_not_matched_to_intent(bundle, monkeypatch, owned_
     assert not json.loads((bundle / "todo.json").read_text())[0]["commit_title"]
 
 
+@pytest.fixture
+def owned_last_step(bundle, capsys, monkeypatch):
+    todo = bundle / "todo.json"
+    todo.write_text(json.dumps(json.loads(todo.read_text())[:1]), encoding="utf-8")
+    checkout = {"worktree": str(bundle), "branch": "main", "base_head": "a" * 40}
+    monkeypatch.setattr(apply_commit, "git_checkout", lambda _spec: checkout)
+    monkeypatch.setattr(apply_helper, "has_apply_post_action", lambda _spec: True)
+    apply_helper.main(["start-session", "--name", "example"])
+    monkeypatch.setenv(SESSION_ENV, json.loads(capsys.readouterr().out)["owner"])
+    prompt._build_metadata("apply-one-task", "example")
+    return ["complete-step", "--name", "example", "--id", "1"]
+
+
+@pytest.mark.parametrize("hook_exists", [False, True])
+def test_resume_after_todo_persistence_leaves_hook_manual(
+    bundle, capsys, monkeypatch, owned_last_step, hook_exists,
+):
+    calls = []
+    transaction = apply_helper._complete_step_transaction
+
+    def interrupt(spec, args):
+        transaction(spec, args)
+        raise KeyboardInterrupt
+
+    def hook(spec, *, before_execute, require_success):
+        assert require_success
+        before_execute()
+        calls.append(spec)
+
+    monkeypatch.setattr(apply_helper, "has_apply_post_action", lambda _spec: hook_exists)
+    monkeypatch.setattr(apply_helper, "_complete_step_transaction", interrupt)
+    monkeypatch.setattr(apply_helper, "_run_post_action", hook)
+    with pytest.raises(KeyboardInterrupt):
+        apply_helper.main(owned_last_step)
+    path = bundle / "todo.json"
+    completed = path.read_bytes()
+    assert json.loads(completed)[0]["completed_at"]
+    assert read_session(bundle)["phase"] == "completing"
+    assert not calls
+    monkeypatch.delenv(SESSION_ENV)
+    apply_helper.main(["resume", "example", "--confirm-stopped"])
+    result = json.loads(capsys.readouterr().out)
+    assert not calls
+    if hook_exists:
+        assert result["resume_phase"] == "post-action" and result["post_action"] == "pending"
+        monkeypatch.setenv(SESSION_ENV, result["owner"])
+        apply_helper.main(["post-action", "--name", "example"])
+        assert calls == [bundle]
+    else:
+        assert result["resume_phase"] == "finished"
+    assert read_session(bundle) is None
+    assert path.read_bytes() == completed
+
+
+@pytest.mark.parametrize("state", ["started", "failed", "succeeded"])
+def test_resume_does_not_repeat_a_started_or_completed_hook(
+    bundle, capsys, monkeypatch, owned_last_step, state,
+):
+    calls = []
+    finish = apply_tail.finish_post_action
+
+    def hook(spec, *, before_execute, require_success):
+        assert require_success
+        before_execute()
+        calls.append(spec)
+        if state == "started":
+            raise KeyboardInterrupt
+        if state == "failed" and len(calls) == 1:
+            raise RuntimeError("post-action exited with status 7")
+
+    def interrupt_after_success(*args):
+        finish(*args)
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(apply_helper, "_run_post_action", hook)
+    if state == "succeeded":
+        monkeypatch.setattr(apply_tail, "finish_post_action", interrupt_after_success)
+    interruption = KeyboardInterrupt if state == "succeeded" else SystemExit
+    with pytest.raises(interruption):
+        apply_helper.main(owned_last_step)
+    path = bundle / "todo.json"
+    completed = path.read_bytes()
+    assert read_session(bundle)["post_action"] == state
+    monkeypatch.delenv(SESSION_ENV)
+    apply_helper.main(["resume", "example", "--confirm-stopped"])
+    result = json.loads(capsys.readouterr().out)
+    assert calls == [bundle]
+    if state == "succeeded":
+        assert result["resume_phase"] == "finished"
+    else:
+        assert result["resume_phase"] == "post-action" and result["post_action"] == state
+        monkeypatch.setenv(SESSION_ENV, result["owner"])
+        recovery = ["post-action", "--name", "example"]
+        with pytest.raises(SystemExit):
+            apply_helper.main(recovery)
+        assert calls == [bundle]
+        uncertain = read_session(bundle)
+        with monkeypatch.context() as patch:
+            patch.setattr(apply_helper, "_run_post_action", lambda *_a, **_kw: None)
+            with pytest.raises(SystemExit, match="5"):
+                apply_helper.main([*recovery, "--retry"])
+        assert read_session(bundle) == uncertain
+        selector = "--retry" if state == "failed" else "--confirm-succeeded"
+        apply_helper.main([*recovery, selector])
+        assert len(calls) == (2 if state == "failed" else 1)
+    assert read_session(bundle) is None
+    assert path.read_bytes() == completed
+
+
 @pytest.mark.slow
 def test_apply_review_rejects_unrelated_head_and_accepts_verified_amend(
     bundle, capsys, monkeypatch, owned_checkout,
@@ -344,6 +453,46 @@ def test_same_named_tag_does_not_change_owned_branch(bundle, owned_checkout):
     _git(owned_checkout, "tag", before["branch"])
     assert apply_commit.git_checkout(bundle) == before
     assert prompt._build_metadata("apply-one-task", "example")["resume_phase"] == "implement"
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("committed", [True, False])
+def test_normal_completion_and_release_reject_same_branch_drift(
+    bundle, capsys, monkeypatch, owned_checkout, committed,
+):
+    repo = owned_checkout
+    if committed:
+        monkeypatch.setattr("sys.stdin", StringIO("feat: apply first step"))
+        apply_helper.main(["commit-task", "--name", "example", "--id", "1"])
+        title = json.loads(capsys.readouterr().out)["commit_title"]
+        todo_helper.main(["edit", "example", "--id", "1", "--commit-title", title])
+    else:
+        _git(repo, "rm", "--cached", "new.txt")
+        (repo / "new.txt").unlink()
+        todo_helper.main(["edit", "example", "--id", "1", "--skip-commit", "true"])
+    expected = _git(repo, "rev-parse", "HEAD")
+    _git(repo, "commit", "--allow-empty", "-m", "Unrelated")
+    unrelated = _git(repo, "rev-parse", "HEAD")
+    complete = ["complete-step", "--name", "example", "--id", "1"]
+    todo_path = bundle / "todo.json"
+    original = todo_path.read_bytes()
+
+    with pytest.raises(SystemExit, match="HEAD .* (recover step|completion tip)"):
+        apply_helper.main(complete)
+    assert todo_path.read_bytes() == original
+    assert read_session(bundle)["phase"] == "running"
+    assert not (bundle / "todo.json.lock").exists()
+
+    _git(repo, "update-ref", "refs/heads/main", expected)
+    apply_helper.main(complete)
+    assert json.loads(capsys.readouterr().out)["remaining"] == 1
+    _git(repo, "update-ref", "refs/heads/main", unrelated)
+    with pytest.raises(SystemExit, match="differs from completed step 1 tip"):
+        apply_helper.main(["finish-session", "--name", "example"])
+    assert read_session(bundle)["phase"] == "step-completed"
+    _git(repo, "update-ref", "refs/heads/main", expected)
+    apply_helper.main(["finish-session", "--name", "example"])
+    assert read_session(bundle) is None
 
 
 @pytest.mark.slow

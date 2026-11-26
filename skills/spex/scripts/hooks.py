@@ -134,12 +134,14 @@ def run_hook(
     return _run_found_hook(hook_name, hook_path, event_data, workdir)
 
 
-def _run_found_hook(hook_name, hook_path, event_data, workdir):
+def _run_found_hook(hook_name, hook_path, event_data, workdir, *, before_execute=None):
     if not _is_safe_to_execute(hook_path, hook_name, workdir):
         return None
 
     payload = json.dumps(event_data() if callable(event_data) else event_data)
     with hook_lock_options() as lock_options:
+        if before_execute is not None:
+            before_execute()
         result = subprocess.run(
             [str(hook_path)],
             input=payload,
@@ -157,7 +159,8 @@ def _run_found_hook(hook_name, hook_path, event_data, workdir):
 
 
 def run_post_action(event_type: str, payload: dict, workdir=None,
-                    spec_name: str | None = None) -> bool:
+                    spec_name: str | None = None, *, before_execute=None,
+                    require_success: bool = False) -> bool:
     """Run post-action and report whether a hook was found.
 
     Args:
@@ -174,8 +177,19 @@ def run_post_action(event_type: str, payload: dict, workdir=None,
     if spec_name:
         payload = {**payload, "spec_name": spec_name}
     data = partial(_build_event_data, event_type, payload, workdir)
-    _run_found_hook(hook_name, hook_path, data, workdir)
+    if before_execute is None:
+        result = _run_found_hook(hook_name, hook_path, data, workdir)
+    else:
+        result = _run_found_hook(hook_name, hook_path, data, workdir, before_execute=before_execute)
+    if require_success and result is not None and result.returncode:
+        raise RuntimeError(f"post-action exited with status {result.returncode}")
     return True
+
+
+def has_post_action(workdir=None) -> bool:
+    """Report whether the configured post-action can execute."""
+    path = find_hook("post-action", workdir)
+    return path is not None and _is_safe_to_execute(path, "post-action", workdir)
 
 
 def run_pre_action(event_type: str, payload: dict, workdir=None,
