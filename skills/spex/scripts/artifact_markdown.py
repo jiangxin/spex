@@ -1,0 +1,211 @@
+"""Read Markdown destinations and explicitly anchored design sections."""
+
+from __future__ import annotations
+
+import re
+import string
+from dataclasses import dataclass
+
+from spec_artifacts import ArtifactError
+
+_FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
+_CODE = re.compile(r"(?<!`)(`+)(?!`).*?(?<!`)\1(?!`)", re.DOTALL)
+_COMMENT_OR_CODE = re.compile(_CODE.pattern + r"|<!--")
+_HEADING = re.compile(r"^ {0,3}(#{1,6})(?:[ \t]+|$)")
+_SETEXT = re.compile(r"^ {0,3}(=+|-+)[ \t]*$")
+_ANCHOR = re.compile(r"""^ {0,3}<a\s+id=(["'])([a-z][a-z0-9-]*)\1></a>\s*$""")
+_ANCHOR_START = re.compile(r"^ {0,3}<a\s+id\s*=", re.IGNORECASE)
+_ANGLE_DESTINATION = re.compile(r"<([^<>\n]*)>")
+_TITLE = re.compile(r"""(?:"(?:\\.|[^"\n\\])*"|'(?:\\.|[^'\n\\])*'|\((?:\\.|[^()\n\\])*\))""")
+_SPACE = re.compile(r"\s*")
+_INLINE_END = re.compile(rf"(?:\s+{_TITLE.pattern})?\s*\)")
+_REFERENCE = re.compile(r"^ {0,3}\[([^\]\n]+)\]:[ \t]*(.*)$")
+_LIST_ITEM = re.compile(r"^( *)(?:[-+*]|\d{1,9}[.)]) {1,4}(?=\S)")
+_LABEL = re.compile(r"(!?)\[((?:\\.|[^\[\]\\]|\[[^\[\]]*\])*)\](?:\[([^\[\]]*)\])?")
+_ESCAPED = re.compile(rf"\\([{re.escape(string.punctuation)}])")
+
+
+def _mask_code(match: re.Match) -> str:
+    return re.sub(r"[^\n]", " ", match[0])
+
+
+@dataclass(frozen=True)
+class MarkdownLink:
+    destination: str
+    image: bool
+
+
+def _without_comments(line: str, in_comment: bool) -> tuple[str, bool]:
+    visible = ""
+    while line:
+        if in_comment:
+            _, end, line = line.partition("-->")
+            in_comment = not end
+            continue
+        token = _COMMENT_OR_CODE.search(line)
+        if not token:
+            return visible + line, False
+        visible += line[:token.start()]
+        in_comment = token[0] == "<!--"
+        if not in_comment:
+            visible += _mask_code(token)
+        line = line[token.end():]
+    return visible, in_comment
+
+
+def _visible_markdown(text: str) -> list[str]:
+    lines = []
+    fence = ""
+    in_comment = False
+    list_indent = 0
+    source_lines = text.splitlines()
+    if source_lines[:1] == ["---"] and "---" in source_lines[1:]:
+        lines = [""] * (source_lines.index("---", 1) + 1)
+    for line in source_lines[len(lines):]:
+        if not fence and not in_comment and line.strip():
+            item = _LIST_ITEM.match(line)
+            if item and len(item[1]) <= list_indent + 3:
+                list_indent = item.end()
+            elif len(line) - len(line.lstrip(" ")) < list_indent:
+                list_indent = 0
+        block_line = line[list_indent:] if line.startswith(" " * list_indent) else line
+        match = _FENCE.match(block_line) if not in_comment else None
+        if fence:
+            if match and match[1].startswith(fence) and not match[2].strip():
+                fence = ""
+            lines.append("")
+        elif match:
+            fence = match[1]
+            lines.append("")
+        elif re.match(r"^(?: {4}| {0,3}\t)", block_line):
+            lines.append("")
+        else:
+            visible, in_comment = _without_comments(line, in_comment)
+            lines.append(visible)
+    masked = _CODE.sub(_mask_code, "\n".join(lines))
+    return masked.split("\n")
+
+
+def _key(value: str) -> str:
+    return " ".join(value.split()).casefold()
+
+
+def _escaped(text: str, index: int) -> bool:
+    start = index
+    while index and text[index - 1] == "\\":
+        index -= 1
+    return (start - index) % 2 == 1
+
+
+def _destination(text: str, start: int) -> tuple[str, int] | None:
+    if text[start:start + 1] == "<":
+        angle = _ANGLE_DESTINATION.match(text, start)
+        return (angle[1], angle.end()) if angle else None
+    end = start
+    depth = 0
+    while end < len(text) and not text[end].isspace():
+        char = text[end]
+        if char == "\\" and end + 1 < len(text) and text[end + 1] in string.punctuation:
+            end += 2
+            continue
+        if char == "(":
+            depth += 1
+        elif char == ")":
+            if depth == 0:
+                break
+            depth -= 1
+        end += 1
+    return (text[start:end], end) if not depth else None
+
+
+def _inline_link(text: str, start: int) -> tuple[str, int] | None:
+    if text[start:start + 1] != "(":
+        return None
+    start = _SPACE.match(text, start + 1).end()
+    parsed = _destination(text, start)
+    if parsed is None:
+        return None
+    destination, end = parsed
+    closing = _INLINE_END.match(text, end)
+    return (destination, closing.end()) if closing else None
+
+
+def _iter_links(text: str, definitions: dict[str, str]):
+    position = 0
+    while match := _LABEL.search(text, position):
+        position = match.end()
+        if _escaped(text, match.start()):
+            continue
+        image, label, reference = match.groups()
+        inline = _inline_link(text, position) if reference is None else None
+        if inline is not None:
+            destination, position = inline
+        else:
+            destination = definitions.get(_key(reference or label))
+        if destination is not None:
+            yield MarkdownLink(_ESCAPED.sub(r"\1", destination), bool(image))
+        if "[" in label:
+            yield from _iter_links(label, definitions)
+
+
+def markdown_links(text: str) -> list[MarkdownLink]:
+    """Return inline and defined reference links in source order."""
+    definitions = {}
+    body = _visible_markdown(text)
+    for index, line in enumerate(body):
+        match = _REFERENCE.match(line)
+        if not match:
+            continue
+        destination_line = index if match[2] else index + 1
+        if destination_line >= len(body):
+            continue
+        value = match[2] or body[destination_line].lstrip()
+        parsed = _destination(value, 0)
+        if not parsed or not value:
+            continue
+        destination, end = parsed
+        tail = value[end:]
+        if tail.strip() and (not tail[0].isspace() or not _TITLE.fullmatch(tail.strip())):
+            continue
+        definitions.setdefault(_key(match[1]), destination)
+        body[index] = body[destination_line] = ""
+    return list(_iter_links("\n".join(body), definitions))
+
+
+def _heading_level(lines: list[str], index: int) -> int:
+    atx = _HEADING.match(lines[index])
+    if atx:
+        return len(atx[1])
+    if lines[index].strip() and not _ANCHOR_START.match(lines[index]) and index + 1 < len(lines):
+        setext = _SETEXT.match(lines[index + 1])
+        if setext:
+            return 1 if setext[1].startswith("=") else 2
+    return 0
+
+
+def markdown_sections(text: str, source: str) -> dict[str, str]:
+    """Map explicit anchors to original Markdown through their heading subtree."""
+    lines = _visible_markdown(text)
+    original = text.splitlines(keepends=True)
+    headings = [(index, level) for index in range(len(lines))
+                if (level := _heading_level(lines, index))]
+    sections = {}
+    for index, line in enumerate(lines):
+        if not _ANCHOR_START.match(line):
+            continue
+        anchor = _ANCHOR.fullmatch(line)
+        if not anchor:
+            raise ArtifactError(f"{source}:{index + 1}: invalid explicit anchor")
+        key = anchor[2]
+        if key in sections:
+            raise ArtifactError(f"{source}:{index + 1}: duplicate explicit anchor #{key}")
+        start = next((i for i in range(index + 1, len(lines)) if lines[i].strip()), len(lines))
+        level = _heading_level(lines, start) if start < len(lines) else 0
+        if not level:
+            raise ArtifactError(f"{source}:{index + 1}: anchor #{key} must precede a heading")
+        end = next((i for i, other in headings if i > start and other <= level), len(lines))
+        previous = next((i for i in range(end - 1, start, -1) if lines[i].strip()), start)
+        if end < len(lines) and _ANCHOR.match(lines[previous]):
+            end = previous
+        sections[key] = "".join(original[start:end]).rstrip()
+    return sections
