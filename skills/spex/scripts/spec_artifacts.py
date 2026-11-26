@@ -8,6 +8,9 @@ from os import stat_result
 from pathlib import Path, PurePosixPath, PureWindowsPath
 
 META_FILE = "meta.json"
+CREATE_PENDING = "create-pending.json"
+EXECUTIONS_DIR = ".executions"
+ASSETS_DIR = "assets"
 TODO_FILE = "todo.json"
 TODO_LOCK = f"{TODO_FILE}.lock"
 MODIFY_PENDING = "modify-pending.json"
@@ -15,7 +18,8 @@ VERSIONS_DIR = "versions"
 MODIFY_STAGE_PREFIX = ".modify-"
 SESSION_FILE = ".spex-session.json"
 RESERVED_ROOT_NAMES = frozenset({
-    META_FILE, TODO_FILE, TODO_LOCK, MODIFY_PENDING, VERSIONS_DIR, SESSION_FILE, "assets", "logs",
+    META_FILE, TODO_FILE, TODO_LOCK, CREATE_PENDING, MODIFY_PENDING, VERSIONS_DIR,
+    SESSION_FILE, EXECUTIONS_DIR, ASSETS_DIR, "logs",
 })
 
 
@@ -38,7 +42,7 @@ DEFAULT_MAIN = Artifact("spec.md", "main", "specification", "markdown")
 
 def is_reserved_bundle_path(path: PurePosixPath, *, allow_assets: bool = False) -> bool:
     root = path.parts[0].casefold()
-    reserved_root = root in RESERVED_ROOT_NAMES and not (allow_assets and root == "assets")
+    reserved_root = root in RESERVED_ROOT_NAMES and not (allow_assets and root == ASSETS_DIR)
     return reserved_root or root.startswith((
         MODIFY_STAGE_PREFIX, f".{TODO_LOCK}.", "review-step-",
     )) or any(part.casefold() == ".git" or part.casefold().endswith((".lock", ".tmp"))

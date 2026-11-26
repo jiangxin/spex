@@ -2,6 +2,7 @@
 
 import pytest
 from artifact_links import validate_document_links
+from execution_snapshot import bind_execution_snapshot
 from repo_artifacts import RepositoryArtifact, parse_repo_reference
 from spec_artifacts import DEFAULT_MAIN, Artifact, ArtifactError
 
@@ -60,6 +61,31 @@ def test_rejects_symlink_components_before_lexical_normalization(tmp_path, refer
     _write(tmp_path, "spec.md", f"![Diagram]({reference})")
     with pytest.raises(ArtifactError, match="symbolic link component alias"):
         validate_document_links(tmp_path, (DEFAULT_MAIN,))
+
+
+def test_validated_local_attachments_survive_snapshot_freezing(tmp_path):
+    _write(tmp_path, "meta.json", "{}")
+    _write(tmp_path, "todo.json", "[]")
+    _write(tmp_path, "assets/fixtures/input.csv", "key,value\nexample,data\n")
+    _write(tmp_path, "assets/map.png", "image data")
+    _write(tmp_path, "spec.md", "[Fixture](assets/fixtures/input.csv) ![Map](assets/map.png)")
+    validate_document_links(tmp_path, (DEFAULT_MAIN,))
+
+    snapshot = bind_execution_snapshot(tmp_path, 1, "a" * 40)
+
+    validate_document_links(snapshot.directory, (DEFAULT_MAIN,))
+    for name in ("assets/fixtures/input.csv", "assets/map.png"):
+        assert (snapshot.directory / name).read_bytes() == (tmp_path / name).read_bytes()
+
+
+@pytest.mark.parametrize(("name", "prefix"), [("fixture.csv", ""), ("map.png", "!")])
+def test_existing_local_attachment_outside_assets_is_rejected(tmp_path, name, prefix):
+    _write(tmp_path, "spec.md", f"{prefix}[Attachment]({name})")
+    _write(tmp_path, name, "attachment data")
+    diagnostic = f"spec.md: {name!r}: local attachment must be under assets/: {name}"
+    with pytest.raises(ArtifactError) as failure:
+        validate_document_links(tmp_path, (DEFAULT_MAIN,))
+    assert str(failure.value) == diagnostic
 
 
 def test_repository_links_share_first_resolved_commit(tmp_path, monkeypatch):

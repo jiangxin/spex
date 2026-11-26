@@ -10,9 +10,9 @@ import shutil
 from contextlib import contextmanager
 
 from common import atomic_write_json
+from spec_artifacts import CREATE_PENDING as CREATE_PENDING
 from spec_artifacts import resolve_artifacts
 
-CREATE_PENDING = "create-pending.json"
 BUNDLE_FILES = ("meta.json", "todo.json")
 
 

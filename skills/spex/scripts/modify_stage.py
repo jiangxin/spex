@@ -10,6 +10,7 @@ from pathlib import Path, PurePosixPath
 
 from common import SpecMeta, atomic_write_json
 from spec_artifacts import (
+    ASSETS_DIR,
     META_FILE,
     MODIFY_PENDING,
     MODIFY_STAGE_PREFIX,
@@ -33,7 +34,7 @@ def stage_root(spec_dir: Path, active: dict) -> Path:
 
 
 def _asset_names(spec_dir):
-    assets = spec_dir / "assets"
+    assets = spec_dir / ASSETS_DIR
     if not (assets.exists() or assets.is_symlink()):
         return ()
     if assets.is_symlink() or not assets.is_dir():

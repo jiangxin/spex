@@ -1,6 +1,12 @@
-# Spec Assets (Images)
+# Spec Assets
 
 Shared image handling for `/spex create` and `/spex modify`.
+
+Put other local attachments under `assets/` as well. Link to registered
+documents for Markdown design, and use `spex-repo:/` for repository
+references. Execution snapshots retain registered documents and local
+attachments in `assets/`. Spex stores immutable execution snapshots in
+`.executions/` independently of numbered publication snapshots.
 
 ## Discovery
 

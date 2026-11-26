@@ -57,7 +57,7 @@ def bind_task(spec_dir, active, task_id, resume_phase):
                     raise ValueError(f"HEAD moved to {head}; recover the apply session")
                 if resume_phase == "review":
                     verify_review_checkout(spec_dir, active, task_id, cwd, head)
-                return
+                return active["git"]
             checkout = git_checkout(spec_dir)
             if resume_phase == "review":
                 verify_review_checkout(
@@ -67,6 +67,7 @@ def bind_task(spec_dir, active, task_id, resume_phase):
                 spec_dir, active["owner"], phase="running", task_id=task_id,
                 git=checkout, commit_intent=None,
             )
+            return checkout
         except (OSError, ValueError) as exc:
             raise SystemExit(f"{spec_dir}: {exc}") from exc
 

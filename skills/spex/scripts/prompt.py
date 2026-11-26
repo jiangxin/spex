@@ -32,6 +32,7 @@ from common import (
     validate_unique_ids,
 )
 from config import get_project_context
+from execution_snapshot import bind_execution_snapshot, resolve_execution_snapshot
 from spec_artifacts import DEFAULT_MAIN, ArtifactError, manifest_entries, read_main_artifact
 from spec_session import guard_spec_command
 from task_mode import GENERAL, SOFTWARE, TaskModeError, template_filename
@@ -678,7 +679,9 @@ def _spec_excerpt(content, references):
     return "\n\n".join(sections)
 
 
-def _build_task_context(spec_dir, verbose_items=20, *, include_scope=False, manifest=None):
+def _build_task_context(
+    spec_dir, verbose_items=20, *, include_scope=False, manifest=None, design_dir=None,
+):
     """Extract task context from a spec directory.
 
     Reads spec.md and todo.json, computes completed/current/future task info.
@@ -694,15 +697,16 @@ def _build_task_context(spec_dir, verbose_items=20, *, include_scope=False, mani
         current_task_description, current_commit_title, resume_phase,
         skip_commit, future_tasks.
     """
-    spec_path = spec_dir / DEFAULT_MAIN.path
+    design_dir = design_dir or spec_dir
+    spec_path = design_dir / DEFAULT_MAIN.path
     if manifest is not None:
-        spec_path = spec_dir / manifest_entries(manifest)[0].path
-        spec_content = read_main_artifact(spec_dir, manifest) or ""
+        spec_path = design_dir / manifest_entries(manifest)[0].path
+        spec_content = read_main_artifact(design_dir, manifest) or ""
     elif spec_path.exists():
         spec_content = spec_path.read_text(encoding="utf-8")
     else:
         spec_content = ""
-    spec_content_concise = _trim_spec_content(spec_content, get_spec_description(spec_dir))
+    spec_content_concise = _trim_spec_content(spec_content, get_spec_description(design_dir))
 
     todo = load_todo(spec_dir)
     count = len(todo or [])
@@ -828,16 +832,35 @@ def _build_metadata(template_name, spec_name=None):
         spec_dir = resolve_spec_dir(spec_name)
         select_task = template_name == "apply-one-task"
         with guard_apply(spec_dir, write=select_task) as active:
-            metadata = _build_spec_metadata(template_name, spec_name, spec_dir)
-            if select_task:
-                bind_task(
-                    spec_dir, active, metadata.get("current_task_id"), metadata.get("resume_phase"),
-                )
-            return metadata
+            try:
+                snapshot = None
+                if template_name in ("apply-one-task", "apply-review", "apply-fix"):
+                    tasks = load_todo(spec_dir) or []
+                    task = next(
+                        (item for item in tasks if not item.get("completed_at")),
+                        {},
+                    )
+                    task_id = task.get("id")
+                    if task_id:
+                        stored = load_meta(spec_dir)
+                        snapshot = resolve_execution_snapshot(
+                            spec_dir, task_id, stored.extras if stored else {},
+                        )
+                    if select_task and active and task_id:
+                        title = (task.get("commit_title") or "").strip()
+                        phase = "review" if title else "implement"
+                        checkout = bind_task(spec_dir, active, task_id, phase)
+                        if phase == "implement" and snapshot.commit_oid is None:
+                            snapshot = bind_execution_snapshot(
+                                spec_dir, task_id, checkout["base_head"],
+                            )
+                return _build_spec_metadata(template_name, spec_name, spec_dir, snapshot=snapshot)
+            except (OSError, ValueError) as exc:
+                raise SystemExit(f"{spec_dir}: {exc}") from exc
     return _build_spec_metadata(template_name, spec_name)
 
 
-def _build_spec_metadata(template_name, spec_name, spec_dir=None, *, staged=False):
+def _build_spec_metadata(template_name, spec_name, spec_dir=None, *, staged=False, snapshot=None):
     if template_name == "create-todo" and not spec_name:
         raise TemplateError("create-todo.md requires a spec name")
     metadata = {}
@@ -892,10 +915,18 @@ def _build_spec_metadata(template_name, spec_name, spec_dir=None, *, staged=Fals
         )
     elif template_name != "spec-template" and spec_name:
         modify = template_name in ("modify-spec", "modify-todo")
-        manifest = (meta.artifacts if meta else []) if modify else None
+        manifest = (meta.artifacts if meta else []) if modify or snapshot else None
+        design_dir = spec_dir
+        if snapshot and snapshot.commit_oid is not None:
+            design_dir = snapshot.directory
+            manifest = load_meta(design_dir).artifacts
+            metadata.update(
+                execution_snapshot_path=str(design_dir),
+                execution_repository_oid=snapshot.commit_oid,
+            )
         metadata.update(_build_task_context(
             spec_dir, include_scope=template_name == "apply-one-task",
-            manifest=manifest,
+            manifest=manifest, design_dir=design_dir,
         ))
         if modify:
             context = build_artifact_context(spec_dir, manifest, source=spec_name)

@@ -1,0 +1,105 @@
+"""Freeze managed specification files and bind them to task execution."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+import tempfile
+from dataclasses import dataclass
+from pathlib import Path
+
+from common import atomic_write_json
+from modify_publish import copy_managed_files
+from modify_stage import bundle_files, fingerprint, read_bundle_metadata
+from spec_artifacts import EXECUTIONS_DIR, META_FILE, VERSIONS_DIR
+
+BINDINGS = "execution_bindings"
+_SNAPSHOT = re.compile(r"[0-9a-f]{64}")
+_OID = re.compile(r"(?:[0-9a-f]{40}|[0-9a-f]{64})")
+
+
+@dataclass(frozen=True)
+class ExecutionSnapshot:
+    directory: Path
+    commit_oid: str | None
+
+
+def _digest(files):
+    return hashlib.sha256(json.dumps(files, sort_keys=True).encode("utf-8")).hexdigest()
+
+
+def _location(spec_dir, identifier, *, legacy=False):
+    if not isinstance(identifier, str) or not _SNAPSHOT.fullmatch(identifier):
+        raise ValueError(f"{spec_dir}: invalid execution snapshot identifier: {identifier!r}")
+    root = spec_dir / (VERSIONS_DIR if legacy else EXECUTIONS_DIR)
+    target = root / (f"execution-{identifier}" if legacy else identifier)
+    for directory in (root, target):
+        if directory.is_symlink() or (directory.exists() and not directory.is_dir()):
+            raise ValueError(f"invalid execution snapshot directory: {directory}")
+    return target
+
+
+def _verify(directory, identifier):
+    try:
+        if _digest(fingerprint(directory, bundle_files(directory))) != identifier:
+            raise ValueError("managed files differ from the saved snapshot")
+    except (OSError, ValueError) as exc:
+        raise ValueError(f"{directory}: cannot resolve execution snapshot: {exc}") from exc
+
+
+def execution_bindings(metadata):
+    bindings = metadata.get(BINDINGS, {})
+    if not isinstance(bindings, dict):
+        raise ValueError(f"expected an object in {BINDINGS}")
+    return bindings
+
+
+def resolve_execution_snapshot(spec_dir, task_id, metadata):
+    """Resolve a recorded binding. Legacy tasks without one use the live bundle."""
+    bindings = execution_bindings(metadata)
+    key = str(task_id)
+    if key not in bindings:
+        return ExecutionSnapshot(spec_dir, None)
+    record = bindings[key]
+    if not isinstance(record, dict) or not isinstance(record.get("commit_oid"), str) or not (
+        _OID.fullmatch(record["commit_oid"])
+    ):
+        raise ValueError(f"{spec_dir}: invalid execution binding for step {task_id}")
+    identifier = record.get("snapshot")
+    directory = _location(spec_dir, identifier)
+    if not directory.exists():
+        previous = _location(spec_dir, identifier, legacy=True)
+        if previous.exists():
+            directory = previous
+    _verify(directory, identifier)
+    return ExecutionSnapshot(directory, record["commit_oid"])
+
+
+def freeze_execution_snapshot(spec_dir, source, commit_oid, *, origin="execution"):
+    """Install and verify an immutable snapshot before returning its binding record."""
+    if not isinstance(commit_oid, str) or not _OID.fullmatch(commit_oid):
+        raise ValueError(f"{spec_dir}: expected a full Git commit OID, got {commit_oid!r}")
+    files = fingerprint(source, bundle_files(source))
+    identifier = _digest(files)
+    target = _location(spec_dir, identifier)
+    if not target.exists():
+        target.parent.mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=target.parent, prefix=".execution-") as temporary:
+            staging = Path(temporary)
+            copy_managed_files(source, staging, files, expected=files)
+            _verify(staging, identifier)
+            staging.rename(target)
+    _verify(target, identifier)
+    return {"snapshot": identifier, "commit_oid": commit_oid, "origin": origin}
+
+
+def bind_execution_snapshot(spec_dir, task_id, commit_oid):
+    """Persist a new task binding durably under the apply write guard."""
+    metadata = read_bundle_metadata(spec_dir)
+    bindings = execution_bindings(metadata)
+    key = str(task_id)
+    if key not in bindings:
+        binding = freeze_execution_snapshot(spec_dir, spec_dir, commit_oid)
+        atomic_write_json(spec_dir / META_FILE, {**metadata, BINDINGS: {**bindings, key: binding}})
+    return resolve_execution_snapshot(spec_dir, task_id, read_bundle_metadata(spec_dir))

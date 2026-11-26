@@ -9,6 +9,7 @@ from urllib.parse import urlsplit
 from artifact_markdown import MarkdownLink, markdown_links, markdown_sections
 from repo_artifacts import decode_uri_component, resolve_repo_reference
 from spec_artifacts import (
+    ASSETS_DIR,
     Artifact,
     ArtifactError,
     is_reserved_bundle_path,
@@ -58,8 +59,11 @@ def _validate_local(spec_dir, source, link, sections):
     if is_reserved_bundle_path(path, allow_assets=True):
         raise ValueError(f"reserved target path {path}")
     locate_bundle_file(spec_dir, path)
-    if not link.image and path.suffix.casefold() == ".md" and path.as_posix() not in sections:
-        raise ValueError(f"target document is not registered: {path}")
+    if path.as_posix() not in sections:
+        if not link.image and path.suffix.casefold() == ".md":
+            raise ValueError(f"target document is not registered: {path}")
+        if path.parts[0] != ASSETS_DIR:
+            raise ValueError(f"local attachment must be under {ASSETS_DIR}/: {path}")
     if not link.image:
         _require_anchor(fragment, sections.get(path.as_posix(), {}))
 
