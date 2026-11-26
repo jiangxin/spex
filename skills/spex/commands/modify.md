@@ -98,6 +98,9 @@ EOF
 - Use `$modify_prompt` to update the candidate main and affected supporting
   documents. Register the complete candidate manifest if document paths or
   membership change, following the staged editing reference from Phase 3.
+- Incorporate request sources using the
+  [self-contained delivery rules](../references/plan-command-common.md#self-contained-delivery)
+  for all templates, including custom overrides.
 - Read-only explore within the shared whitelist only to confirm
   referenced names and locations. ON_FAIL -> STOP before Phase 6.
 
@@ -174,6 +177,8 @@ SPEX_SPEC_SESSION="$modify_owner" $spex_skill_dir/scripts/spex todo-helper remov
 
 ### Phase 8: Post-Action
 
+- Check that the candidate and revised todo meet the shared
+  [handoff check](../references/plan-command-common.md#self-contained-delivery).
 - Run finalization. It validates todo, syncs the description including
   the bound branch when present, and publishes the next version. Follow
   [Publication and recovery](../references/plan-command-common.md#publication-and-recovery).

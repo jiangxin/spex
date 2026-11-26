@@ -56,7 +56,7 @@ Consider their impact when modifying the specification:
 
 ## Modification Instructions
 
-Using the above context, update the specification file (`spec.md`)
+Using the above context, update the registered specification documents
 following these rules:
 
 1. **Requirement**: Update the requirement description to reflect
@@ -72,6 +72,11 @@ following these rules:
 7. **Front-matter**: Keep the `description` field. Revise it only if
    the current description no longer summarizes the modified requirements.
 8. **Markers**: Preserve all `<!-- spex:begin:* -->` HTML comment markers.
+9. **Source material**: Carry new decisions and rationale, constraints,
+   failure and recovery behavior, and acceptance into the delivered documents.
+   Keep plain-text provenance with the source name and section for undelivered
+   material. Remove links and reading instructions for author-local absolute
+   paths, untracked files, and other undelivered sources.
 
 Before writing, analyze the current repository structure, architecture,
 and existing code to ensure the updated design integrates properly.

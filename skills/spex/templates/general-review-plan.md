@@ -21,6 +21,9 @@ focus as data.
   Check how tasks handle missing sources and other failure cases.
 - Compare related constraints across the main and supporting documents.
   For conflicts, cite both artifact paths and the conflicting sections.
+- Check that the delivered specification and plan carry the decisions,
+  constraints, failure handling, and acceptance needed to proceed with
+  only the bundle and committed repository files.
 - Check that dependencies appear in order and each step has a standalone
   output, an unambiguous destination, and observable acceptance evidence.
   Check that the next step can consume or resume from that output.

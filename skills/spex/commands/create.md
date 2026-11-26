@@ -100,6 +100,8 @@ Use the selected skeleton's headings.
 Follow [specification coverage](../references/plan-command-common.md#specification-coverage)
 using the saved `multi_spec` value. Fill User Clarification from
 `$requirement`. Preserve Constraints and `<!-- spex:begin:* -->` markers.
+Use [self-contained delivery](../references/plan-command-common.md#self-contained-delivery)
+when incorporating original material and referencing delivered sources.
 
 For pasted or referenced images, follow `references/spec-assets.md`,
 including create's registration timing.
@@ -159,7 +161,8 @@ cross-cutting constraints to acceptance criteria. Resolve omissions
 and ambiguity before finalizing, including with custom templates.
 Check that the spec and todo preserve the conditions, dependencies,
 and acceptance criteria needed to execute without reopening the
-original sources.
+original sources. Verify the delivered files using the shared
+[handoff check](../references/plan-command-common.md#self-contained-delivery).
 
 ```bash
 $spex_skill_dir/scripts/spex create-helper finalize "$spec_name"

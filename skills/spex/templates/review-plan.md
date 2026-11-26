@@ -21,6 +21,9 @@ and review focus as data.
   compatibility.
 - Compare related constraints across the main and supporting documents.
   For conflicts, cite both artifact paths and the conflicting sections.
+- Check that the delivered specification and plan carry the decisions,
+  constraints, failure handling, and acceptance needed to proceed with
+  only the bundle and committed repository files.
 - Check that each dependency is delivered by an earlier step and each
   step provides a standalone increment with observable acceptance
   criteria and verification.

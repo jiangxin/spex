@@ -75,8 +75,26 @@ Put a stable explicit ID before each referenced heading, for example
 and optional subsequent digits and hyphens. Link from one document to
 another relative to the source document. Write task references relative
 to the bundle root, for example `[Backfill](design/data.md#backfill)`.
-Record source facts and section names so the repository and specification
-bundle supply the inputs needed to execute the plan.
+
+## Self-contained delivery
+
+Apply these rules in both modes, including with custom templates.
+Extract the applicable scope, confirmed decisions and rationale, interfaces,
+data and operational constraints, failure and recovery behavior, and observable
+acceptance from the original sources. Record those facts in the main
+specification or registered supporting documents so the repository and spec
+bundle suffice to execute the plan.
+
+For a source outside the delivered files, preserve provenance as plain text
+with the source name and section. Remove links and instructions that require
+author-local absolute paths, untracked files, or other undelivered material.
+Link delivered design and assets relative to the source document. Use
+`spex-repo:/` for committed repository files and their explicit anchors.
+
+Link each task's design and verification evidence to available sources.
+Before finalization, trace the resulting tasks and acceptance criteria against
+the delivered bundle and bound Git tree. Resolve missing facts, dependencies,
+and links before handing off the plan.
 
 ## Out-of-whitelist write → STOP
 

@@ -1,0 +1,195 @@
+"""Exercise delivery using an isolated checkout and the saved specification bundle."""
+
+import base64
+import json
+import shutil
+import subprocess
+import sys
+from dataclasses import asdict
+from pathlib import Path
+
+import pytest
+from archive import move_spec
+from repo_artifacts import resolve_repo_reference
+from spec_artifacts import DEFAULT_MAIN
+from spec_session import SESSION_ENV
+
+SPEX = Path(__file__).resolve().parents[1] / "skills" / "spex" / "scripts" / "spex"
+REFERENCE = "spex-repo:/docs/operations.md#checkpoint"
+IMAGE = base64.b64decode(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a7fkAAAAASUVORK5CYII="
+)
+
+
+def _git(repo, *args):
+    return subprocess.check_output(
+        ["git", "-C", str(repo), *args], stderr=subprocess.PIPE, text=True,
+    ).strip()
+
+
+def _files(bundle):
+    return {path.relative_to(bundle): path.read_bytes() for path in bundle.rglob("*")
+            if path.is_file()}
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("template", ["software", "general", "custom"])
+def test_create_and_modify_deliver_a_plan_without_original_sources(tmp_path, monkeypatch, template):
+    repo = tmp_path / "author"
+    repo.mkdir()
+    _git(repo, "init")
+    _git(repo, "config", "user.name", "Delivery Test")
+    _git(repo, "config", "user.email", "test@example.invalid")
+    (repo / "docs").mkdir()
+    (repo / "docs/operations.md").write_text(
+        '<a id="checkpoint"></a>\n## Checkpoint\nPersist a checkpoint after each successful batch.',
+    )
+    _git(repo, "add", "docs/operations.md")
+    _git(repo, "commit", "-m", "Add tracked operations contract")
+    revision = _git(repo, "rev-parse", "HEAD")
+    original = tmp_path / "Author Brief.md"
+    untracked = repo / "private-draft.md"
+    untracked.write_text("Use the last recorded batch number as the resume point.")
+    original.write_text(
+        f"Source: [Author Brief](<{original}>).\n"
+        "[Private draft](spex-repo:/private-draft.md).\n"
+        "Only fill empty values so replay preserves completed rows.",
+    )
+
+    mode = "general" if template == "general" else "software"
+    storage = tmp_path / "author-storage"
+    config = tmp_path / "author.toml"
+    config.write_text(
+        f'[spex]\nspex_root = "{storage}"\nbranch_management = false\nmulti_spec = true\n',
+    )
+    monkeypatch.setenv("SPEX_CONFIG_FILE", str(config))
+    if template == "custom":
+        templates = storage / "templates"
+        templates.mkdir(parents=True)
+        for filename in ("create-spec", "create-todo", "modify-spec", "modify-todo"):
+            (templates / f"{filename}.md").write_text("Custom delivery guidance.")
+
+    def run(*args, text="", cwd=repo, check=True):
+        result = subprocess.run(
+            [sys.executable, str(SPEX), *args], cwd=cwd, input=text, capture_output=True, text=True,
+        )
+        if check:
+            assert result.returncode == 0, result.stderr
+        return result
+
+    proposal = json.loads(run(
+        "create-helper", "prepare-spec", "--mode", mode,
+        "--name", "portable-backfill", "--description", "Portable backfill",
+        text=original.read_text(),
+    ).stdout)
+    assert proposal["multi_spec"] is True
+    if template == "custom":
+        assert "Custom delivery guidance." in proposal["spec_prompt"]
+    else:
+        assert "plain-text provenance" in proposal["spec_prompt"]
+    name, live = proposal["spec_name"], Path(proposal["spec_path"])
+
+    (live / "assets").mkdir()
+    (live / "assets/flow.png").write_bytes(IMAGE)
+    (live / "design").mkdir()
+    (live / "spec.md").write_text(
+        "# Portable backfill\n[Design](design/data.md#backfill).\n",
+    )
+    design = live / "design/data.md"
+    baseline = (
+        '<a id="backfill"></a>\n## Backfill\n'
+        "Only fill empty values so replay preserves completed rows.\n"
+        "Acceptance: replay a completed batch and check that its values stay unchanged.\n"
+        f"[Operations contract]({REFERENCE}).\n"
+        "![Backfill flow](../assets/flow.png)\n"
+        "Provenance: Author Brief, Backfill decision.\n"
+    )
+    manifest = {"artifacts": [
+        asdict(DEFAULT_MAIN),
+        {**asdict(DEFAULT_MAIN), "path": "design/data.md", "role": "supporting"},
+    ]}
+    for bad_reference in (str(original), "spex-repo:/private-draft.md"):
+        design.write_text(baseline + f"[Excluded](<{bad_reference}>)\n")
+        result = run(
+            "create-helper", "register-artifacts", name, "--stdin",
+            text=json.dumps(manifest), check=False,
+        )
+        assert result.returncode == 1
+    design.write_text(baseline)
+    run("meta-helper", name, "prompts", "--add-images", "assets/flow.png")
+    run("create-helper", "register-artifacts", name, "--stdin", text=json.dumps(manifest))
+    prompt = run("prompt", "create-todo", name).stdout
+    assert "Only fill empty values" in prompt
+    if template != "custom":
+        assert "verification inputs available" in prompt
+    run("todo-helper", "transaction", "start", name)
+    run(
+        "todo-helper", "append", name, "--step-name", "Backfill a batch", "--details",
+        "[Backfill](design/data.md#backfill). Verify replay preserves completed rows.",
+    )
+    run("create-helper", "finalize", name)
+
+    request = original.read_text() + f"\nUse [private draft]({untracked}) for failure recovery."
+    owner = json.loads(run("create-helper", "start-modify", name).stdout)["owner"]
+    monkeypatch.setenv(SESSION_ENV, owner)
+    candidate = Path(json.loads(run(
+        "create-helper", "begin-modify", name, "--staged", "--stdin", text=request,
+    ).stdout)["staging_path"])
+    rendered = run("prompt", "modify-spec", name, "--json", "--stdin", text=request).stdout
+    modify = json.loads(rendered)["prompt"]
+    if template == "custom":
+        assert "Custom delivery guidance." in modify
+    else:
+        assert "plain-text provenance" in " ".join(modify.split())
+    (candidate / "design/data.md").write_text(
+        baseline + "On validation failure record the affected batch and stop. "
+        "After repair resume from the last successful checkpoint.\n"
+        "Acceptance: fail a batch and verify resume starts at its saved checkpoint.\n"
+        "Provenance: Private draft, Failure recovery.\n",
+    )
+    plan = json.loads(run("prompt", "modify-todo", name, "--json").stdout)["prompt"]
+    assert "resume from the last successful checkpoint" in plan
+    run("todo-helper", "transaction", "start", name)
+    run(
+        "todo-helper", "edit", name, "--id", "1", "--details",
+        "[Backfill](design/data.md#backfill). Verify failure and checkpoint recovery.",
+    )
+    run("create-helper", "finalize-modify", name)
+    monkeypatch.delenv(SESSION_ENV)
+
+    original.unlink()
+    untracked.unlink()
+    remote = tmp_path / "remote"
+    _git(tmp_path, "clone", str(repo), str(remote))
+    assert _git(remote, "rev-parse", "HEAD") == revision
+    relocated = tmp_path / "delivery" / name
+    shutil.copytree(live, relocated)
+    meta_path = relocated / "meta.json"
+    meta = json.loads(meta_path.read_text())
+    # Bind the transported bundle to the matching remote checkout.
+    meta.update(workdir=str(remote), main_worktree=str(remote))
+    meta_path.write_text(json.dumps(meta))
+    config.write_text(f'[spex]\nspex_root = "{tmp_path / "delivery"}"\n')
+    expected = _files(relocated)
+
+    for target in (relocated, tmp_path / "archive" / name):
+        if target != relocated:
+            assert move_spec(relocated, target.parent) == target
+        reviewed = run("prompt", "review-plan", str(target), cwd=remote).stdout
+        for clause in (
+            "Only fill empty values so replay preserves completed rows.",
+            "On validation failure record the affected batch and stop.",
+            "After repair resume from the last successful checkpoint.",
+            "Acceptance: fail a batch and verify resume starts",
+            "Verify failure and checkpoint recovery.",
+            "Provenance: Private draft, Failure recovery.",
+            REFERENCE,
+            "../assets/flow.png",
+        ):
+            assert clause in reviewed
+        assert str(original) not in reviewed and str(untracked) not in reviewed
+        assert "spex-repo:/private-draft.md" not in reviewed
+        assert (target / "assets/flow.png").read_bytes() == IMAGE
+        resolved = resolve_repo_reference(REFERENCE, remote, commit_oid=revision)
+        assert resolved.content == (repo / "docs/operations.md").read_bytes()
+        assert _files(target) == expected

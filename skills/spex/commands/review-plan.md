@@ -45,6 +45,8 @@ unfinished steps with a recorded `commit_title`.
 
 Compare related constraints across the artifacts. Cite both paths and
 sections when their instructions conflict.
+Check whether the plan can execute with the delivered bundle and bound
+Git tree using the [self-contained delivery rules](../references/plan-command-common.md#self-contained-delivery).
 
 ## Phase 3: Report Findings
 
