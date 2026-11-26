@@ -95,7 +95,7 @@ def _validate_link(spec_dir, source, link: MarkdownLink, sections, worktree, com
 def validate_document_links(
     spec_dir: Path, artifacts: tuple[Artifact, ...], *,
     worktree: Path | str | None = None, commit_oid: str | None = None,
-) -> None:
+) -> str | None:
     """Validate links from resolved artifacts, using one Git commit for all Git targets."""
     contents = {item.path: read_artifact(spec_dir, item) for item in artifacts}
     sections = {path: markdown_sections(content, path) for path, content in contents.items()}
@@ -105,3 +105,4 @@ def validate_document_links(
                 commit_oid = _validate_link(spec_dir, source, link, sections, worktree, commit_oid)
             except (OSError, ValueError) as exc:
                 raise ArtifactError(f"{source}: {link.destination!r}: {exc}") from exc
+    return commit_oid

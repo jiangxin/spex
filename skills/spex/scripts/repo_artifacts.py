@@ -60,6 +60,15 @@ def bound_git_environment() -> dict[str, str]:
     return {name: value for name, value in os.environ.items() if name not in overrides}
 
 
+def bound_repository_worktree(meta: dict, project) -> Path | None:
+    """Select the recorded coding checkout within the invoking project context."""
+    location = meta.get("spex_worktree") or meta.get("workdir")
+    if not isinstance(location, str) or not location or not project.is_related_to(meta):
+        return None
+    path = Path(location)
+    return path.resolve() if path.is_absolute() else None
+
+
 def _git(worktree: Path, *args: str) -> bytes:
     return subprocess.run(
         ["git", "--no-replace-objects", "--literal-pathspecs", *args],

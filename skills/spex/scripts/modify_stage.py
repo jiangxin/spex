@@ -16,6 +16,7 @@ from spec_artifacts import (
     MODIFY_STAGE_PREFIX,
     TODO_FILE,
     TODO_LOCK,
+    is_reserved_bundle_path,
     locate_bundle_file,
     resolve_artifacts,
 )
@@ -45,19 +46,22 @@ def _asset_names(spec_dir):
         if path.is_file():
             name = path.relative_to(spec_dir).as_posix()
             name.encode("utf-8")
+            if is_reserved_bundle_path(PurePosixPath(name), allow_assets=True):
+                raise ValueError(f"reserved asset path: {path}")
             result.append(name)
     return tuple(result)
 
 
 def bundle_files(spec_dir: Path) -> tuple[str, ...]:
     """List managed regular files after checking document and asset paths."""
-    meta = _read_bundle_meta(spec_dir)
+    meta = read_bundle_metadata(spec_dir)
     artifacts = resolve_artifacts(spec_dir, meta.get("artifacts", []))
     locate_bundle_file(spec_dir, PurePosixPath(TODO_FILE))
     return META_FILE, TODO_FILE, *(item.path for item in artifacts), *_asset_names(spec_dir)
 
 
-def _read_bundle_meta(spec_dir):
+def read_bundle_metadata(spec_dir):
+    """Read raw bundle metadata without filling defaults or following symlinks."""
     path, _ = locate_bundle_file(spec_dir, PurePosixPath(META_FILE))
     meta = json.loads(path.read_text(encoding="utf-8"))
     if not isinstance(meta, dict):
@@ -68,7 +72,7 @@ def _read_bundle_meta(spec_dir):
 def read_staged_meta(spec_dir: Path) -> SpecMeta:
     """Read staged metadata after checking its local file type."""
     try:
-        return SpecMeta.from_dict(_read_bundle_meta(spec_dir))
+        return SpecMeta.from_dict(read_bundle_metadata(spec_dir))
     except (OSError, ValueError) as exc:
         raise SessionError(str(exc)) from exc
 
@@ -129,7 +133,7 @@ def replace_manifest(candidate: Path, manifest: list) -> None:
     from dataclasses import asdict
 
     artifacts = resolve_artifacts(candidate, manifest)
-    meta = _read_bundle_meta(candidate)
+    meta = read_bundle_metadata(candidate)
     meta["artifacts"] = [asdict(item) for item in artifacts]
     atomic_write_json(candidate / META_FILE, meta)
 

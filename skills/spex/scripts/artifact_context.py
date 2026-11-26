@@ -69,10 +69,14 @@ def _reference_content(spec_dir, artifacts, references, source):
             raise ArtifactError(f"{source}: {reference!r}: {exc}") from exc
 
 
-def validate_task_references(spec_dir: Path, manifest: list, tasks: list[dict]) -> None:
+def validate_task_references(
+    spec_dir: Path, manifest: list, tasks: list[dict], *, current_only: bool = False,
+) -> None:
     """Verify every referenced section before a task plan is persisted."""
     artifacts = manifest_entries(manifest)
     for index, task in enumerate(tasks, 1):
+        if current_only and (task.get("completed_at") or task.get("commit_title")):
+            continue
         source = f"step-{index}/{len(tasks)}"
         details = task.get("details") or ""
         if not isinstance(details, str):
