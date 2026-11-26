@@ -114,6 +114,8 @@ $spex_skill_dir/scripts/spex prompt apply-one-task --json "$spec_name"
 ### Phase 7: Mark Task Complete
 
 - Load and follow `references/apply-task-phases.md` Phase 7 exactly
+- [Release apply ownership](../references/apply-task-phases.md#release-successful-apply-ownership)
+  after confirmed completion.
 
 ### Phase 8: Summary and Stop
 

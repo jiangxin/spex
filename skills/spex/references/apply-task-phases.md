@@ -6,6 +6,19 @@ Load and follow `references/cli-contract.md` exactly.
 ## Phase 2: Validate Branch
 
 - Apply the Todo status recovery gate below before running precheck.
+- Acquire apply ownership before branch setup or task selection.
+
+```bash
+$spex_skill_dir/scripts/spex apply-helper start-session --name "$spec_name"
+```
+
+- On exit 0 bind `$apply_owner` from JSON `owner`. If `all_done` is true,
+  stop with the caller's completed-spec result. On other failures follow
+  the CLI diagnostic and stop.
+- Prefix every later spec-specific Spex invocation for this spec with
+  `SPEX_SPEC_SESSION="$apply_owner"`. Pass this owner explicitly to
+  implementation, review, and fix sub-agents. It stays bound across
+  all tasks in `apply`. Preserve the session on failure.
 - Side effects: with branch management enabled, prepares
   `spex/<name>` based on `meta.branch`, recording `spex_branch` in
   `meta.json` and setting the branch description as needed. After
@@ -357,6 +370,19 @@ duplicate the four steps in `apply.md` / `apply-one-step.md`.
   finalization failed. For interruption or an unknown result, inspect
   the current todo and lock before reporting what persisted. Never
   retry finalization automatically.
+
+### Release successful apply ownership
+
+After a successful step, release ownership before the summary if using
+`apply-one-step` or if the spec has no remaining tasks. In `apply` with
+unfinished tasks, keep the same owner and return to Phase 3.
+
+```bash
+SPEX_SPEC_SESSION="$apply_owner" $spex_skill_dir/scripts/spex apply-helper finish-session --name "$spec_name"
+```
+
+On failure, report stderr and preserve the current state. Start a new
+session for each subsequent spec in `--all`.
 
 ### Recover a completion or finalization
 

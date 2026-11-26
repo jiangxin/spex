@@ -9,6 +9,7 @@ import sys
 from pathlib import Path
 
 from acceptance import validate_acceptance_evidence
+from apply_session import guard_apply, mark_step_completed, verify_task
 from cli import ArgumentParser
 from common import (
     DEFAULT_SPEX_BRANCH_PREFIX,
@@ -475,17 +476,26 @@ def _do_precheck(args):
     """Perform branch setup for applying a spec."""
     import common
     import config as cfg
+
+    ctx = cfg.get_project_context()
+    spec_dir = common.resolve_spec_dir(args.name)
+    with guard_apply(spec_dir, write=True):
+        _precheck(spec_dir, ctx, args)
+
+
+def _precheck(spec_dir, ctx, args):
+    import common
+    import config as cfg
     import hooks
     from modify_session import guard_modify
     from published_revision import guard_create
 
-    ctx = cfg.get_project_context()
-    spec_dir = common.resolve_spec_dir(args.name)
     try:
         guard_create(spec_dir)
         guard_modify(spec_dir)
     except ValueError as exc:
         sys.exit(str(exc))
+
     # Branch/worktree ops use main top_workdir; coding cwd may differ.
     validate_apply_branch(ctx.config, spec_dir, cwd=ctx.top_workdir)
 
@@ -535,10 +545,16 @@ def _do_ensure_branch(args):
     """
     import common
     import config as cfg
-    from branch import branch_exists, get_current_branch
-
     ctx = cfg.get_project_context()
     spec_dir = common.resolve_spec_dir(args.name)
+    with guard_apply(spec_dir, write=True):
+        _ensure_branch(spec_dir, ctx)
+
+
+def _ensure_branch(spec_dir, ctx):
+    import common
+    from branch import branch_exists, get_current_branch
+
     meta = common.load_meta(spec_dir) or SpecMeta()
     # Prefer spex worktree when set; else main top_workdir.
     cwd = resolve_apply_git_cwd(meta, ctx.top_workdir)
@@ -602,9 +618,14 @@ def cli_ensure_branch(argv=None):
 
 
 def _do_post_action(args):
-    from common import resolve_spec_dir
+    from common import is_spec_completed, resolve_spec_dir
 
-    _run_post_action(resolve_spec_dir(args.name))
+    spec_dir = resolve_spec_dir(args.name)
+    with guard_apply(spec_dir, write=True) as active:
+        if active and (active.get("phase") != "running" or not is_spec_completed(spec_dir)):
+            sys.exit(f"{spec_dir}: post-action recovery requires completed todo and pending tail")
+        _run_post_action(spec_dir)
+        mark_step_completed(spec_dir, active)
 
 
 def _run_post_action(spec_dir):
@@ -671,8 +692,9 @@ def _do_dirty(args):
     name = getattr(args, "name", None)
     if name:
         spec_dir = common.resolve_spec_dir(name)
-        meta = common.load_meta(spec_dir)
-        cwd = resolve_apply_git_cwd(meta, cwd)
+        with guard_apply(spec_dir):
+            meta = common.load_meta(spec_dir)
+            cwd = resolve_apply_git_cwd(meta, cwd)
 
     try:
         dirty, paths, spex_root_abs = collect_dirty(spex_root, cwd=cwd)
@@ -702,14 +724,22 @@ def cli_dirty(argv=None):
 
 def _do_verify_handoff(args):
     """Validate evidence and the expected checkout for a general task."""
+    from common import resolve_spec_dir
+
+    spec_dir = resolve_spec_dir(args.name)
+    with guard_apply(spec_dir) as active:
+        verify_task(spec_dir, active, args.id)
+        _verify_handoff(spec_dir, args)
+
+
+def _verify_handoff(spec_dir, args):
     from branch import get_current_branch
-    from common import load_meta, resolve_spec_dir, sha_from_commit_title
+    from common import load_meta, sha_from_commit_title
     from config import get_project_context
     from review_helper import general_review_head, review_filename, sha_matches
     from todo_helper import normalize_skip_commit, validate_todo
 
     try:
-        spec_dir = resolve_spec_dir(args.name)
         meta = load_meta(spec_dir)
         if meta is None or meta.task_mode != GENERAL:
             raise ValueError("verify-handoff requires a general-mode spec")
@@ -806,15 +836,23 @@ def _finish_step_transaction(todo_path, backup, name, action, exit_code):
 def _do_complete_step(args):
     """Persist completion and report whether this invocation reached the tail."""
     from common import resolve_spec_dir
+    spec_dir = resolve_spec_dir(args.name)
+    with guard_apply(spec_dir, write=True) as active:
+        verify_task(spec_dir, active, args.id)
+        _complete_step(spec_dir, args, active)
+
+
+def _complete_step(spec_dir, args, active):
     from debug_log import emit_apply_task
 
-    spec_dir = resolve_spec_dir(args.name)
     changed, remaining = _complete_step_transaction(spec_dir, args)
     finalization = "not_needed"
     if remaining == 0:
         finalization = _finalize_completed_spec(spec_dir, args.id, changed)
     elif changed:
         emit_apply_task(spec_dir, "done", id=args.id)
+    if changed:
+        mark_step_completed(spec_dir, active)
     print(json.dumps({
         "completion": "completed" if changed else "already_completed",
         "remaining": remaining,
@@ -850,6 +888,12 @@ def _build_parser():
         description="Helper utilities for applying specs.",
     )
     subs = parser.add_subparsers(dest="subcmd", title="Subcommands")
+
+    for action, help_text in (
+        ("start-session", "Acquire ownership before applying a specification"),
+        ("finish-session", "Release ownership after verified step completion"),
+    ):
+        subs.add_parser(action, help=help_text).add_argument("--name", required=True)
 
     p_precheck = subs.add_parser(
         "precheck",
@@ -948,3 +992,12 @@ def main(argv=None):
         _do_verify_handoff(args)
     elif args.subcmd == "complete-step":
         _do_complete_step(args)
+    elif args.subcmd in ("start-session", "finish-session"):
+        import apply_session
+        from common import resolve_spec_dir
+
+        spec_dir = resolve_spec_dir(args.name)
+        if args.subcmd == "start-session":
+            print(json.dumps(apply_session.start(spec_dir)))
+        else:
+            apply_session.finish(spec_dir)

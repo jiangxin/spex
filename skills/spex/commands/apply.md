@@ -154,7 +154,8 @@ $spex_skill_dir/scripts/spex prompt apply-one-task --json "$spec_name"
 - If `$remaining` > 0, return to Phase 3. Use a fresh sub-agent
   for Phases 4–5 when `resume_phase` is `implement`.
 - If `$remaining` == 0 and Phase 7 confirmed finalization, go directly
-  to Phase 9. Phase 7 already ran post-action.
+  to Phase 9 after [releasing apply ownership](../references/apply-task-phases.md#release-successful-apply-ownership).
+  Phase 7 already ran post-action.
 
 ### Phase 9: Summary
 

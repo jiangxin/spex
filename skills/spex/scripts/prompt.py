@@ -12,6 +12,7 @@ import sys
 from pathlib import Path
 from typing import Optional
 
+from apply_session import bind_task, guard_apply
 from artifact_context import append_missing_artifact_context, build_artifact_context
 from cli import ArgumentParser, nonempty_spec_name
 from common import (
@@ -812,6 +813,14 @@ def _build_metadata(template_name, spec_name=None):
         spec_dir = resolve_spec_dir(spec_name)
         with guard_spec_command(spec_dir):
             return _build_spec_metadata(template_name, spec_name, spec_dir)
+    if template_name.startswith("apply-") and spec_name:
+        spec_dir = resolve_spec_dir(spec_name)
+        select_task = template_name == "apply-one-task"
+        with guard_apply(spec_dir, write=select_task) as active:
+            metadata = _build_spec_metadata(template_name, spec_name, spec_dir)
+            if select_task:
+                bind_task(spec_dir, active, metadata.get("current_task_id"))
+            return metadata
     return _build_spec_metadata(template_name, spec_name)
 
 
