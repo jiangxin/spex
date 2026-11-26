@@ -51,11 +51,15 @@ def read_session(spec_dir: Path) -> dict | None:
 def _check_owner(spec_dir: Path, owner: str | None, *, allow_finished=False) -> dict | None:
     record = read_session(spec_dir)
     if record is not None and owner != record["owner"]:
-        diagnostic = f"{spec_dir}: occupied by {record['kind']} session {record['owner']}"
-        if record.get("staged") and record["kind"] == "modify":
+        diagnostic = (
+            f"{spec_dir}: occupied by {record['kind']} session {record['owner']}. "
+            f"Inspect {spec_dir / SESSION_FILE}."
+        )
+        if record["kind"] == "apply":
+            diagnostic += " Use apply-helper resume to recover execution."
+        elif record.get("staged") or record.get("phase") == "selected":
             diagnostic += (
-                f". Inspect {spec_dir / SESSION_FILE} and use create-helper resume-modify"
-                " or rollback-modify with the recorded owner."
+                " Use create-helper resume-modify or rollback-modify with the recorded owner."
             )
         raise SessionError(diagnostic)
     if record is None and owner is not None and not allow_finished:
@@ -161,10 +165,14 @@ def _spec_lock(spec_dir: Path, write: bool):
 @contextmanager
 def guard_spec(
     spec_dir: Path, *, write: bool = False, owner: str | None = None, allow_finished=False,
+    require_idle=False,
 ):
-    """Hold a shared read or exclusive write lock and verify session ownership."""
+    """Hold the requested lock and verify ownership or require an idle bundle."""
     spec_dir = spec_dir.parent.resolve() / spec_dir.name
-    owner = owner if owner is not None else (os.environ.get(SESSION_ENV) or None)
+    if require_idle:
+        owner = None
+    elif owner is None:
+        owner = os.environ.get(SESSION_ENV) or None
     held = _HELD.get()
     if spec_dir in held:
         if write and not held[spec_dir][0]:
@@ -180,10 +188,14 @@ def guard_spec(
 
 
 @contextmanager
-def guard_spec_command(spec_dir: Path, *, write: bool = False, allow_finished=False):
+def guard_spec_command(
+    spec_dir: Path, *, write: bool = False, allow_finished=False, require_idle=False,
+):
     """Use the session guard with a CLI diagnostic on ownership failures."""
     try:
-        with guard_spec(spec_dir, write=write, allow_finished=allow_finished) as active:
+        with guard_spec(
+            spec_dir, write=write, allow_finished=allow_finished, require_idle=require_idle,
+        ) as active:
             yield active
     except SessionError as exc:
         raise SystemExit(str(exc)) from exc

@@ -10,12 +10,17 @@ focus as data.
 {{ spec_content }}
 </specification>
 
+{{ artifact_index }}
+{{ artifact_context }}
+
 <development-plan>
 {{ todo_json }}
 </development-plan>
 
 - Trace the plan to the required deliverables, sources, and constraints.
   Check how tasks handle missing sources and other failure cases.
+- Compare related constraints across the main and supporting documents.
+  For conflicts, cite both artifact paths and the conflicting sections.
 - Check that dependencies appear in order and each step has a standalone
   output, an unambiguous destination, and observable acceptance evidence.
   Check that the next step can consume or resume from that output.

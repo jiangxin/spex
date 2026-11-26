@@ -20,7 +20,6 @@ from common import (
     get_spec_description,
     get_spex_root,
     get_template,
-    load_and_validate_todo_json,
     load_meta,
     load_todo,
     local_iso_timestamp,
@@ -29,16 +28,16 @@ from common import (
     sha_from_commit_title,
     strip_front_matter,
     todo_step_label,
-    validate_unique_ids,
 )
 from config import get_project_context
 from execution_snapshot import bind_execution_snapshot, resolve_execution_snapshot
+from plan_review import build_plan_review_context
 from spec_artifacts import DEFAULT_MAIN, ArtifactError, manifest_entries, read_main_artifact
 from spec_session import guard_spec_command
-from task_mode import GENERAL, SOFTWARE, TaskModeError, template_filename
+from task_mode import GENERAL, SOFTWARE, template_filename
 from template import TemplateError
 from template import render as render_template
-from todo_helper import normalize_skip_commit, validate_todo_fields
+from todo_helper import normalize_skip_commit
 
 # Review/fix prompt context (Phase 6 compact payloads).
 VALID_REVIEW_MODES = ("full", "delta")
@@ -1274,32 +1273,10 @@ _KNOWN_SUBCMDS = {
 }
 
 
-def _build_plan_review_context(spec_path, focus):
-    lock_path = spec_path / "todo.json.lock"
-    if lock_path.exists():
-        raise TemplateError(f"Unfinished todo transaction: {lock_path}")
-    spec_text = (spec_path / "spec.md").read_text(encoding="utf-8")
-    todos = load_and_validate_todo_json(spec_path / "todo.json", allow_empty=True)
-    validate_unique_ids(todos)
-    validate_todo_fields(todos)
-    meta = load_meta(spec_path)
-    if meta is None and (spec_path / "meta.json").exists():
-        raise TemplateError(f"Invalid spec metadata: {spec_path / 'meta.json'}")
-    if lock_path.exists():
-        raise TemplateError(f"Unfinished todo transaction: {lock_path}")
-    return {
-        "spec_name": spec_path.name,
-        "task_mode": meta.task_mode if meta else SOFTWARE,
-        "spec_content": spec_text,
-        "todo_json": json.dumps(todos, ensure_ascii=False, indent=2),
-        "prompt_context": focus,
-    }
-
-
 def _do_review_plan(args):
     try:
         focus = sys.stdin.read() if args.stdin_flag else ""
-        context = _build_plan_review_context(args.spec_path, focus)
+        context = build_plan_review_context(args.spec_path, focus)
         template_path = find_template_path(
             template_filename("review-plan", context["task_mode"]),
         )
@@ -1308,7 +1285,11 @@ def _do_review_plan(args):
         rendered = render_template(strip_front_matter(content), context)
         if not rendered.strip():
             raise TemplateError(f"{template_path} rendered an empty prompt")
-    except (OSError, UnicodeError, TaskModeError, TemplateError) as exc:
+        rendered = append_missing_artifact_context(rendered, context, include_main=True)
+        todo = context["todo_json"]
+        if todo not in rendered:
+            rendered = f"{rendered.rstrip()}\n\n<development-plan>\n{todo}\n</development-plan>"
+    except (OSError, ValueError, TemplateError) as exc:
         logger.error("Error rendering review-plan prompt: %s", exc)
         sys.exit(1)
     print(rendered)

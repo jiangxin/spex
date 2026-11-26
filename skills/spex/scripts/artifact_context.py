@@ -91,12 +91,17 @@ def validate_task_references(
         if current_only and (task.get("completed_at") or task.get("commit_title")):
             continue
         source = f"step-{index}/{len(tasks)}"
-        details = task.get("details") or ""
-        if not isinstance(details, str):
-            raise ArtifactError(f"{source}: details must be Markdown text")
-        references = task_artifact_references(spec_dir, artifacts, details, source=source)
-        for _ in _reference_content(spec_dir, artifacts, references, source):
-            pass
+        validate_task_reference(spec_dir, artifacts, task, source=source)
+
+
+def validate_task_reference(spec_dir, artifacts, task, *, source):
+    """Verify one task against the artifacts selected for its execution."""
+    details = task.get("details") or ""
+    if not isinstance(details, str):
+        raise ArtifactError(f"{source}: details must be Markdown text")
+    references = task_artifact_references(spec_dir, artifacts, details, source=source)
+    for _ in _reference_content(spec_dir, artifacts, references, source):
+        pass
 
 
 def append_missing_artifact_context(

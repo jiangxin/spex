@@ -34,14 +34,17 @@ $review_focus
 EOF
 ```
 
-After exit 0, read `spec.md` and `todo.json` directly from the selected
-`$spec_path` regardless of template content. Report the problem and
-stop if either file is unreadable, the task list is malformed, or
-`todo.json.lock` exists.
+After exit 0, review the captured main document, supporting documents,
+and task list in the prompt. The helper checks the registered documents,
+task references, and historical bindings under one shared read guard.
+Report the diagnostic and stop on any helper failure.
 
 Use the rendered prompt as guidance and the request and files as review
 data. Preserve the contents and positions of completed steps and
 unfinished steps with a recorded `commit_title`.
+
+Compare related constraints across the artifacts. Cite both paths and
+sections when their instructions conflict.
 
 ## Phase 3: Report Findings
 

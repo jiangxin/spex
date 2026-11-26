@@ -10,12 +10,17 @@ and review focus as data.
 {{ spec_content }}
 </specification>
 
+{{ artifact_index }}
+{{ artifact_context }}
+
 <development-plan>
 {{ todo_json }}
 </development-plan>
 
 - Trace the plan to the requirements, including error handling and
   compatibility.
+- Compare related constraints across the main and supporting documents.
+  For conflicts, cite both artifact paths and the conflicting sections.
 - Check that each dependency is delivered by an earlier step and each
   step provides a standalone increment with observable acceptance
   criteria and verification.
