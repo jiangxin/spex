@@ -7,12 +7,13 @@ from types import SimpleNamespace
 
 import modify_publish
 import pytest
+import todo_helper
 from common import SpecMeta
 from config import ProjectContext
 from modify_publish import prepare_publication
 from modify_stage import bundle_files, fingerprint, materialize
 from spec_artifacts import DEFAULT_MAIN, ArtifactError
-from spec_session import start_session
+from spec_session import SESSION_ENV, read_session, start_session, update_session
 
 
 @pytest.fixture
@@ -33,6 +34,125 @@ def draft(tmp_path):
         return candidate, active
 
     return live, stage
+
+
+@pytest.fixture
+def owned_draft(draft, monkeypatch):
+    import create_helper
+
+    live, stage = draft
+    candidate, record = stage()
+    owner = record["owner"]
+    update_session(
+        live, owner, staged=True, baseline_files=record["baseline_files"], pre_action="not_needed",
+    )
+    monkeypatch.setenv(SESSION_ENV, owner)
+    monkeypatch.setattr(create_helper, "resolve_spec_dir", lambda _name: live)
+    def finalize():
+        create_helper.main(["finalize-modify", live.name])
+
+    return live, candidate, finalize
+
+
+def test_staged_finalize_publishes_move_addition_and_todo(owned_draft, monkeypatch):
+    live, candidate, finalize = owned_draft
+    (candidate / "docs").mkdir()
+    (candidate / "spec.md").rename(candidate / "docs/main.md")
+    (candidate / "assets").mkdir()
+    (candidate / "assets/map.png").write_bytes(b"image")
+    (candidate / "docs/main.md").write_text(
+        "---\ndescription: Moved\n---\n![Map](../assets/map.png)", encoding="utf-8",
+    )
+    (candidate / "meta.json").write_text(json.dumps({
+        "version": 2, "custom": True,
+        "artifacts": [{**asdict(DEFAULT_MAIN), "path": "docs/main.md"}],
+    }), encoding="utf-8")
+    todo = candidate / "todo.json"
+    todo_helper.cmd_transaction(todo, "start")
+    tasks = json.loads(todo.read_text())
+    tasks[1]["name"] = "Revised task"
+    todo.write_text(json.dumps(tasks), encoding="utf-8")
+    hooks = []
+
+    def post(_event, _payload, _worktree, _name, *, before_execute, require_success):
+        assert require_success
+        assert read_session(live)["post_action"] == "pending"
+        assert (candidate / "todo.json.lock").exists()
+        before_execute()
+        assert read_session(live)["post_action"] == "started"
+        hooks.append(True)
+
+    monkeypatch.setattr("hooks.run_post_action", post)
+    finalize()
+    assert hooks == [True]
+    assert not candidate.exists() and not (live / "spec.md").exists()
+    assert read_session(live) is None
+    assert json.loads((live / "meta.json").read_text())["description"] == "Moved"
+    assert json.loads((live / "todo.json").read_text()) == tasks
+    assert (live / "assets/map.png").read_bytes() == b"image"
+    assert not (live / "versions/1").exists()
+    assert fingerprint(live / "versions/2", bundle_files(live)) == fingerprint(
+        live, bundle_files(live),
+    )
+
+
+@pytest.mark.parametrize("failure", ["install", "hook", "unknown-hook", "todo"])
+def test_publication_retains_progress_without_repeating_hook(owned_draft, monkeypatch, failure):
+    live, candidate, finalize = owned_draft
+    path = candidate / "todo.json"
+    todo_helper.cmd_transaction(path, "start")
+    hooks = []
+
+    def post(*args, before_execute, require_success):
+        before_execute()
+        hooks.append(True)
+        if failure == "hook":
+            raise RuntimeError("post-action exited with status 8")
+        if failure == "unknown-hook":
+            raise KeyboardInterrupt
+
+    def interrupt_copy(source, target, names, **options):
+        copy(source, target, names, **options)
+        if target == live:
+            raise KeyboardInterrupt
+
+    def fail_commit(*args, **kwargs):
+        raise SystemExit(1)
+
+    copy = modify_publish.copy_managed_files
+    monkeypatch.setattr("hooks.run_post_action", post)
+    if failure == "hook":
+        finalize()
+        assert read_session(live) is None
+        assert (live / "versions/2").is_dir()
+        assert hooks == [True]
+        return
+    with monkeypatch.context() as patch:
+        if failure == "install":
+            patch.setattr(modify_publish, "copy_managed_files", interrupt_copy)
+        elif failure == "todo":
+            patch.setattr(todo_helper, "cmd_transaction", fail_commit)
+        with pytest.raises(SystemExit if failure == "todo" else KeyboardInterrupt):
+            finalize()
+    record = read_session(live)
+    assert record["phase"] == {
+        "install": "publishing", "unknown-hook": "publish-hook", "todo": "publish-commit",
+    }[failure]
+    assert (candidate / "todo.json.lock").exists()
+    assert not (live / "versions/2").exists()
+    finalize()
+    assert read_session(live) is None
+    assert (live / "versions/2").is_dir()
+    assert hooks == ([] if failure == "install" else [True])
+
+
+def test_staged_finalize_without_numbered_snapshots(owned_draft, monkeypatch):
+    live, _, finalize = owned_draft
+    monkeypatch.setattr(modify_publish, "load_config", lambda: {"save_spec_versions": False})
+    finalize()
+    assert read_session(live) is None
+    assert not (live / "versions").exists()
+    assert json.loads((live / "meta.json").read_text())["version"] == 2
 
 
 def test_publication_plan_validates_moves_and_normalizes_candidate(draft):
@@ -97,6 +217,43 @@ def test_saving_request_may_fill_legacy_metadata_defaults(draft):
     metadata.prompts.append({"text": "Update", "timestamp": "now"})
     meta_path.write_text(json.dumps(metadata.to_dict()), encoding="utf-8")
     assert prepare_publication(live, active).metadata["prompts"][-1]["text"] == "Update"
+
+
+@pytest.mark.parametrize("boundary", ["after-validation", "during-normalization"])
+def test_publish_rejects_candidate_drift_before_install(owned_draft, monkeypatch, boundary):
+    import create_helper
+
+    live, candidate, finalize = owned_draft
+    original = fingerprint(live, bundle_files(live))
+    document = candidate / "spec.md"
+    broken = "[Broken](missing.md)"
+    if boundary == "after-validation":
+        capture = create_helper.capture_branch_description
+
+        def edit_after_validation(plan):
+            result = capture(plan)
+            document.write_text(broken, encoding="utf-8")
+            return result
+
+        monkeypatch.setattr(create_helper, "capture_branch_description", edit_after_validation)
+    else:
+        write = modify_publish.atomic_write_json
+
+        def edit_during_json_write(path, data):
+            write(path, data)
+            if path == candidate / "todo.json":
+                document.write_text(broken, encoding="utf-8")
+
+        monkeypatch.setattr(modify_publish, "atomic_write_json", edit_during_json_write)
+    before = read_session(live)
+
+    with pytest.raises(SystemExit, match="staged candidate changed after validation"):
+        finalize()
+
+    assert fingerprint(live, bundle_files(live)) == original
+    assert read_session(live) == before
+    assert not (live / "versions").exists()
+    assert document.read_text(encoding="utf-8") == broken
 
 
 @pytest.mark.slow

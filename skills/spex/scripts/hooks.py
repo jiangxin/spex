@@ -110,7 +110,8 @@ def _is_safe_to_execute(hook_path: Path, hook_name: str, workdir=None) -> bool:
 
 
 def run_hook(
-    hook_name: str, event_data: dict | Callable[[], dict], workdir=None,
+    hook_name: str, event_data: dict | Callable[[], dict], workdir=None, *,
+    before_execute=None,
 ) -> subprocess.CompletedProcess | None:
     """Find and execute a hook, piping JSON event data to stdin.
 
@@ -131,7 +132,9 @@ def run_hook(
     hook_path = find_hook(hook_name, workdir)
     if hook_path is None:
         return None
-    return _run_found_hook(hook_name, hook_path, event_data, workdir)
+    if before_execute is None:
+        return _run_found_hook(hook_name, hook_path, event_data, workdir)
+    return _run_found_hook(hook_name, hook_path, event_data, workdir, before_execute=before_execute)
 
 
 def _run_found_hook(hook_name, hook_path, event_data, workdir, *, before_execute=None):
@@ -193,7 +196,7 @@ def has_post_action(workdir=None) -> bool:
 
 
 def run_pre_action(event_type: str, payload: dict, workdir=None,
-                   spec_name: str | None = None) -> None:
+                   spec_name: str | None = None, *, before_execute=None) -> bool:
     """Convenience wrapper to run the pre-action hook.
 
     If the hook exits with a non-zero return code, terminates the process
@@ -208,6 +211,8 @@ def run_pre_action(event_type: str, payload: dict, workdir=None,
     if spec_name:
         payload = {**payload, "spec_name": spec_name}
     data = partial(_build_event_data, event_type, payload, workdir)
-    result = run_hook("pre-action", data, workdir)
+    options = {} if before_execute is None else {"before_execute": before_execute}
+    result = run_hook("pre-action", data, workdir, **options)
     if result is not None and result.returncode != 0:
         sys.exit(1)
+    return result is not None

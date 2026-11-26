@@ -162,7 +162,6 @@ def _do_modify_session(args):
 
 
 def _prepare_staged_modify(spec_dir, active, request):
-    from meta_helper import save_modify_request
     from modify_stage import materialize, read_staged_meta, verify_baseline
 
     phase = active.get("phase")
@@ -170,7 +169,9 @@ def _prepare_staged_modify(spec_dir, active, request):
     if phase == "selected":
         active = update_session(spec_dir, owner, phase="stage-copy", staged=True)
         phase = "stage-copy"
-    if not active.get("staged") or phase not in ("stage-copy", "stage-ready", "editing"):
+    if not active.get("staged") or phase not in (
+        "stage-copy", "stage-ready", "stage-request-saving", "editing",
+    ):
         raise ValueError(f"{spec_dir}: cannot prepare staged modify in phase {phase}")
     if phase == "stage-copy":
         _, files = materialize(spec_dir, active)
@@ -179,24 +180,67 @@ def _prepare_staged_modify(spec_dir, active, request):
     baseline, candidate = verify_baseline(spec_dir, active)
     meta = read_staged_meta(candidate)
     if phase == "stage-ready":
-        status = "not_needed"
-        if request is not None:
-            update_session(spec_dir, owner, phase="stage-request-running", pre_action="started")
-            save_modify_request(spec_dir, request, target_dir=candidate)
+        if request is None:
+            update_session(spec_dir, owner, phase="editing", pre_action="not_needed")
+        else:
+            active = _run_staged_pre_action(spec_dir, active, meta, request)
+            phase = "stage-request-saving"
             meta = read_staged_meta(candidate)
-            status = "succeeded"
-        update_session(spec_dir, owner, phase="editing", pre_action=status)
+    if phase == "stage-request-saving":
+        from meta_helper import write_modify_request
+
+        if request is None or _request_digest(request) != active.get("request_digest"):
+            raise ValueError(f"{candidate / META_FILE}: retry with the original staged request")
+        recorded = _staged_request(baseline, meta)
+        if recorded is None:
+            write_modify_request(meta, request, candidate)
+        elif not isinstance(recorded, dict) or recorded.get("text") != request:
+            raise ValueError(f"{candidate / META_FILE}: request differs from staged preparation")
+        update_session(spec_dir, owner, phase="editing")
     elif request:
-        previous = read_staged_meta(baseline).prompts
-        index = len(previous) if isinstance(previous, list) else 0
-        recorded = meta.prompts[index:index + 1] if isinstance(meta.prompts, list) else []
-        if (
-            active.get("pre_action") != "succeeded" or not recorded
-            or not isinstance(recorded[0], dict) or recorded[0].get("text") != request
-        ):
+        recorded = _staged_request(baseline, meta)
+        if not isinstance(recorded, dict) or recorded.get("text") != request:
             raise ValueError(f"{candidate / META_FILE}: request differs from staged preparation")
     main = manifest_entries(meta.artifacts)[0]
     print(json.dumps({"staging_path": str(candidate), "main_path": main.path}))
+
+
+def _request_digest(request):
+    import hashlib
+
+    return hashlib.sha256(request.encode("utf-8")).hexdigest()
+
+
+def _staged_request(baseline, meta):
+    from modify_stage import read_staged_meta
+
+    previous = read_staged_meta(baseline).prompts
+    index = len(previous) if isinstance(previous, list) else 0
+    prompts = meta.prompts if isinstance(meta.prompts, list) else []
+    return prompts[index] if index < len(prompts) else None
+
+
+def _run_staged_pre_action(spec_dir, active, meta, request):
+    from meta_helper import run_metadata_pre_action
+
+    owner = active["owner"]
+    started = False
+
+    def before_execute():
+        nonlocal started
+        update_session(spec_dir, owner, phase="stage-request-running", pre_action="started")
+        started = True
+
+    try:
+        ran = run_metadata_pre_action(spec_dir, meta, "modify", before_execute=before_execute)
+    except (Exception, SystemExit):
+        if started:
+            update_session(spec_dir, owner, pre_action="failed")
+        raise
+    return update_session(
+        spec_dir, owner, phase="stage-request-saving",
+        pre_action="succeeded" if ran else "not_needed", request_digest=_request_digest(request),
+    )
 
 
 def validate_create_name(name: str, description: str) -> dict:
@@ -910,7 +954,10 @@ def _do_post_action(args, *, spec_dir=None, before_notify=None, validate_referen
         )
 
 
-def _post_action(args, spec_dir, *, before_notify=None, validate_references):
+def _post_action(
+    args, spec_dir, *, validate_references, before_notify=None, before_execute=None,
+    sync_description=True,
+):
     """Validate todo.json and trigger post-action hook."""
     from common import parse_front_matter_description
     from config import get_project_context
@@ -935,7 +982,7 @@ def _post_action(args, spec_dir, *, before_notify=None, validate_references):
         spec_content = read_main_artifact(spec_dir, meta_data.artifacts if meta_data else [])
     except ArtifactError as exc:
         sys.exit(str(exc))
-    if spec_content is not None:
+    if sync_description and spec_content is not None:
         desc = parse_front_matter_description(spec_content)
         if desc:
             meta_path = spec_dir / "meta.json"
@@ -982,12 +1029,16 @@ def _post_action(args, spec_dir, *, before_notify=None, validate_references):
 
     if before_notify is not None and not before_notify(data):
         return
+    options = {}
+    if before_execute is not None:
+        options = {"before_execute": before_execute, "require_success": True}
     try:
         hooks.run_post_action(
             args.event_type,
             {"spex_branch": spex_branch, "done": done, "undone": undone},
             workdir or None,
             spec_name,
+            **options,
         )
     except Exception as exc:
         if before_notify is None:
@@ -1035,6 +1086,67 @@ def _commit_finalized_todo(spec_name, todo_path, backup_path, *, modify=False, s
             raise
 
 
+def capture_branch_description(plan):
+    """Capture the prepublication Git branch description for rollback."""
+    from branch import get_branch_description, has_local_branch
+
+    meta = SpecMeta.from_dict(plan.metadata)
+    if not plan.frontmatter_description or not meta.spex_branch:
+        return None
+    env = bound_git_environment()
+    worktree = _description_worktree(meta, env)
+    if not has_local_branch(meta.spex_branch, worktree, env=env):
+        return None
+    return {
+        "worktree": str(worktree), "branch": meta.spex_branch,
+        "before": get_branch_description(meta.spex_branch, worktree, env=env),
+        "after": plan.metadata["description"],
+    }
+
+
+def sync_staged_branch_description(spec_dir, state):
+    """Sync only the branch recorded in the durable publication intent."""
+    from branch import get_branch_description, has_local_branch
+
+    if state is None:
+        return
+    meta = load_meta(spec_dir)
+    env = bound_git_environment()
+    worktree = _description_worktree(meta, env)
+    branch = state["branch"]
+    if (str(worktree) != state["worktree"] or meta.spex_branch != branch
+            or not has_local_branch(branch, worktree, env=env)):
+        raise ValueError(f"{spec_dir}: staged description branch changed: {branch}")
+    previous = get_branch_description(branch, worktree, env=env)
+    if previous not in (state["before"], state["after"]):
+        raise ValueError(f"{spec_dir}: branch description changed outside the modification")
+    _sync_modified_description(spec_dir / META_FILE, meta, state["after"])
+
+
+def _finalize_staged(spec_dir, args, active):
+    from modify_publish import publish
+
+    args.event_type = "modify"
+
+    def run_hook(session, before_execute):
+        _post_action(
+            args, spec_dir, validate_references=False,
+            before_execute=before_execute, sync_description=False,
+        )
+
+    def commit_todo(todo_path, backup_path, session):
+        _commit_finalized_todo(args.name, todo_path, backup_path, modify=True, session=session)
+
+    try:
+        publish(
+            spec_dir, active, capture_branch=capture_branch_description,
+            sync_branch=sync_staged_branch_description,
+            run_post_action=run_hook, commit_todo=commit_todo,
+        )
+    except (OSError, RuntimeError, ValueError, subprocess.CalledProcessError) as exc:
+        sys.exit(str(exc))
+
+
 def _do_finalize(args, *, modify=False):
     """Run post-action work and commit any open todo transaction."""
     import published_revision
@@ -1045,7 +1157,10 @@ def _do_finalize(args, *, modify=False):
         with published_revision.publication_lock(spec_dir) as active:
             if active:
                 if active.get("staged"):
-                    sys.exit(f"{spec_dir}: staged modification requires staged publication")
+                    if not modify or active["kind"] != "modify":
+                        sys.exit(f"{spec_dir}: expected finalize-modify for the staged candidate")
+                    _finalize_staged(spec_dir, args, active)
+                    return
                 phase = active.get("phase")
                 if (
                     not modify or active["kind"] != "modify"

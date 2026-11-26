@@ -163,7 +163,7 @@ def _read_meta(meta_path):
     return SpecMeta.from_dict(data)
 
 
-def _run_pre_action(spec_dir, meta, event_type):
+def run_metadata_pre_action(spec_dir, meta, event_type, *, before_execute=None):
     import hooks
     from config import get_project_context
 
@@ -171,11 +171,13 @@ def _run_pre_action(spec_dir, meta, event_type):
     workdir = meta.workdir or (
         str(ctx.top_workdir) if ctx.in_git_workdir() else None
     )
-    hooks.run_pre_action(
+    options = {} if before_execute is None else {"before_execute": before_execute}
+    return hooks.run_pre_action(
         event_type,
         {"spex_branch": meta.spex_branch or ""},
         workdir=workdir,
         spec_name=spec_dir.name,
+        **options,
     )
 
 
@@ -186,10 +188,15 @@ def save_modify_request(spec_dir, request=None, *, target_dir=None):
     with guard_spec_command(spec_dir, write=True):
         meta_path = (target_dir or spec_dir) / "meta.json"
         meta = _read_meta(meta_path)
-        _run_pre_action(spec_dir, meta, "modify")
+        run_metadata_pre_action(spec_dir, meta, "modify")
         if request is None:
             request = sys.stdin.read()
         _set_key(meta, "prompts", request, meta_path, display=False)
+
+
+def write_modify_request(meta, request, target_dir):
+    """Append the staged request after pre-action has been recorded."""
+    _set_key(meta, "prompts", request, target_dir / "meta.json", display=False)
 
 
 def main(argv=None):
@@ -225,7 +232,7 @@ def _run_subcommand(spec_dir, candidate, args):
     add_images = args.add_images
 
     if args.pre_action:
-        _run_pre_action(spec_dir, meta, args.pre_action)
+        run_metadata_pre_action(spec_dir, meta, args.pre_action)
 
     if key is None:
         _display_all(meta.to_dict())

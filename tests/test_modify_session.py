@@ -507,6 +507,49 @@ def test_stage_prepare_rejects_invalid_replay_without_losing_edits(
     assert len(calls) == 1
 
 
+@pytest.mark.parametrize("hook_exists", [False, True])
+def test_stage_request_write_failure_preserves_hook_outcome(
+    spec_dir, owned_modify, monkeypatch, capsys, hook_exists,
+):
+    monkeypatch.setenv(SESSION_ENV, owned_modify)
+    calls = []
+
+    def pre_action(*_args, before_execute, **_kwargs):
+        if hook_exists:
+            before_execute()
+            assert read_session(spec_dir)["pre_action"] == "started"
+            calls.append("executed")
+        return hook_exists
+
+    def fail_write(*_args):
+        raise OSError("Cannot save candidate request")
+
+    monkeypatch.setattr(hooks, "run_pre_action", pre_action)
+    command = ["begin-modify", "example", "--staged", "--stdin"]
+    monkeypatch.setattr("sys.stdin", StringIO("Keep the verified hook outcome"))
+    with monkeypatch.context() as failing:
+        failing.setattr(meta_helper, "atomic_write_json", fail_write)
+        with pytest.raises(SystemExit, match="Cannot save candidate request"):
+            create_helper.main(command)
+    active = read_session(spec_dir)
+    outcome = "succeeded" if hook_exists else "not_needed"
+    assert active["phase"] == "stage-request-saving" and active["pre_action"] == outcome
+    _, candidate = modify_stage.verify_baseline(spec_dir, active)
+    assert "prompts" not in _meta(candidate)
+    monkeypatch.setattr("sys.stdin", StringIO("Different request"))
+    with pytest.raises(SystemExit, match="retry with the original staged request"):
+        create_helper.main(command)
+    monkeypatch.setattr("sys.stdin", StringIO("Keep the verified hook outcome"))
+    create_helper.main(command)
+
+    assert json.loads(capsys.readouterr().out)["staging_path"] == str(candidate)
+    assert [entry["text"] for entry in _meta(candidate)["prompts"]] == [
+        "Keep the verified hook outcome",
+    ]
+    assert read_session(spec_dir)["pre_action"] == outcome
+    assert len(calls) == int(hook_exists)
+
+
 def test_stage_prepare_reuses_verified_interrupted_copy(spec_dir, owned_modify, monkeypatch):
     monkeypatch.setenv(SESSION_ENV, owned_modify)
     prepare = modify_stage.materialize

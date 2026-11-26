@@ -425,13 +425,20 @@ def cmd_transaction(todo_path, action, *, publication_locked=False):
     """Start, commit, or roll back a todo file transaction."""
     import published_revision
     from modify_session import guard_modify
+    from modify_stage import editing_directory, staged_spec_directory
 
     backup_path = _backup_path(todo_path)
     try:
         lock = nullcontext()
+        stage_owner = staged_spec_directory(todo_path.parent.absolute())
+        stage_owner = stage_owner or staged_spec_directory(todo_path.parent.resolve())
         if todo_path.name == "todo.json" and not publication_locked:
-            lock = published_revision.publication_lock(todo_path.parent)
-        with lock:
+            lock = published_revision.publication_lock(stage_owner or todo_path.parent)
+        with lock as active:
+            if stage_owner and not publication_locked and (
+                editing_directory(stage_owner, active, write=True) != todo_path.parent.resolve()
+            ):
+                raise ValueError("Only the owned candidate todo is accessible")
             if action != "commit" and todo_path.name == "todo.json":
                 published_revision.guard_create(todo_path.parent)
                 guard_modify(todo_path.parent, editing_allowed=True)

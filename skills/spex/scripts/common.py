@@ -748,11 +748,16 @@ def find_completed_specs(
     return sorted(results)
 
 
+def atomic_json_text(data) -> str:
+    """Serialize JSON using the on-disk format of atomic JSON writes."""
+    return json.dumps(data, indent=2, ensure_ascii=False) + "\n"
+
+
 def atomic_write_json(path: Path, data) -> None:
     """Atomically write JSON data to a file using tempfile + os.replace."""
     import tempfile
 
-    content = json.dumps(data, indent=2, ensure_ascii=False) + "\n"
+    content = atomic_json_text(data)
     tmp_fd = tempfile.NamedTemporaryFile(
         mode="w",
         encoding="utf-8",

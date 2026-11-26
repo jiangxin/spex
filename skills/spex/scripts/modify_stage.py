@@ -106,7 +106,9 @@ def editing_directory(spec_dir: Path, active, *, write: bool = False) -> Path:
     """Resolve an authorized modification's candidate under the live guard."""
     if not active or not active.get("staged"):
         return spec_dir
-    allowed = ("editing",) if write else ("editing", "stage-ready", "stage-request-running")
+    allowed = ("editing",) if write else (
+        "editing", "stage-ready", "stage-request-running", "publish-hook", "publish-commit",
+    )
     phase = active.get("phase")
     if active.get("kind") != "modify" or phase not in allowed:
         raise SessionError(f"{spec_dir}: candidate unavailable during modify phase {phase}")
