@@ -10,6 +10,7 @@ import shutil
 import subprocess
 import sys
 from contextlib import nullcontext
+from dataclasses import asdict
 from datetime import datetime
 from pathlib import Path
 
@@ -26,7 +27,16 @@ from common import (
     wrap_text,
 )
 from repo_artifacts import bound_git_environment
-from spec_artifacts import DEFAULT_MAIN, ArtifactError, manifest_entries, read_main_artifact
+from spec_artifacts import (
+    DEFAULT_MAIN,
+    META_FILE,
+    TODO_FILE,
+    TODO_LOCK,
+    ArtifactError,
+    manifest_entries,
+    read_main_artifact,
+    resolve_artifacts,
+)
 from task_mode import SOFTWARE, TASK_MODES, template_filename
 
 SPEC_NAME_PATTERN = re.compile(r"^\d{4}-\d{2}-\d{2}-\d{2}-\d{2}-[a-z0-9][a-z0-9-]*$")
@@ -322,6 +332,9 @@ def discard_incomplete_spec(
 
 def _write_meta(spec_dir, ctx, prompt, timestamp, description="", *, task_mode=SOFTWARE):
     """Write meta.json into spec_dir with project context and prompt."""
+    multi_spec = ctx.config.get("multi_spec", False)
+    if not isinstance(multi_spec, bool):
+        raise ValueError("[spex].multi_spec must be a boolean")
     workdir = str(ctx.top_workdir) if ctx.in_git_workdir() else ""
     main_worktree = str(ctx.main_worktree) if ctx.main_worktree else workdir
     meta = SpecMeta(
@@ -337,9 +350,12 @@ def _write_meta(spec_dir, ctx, prompt, timestamp, description="", *, task_mode=S
         description=wrap_text(description) if description else "",
         use_git_worktree=bool(ctx.config.get("use_git_worktree", False)),
         task_mode=task_mode,
+        artifacts=[asdict(DEFAULT_MAIN)],
+        multi_spec=multi_spec,
     )
     meta_path = Path(spec_dir) / "meta.json"
     atomic_write_json(meta_path, meta.to_dict())
+    return meta
 
 
 def list_working_tree_dirty_paths(
@@ -513,7 +529,7 @@ def _prepare_spec(args, log_route=None):
     try:
         ctx = cfg.get_project_context()
         timestamp = local_iso_timestamp()
-        _write_meta(
+        meta = _write_meta(
             spec_dir, ctx, prompt, timestamp, validated["description"],
             task_mode=args.mode,
         )
@@ -547,6 +563,7 @@ def _prepare_spec(args, log_route=None):
             "spec_template": prompt_mod.render_prompt("spec-template", spec_name),
             "spec_prompt": spec_prompt,
             "task_mode": args.mode,
+            "multi_spec": meta.multi_spec,
         }
         rendered = json.dumps(result, indent=2)
         with log_route.handoff(spec_dir) if log_route is not None else nullcontext():
@@ -689,6 +706,47 @@ def _sync_modified_description(
                     f"{cwd}: {_git_diagnostic(rollback_error)}"
                 ) from rollback_error
         raise
+
+
+def _do_register_artifacts(args):
+    from artifact_links import validate_document_links
+    from config import get_project_context
+
+    spec_dir = resolve_spec_dir(args.name)
+    meta_path = spec_dir / META_FILE
+    try:
+        for name in (TODO_FILE, TODO_LOCK):
+            path = spec_dir / name
+            if path.exists() or path.is_symlink():
+                raise ValueError(f"{path}: register artifacts before planning tasks; use modify")
+        if spec_dir.is_symlink() or meta_path.is_symlink() or not meta_path.is_file():
+            raise ValueError(f"Expected regular spec metadata at {meta_path}")
+        data = json.loads(meta_path.read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            raise ValueError(f"{meta_path}: expected a metadata object")
+        multi_spec = data.get("multi_spec", False)
+        if not isinstance(multi_spec, bool):
+            raise ValueError(f"{meta_path}: multi_spec must be a boolean")
+        ctx = get_project_context()
+        if not ctx.is_related_to(data):
+            raise ValueError(f"Spec {spec_dir.name!r} is bound to a different Git checkout")
+        payload = json.load(sys.stdin)
+        manifest = payload.get("artifacts") if isinstance(payload, dict) else None
+        if not isinstance(manifest, list) or not manifest or any(
+            not isinstance(entry, dict) or not {"path", "role", "kind", "format"} <= entry.keys()
+            for entry in manifest
+        ):
+            raise ValueError(
+                "Expected a complete artifacts array with path, role, kind, and format",
+            )
+        artifacts = resolve_artifacts(spec_dir, manifest)
+        if not multi_spec and artifacts != (DEFAULT_MAIN,):
+            raise ValueError("multi_spec=false allows only the default spec.md main document")
+        worktree = ctx.top_workdir if data.get("workdir") else None
+        validate_document_links(spec_dir, artifacts, worktree=worktree)
+        atomic_write_json(meta_path, {**data, "artifacts": [asdict(item) for item in artifacts]})
+    except (OSError, ValueError) as exc:
+        sys.exit(str(exc))
 
 
 def _do_post_action(args, *, spec_dir=None, before_notify=None):
@@ -929,9 +987,16 @@ def _build_parser():
         ),
         help="Discard an incomplete (no spec.md) spec directory",
     )
+
     p_discard.add_argument(
         "--name", required=True,
         help="Spec name or path fragment to resolve under specs/",
+    )
+
+    p_register = subs.add_parser("register-artifacts", help="Validate and replace the manifest")
+    p_register.add_argument("name", type=nonempty_spec_name, metavar="<spec-name>")
+    p_register.add_argument(
+        "--stdin", action="store_true", required=True, help="Read JSON manifest",
     )
 
     p_post = subs.add_parser(
@@ -998,6 +1063,8 @@ def main(argv=None, *, log_route=None):
         _do_prepare_spec(args, log_route)
     elif args.subcmd == "discard-incomplete":
         _do_discard_incomplete(args)
+    elif args.subcmd == "register-artifacts":
+        _do_register_artifacts(args)
     elif args.subcmd == "post-action":
         _do_post_action(args)
     elif args.subcmd == "finalize":

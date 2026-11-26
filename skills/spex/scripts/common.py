@@ -23,7 +23,7 @@ from config import (
 )
 from spec_artifacts import META_FILE as META_FILE
 from spec_artifacts import TODO_FILE as TODO_FILE
-from spec_artifacts import read_main_artifact
+from spec_artifacts import ArtifactError, read_main_artifact
 from task_mode import SOFTWARE, TaskModeError, validate_task_mode
 
 logger = logging.getLogger("spex")
@@ -54,6 +54,7 @@ _SPEC_META_FIELD_ORDER = [
     "name", "workdir", "main_worktree", "remote_url", "branch",
     "user_name", "user_email", "created_at", "prompts", "description",
     "spex_branch", "use_git_worktree", "spex_worktree", "task_mode", "version", "artifacts",
+    "multi_spec",
 ]
 
 
@@ -78,6 +79,7 @@ class SpecMeta:
     task_mode: str = SOFTWARE
     version: int = 1
     artifacts: list = field(default_factory=list)
+    multi_spec: bool | None = None
 
     def __post_init__(self):
         validate_task_mode(self.task_mode)
@@ -108,6 +110,8 @@ class SpecMeta:
             if key in ("description", "spex_branch", "spex_worktree") and not value:
                 continue
             if key == "artifacts" and value == []:
+                continue
+            if key == "multi_spec" and value is None:
                 continue
             result[key] = value
         result.update(self.extras)
@@ -210,8 +214,16 @@ class Spec:
 
     @property
     def spec_content(self) -> str | None:
-        """Read the main document, or return None for a legacy stub."""
-        return read_main_artifact(self.path, self.meta.artifacts)
+        """Read the main document, allowing prepared stubs without a body."""
+        try:
+            return read_main_artifact(self.path, self.meta.artifacts)
+        except ArtifactError as exc:
+            if self.meta.multi_spec is not None and isinstance(exc.__cause__, FileNotFoundError):
+                from create_helper import is_incomplete_spec_stub
+
+                if is_incomplete_spec_stub(self.path):
+                    return None
+            raise
 
     @property
     def todo_data(self):

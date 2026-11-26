@@ -33,6 +33,7 @@ class SpexConfig(TypedDict, total=False):
     step_review: bool
     save_spec_versions: bool
     use_git_worktree: bool
+    multi_spec: bool
     inherit_config: bool
 
 _CONFIG_SCHEMA: list[tuple[str, str | bool, str]] = [
@@ -45,6 +46,7 @@ _CONFIG_SCHEMA: list[tuple[str, str | bool, str]] = [
     ("step_review", True, "Review each apply step commit before marking it done"),
     ("save_spec_versions", True, "Save numbered snapshots of published specs"),
     ("use_git_worktree", False, "Create a linked git worktree per spec for apply"),
+    ("multi_spec", False, "Allow new specifications to register multiple Markdown documents"),
     ("inherit_config", True, "Inherit settings from ancestor config files"),
 ]
 
