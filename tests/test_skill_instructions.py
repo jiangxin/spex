@@ -481,7 +481,8 @@ class TestCreatePlanOnlySop:
         phase5 = _h3_section(text, "Phase 5: Design Specification")
         _index(phase5, "For pasted or referenced images, follow `references/spec-assets.md`")
         timing = " ".join(_h2_section(_read(SPEC_ASSETS), "Timing Notes").split())
-        _index(timing, "then register after saving the spec")
+        _index(timing, "after saving the documents and before validating the artifact manifest")
+        assert _index(phase5, "spec-assets.md") < _index(phase5, "register-artifacts")
         phase6 = _h3_section(text, "Phase 6: Plan Implementation Steps")
         sections = "`skip_commit Conventions`, `details Formatting`, and `Append`"
         _index(
@@ -528,7 +529,12 @@ class TestCreatePlanOnlySop:
         _index(design, "Detailed Design and Test Plan for `software`")
         _index(design, "Delivery Plan and Acceptance Plan for `general`")
         _index(design, "selected skeleton's headings")
-        _index(design, "applicable edge cases, failures, and recovery in both modes")
+        _index(design, "plan-command-common.md#specification-coverage")
+        coverage = " ".join(
+            _h2_section(_read(PLAN_COMMAND_COMMON), "Specification coverage").split()
+        )
+        _index(coverage, "edge cases, failure and recovery behavior")
+        _index(coverage, "observable acceptance in either document layout")
         plan = " ".join(_h3_section(text, "Phase 6: Plan Implementation Steps").split())
         _index(plan, "independently verifiable steps")
         _index(plan, "each step that writes a commit independently committable")

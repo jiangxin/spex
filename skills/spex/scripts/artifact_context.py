@@ -10,7 +10,7 @@ from urllib.parse import quote
 from artifact_links import is_external_reference, local_reference
 from artifact_markdown import markdown_links, markdown_sections
 from common import escape_xml_text
-from spec_artifacts import Artifact, ArtifactError, manifest_entries, read_artifact
+from spec_artifacts import DEFAULT_MAIN, Artifact, ArtifactError, manifest_entries, read_artifact
 
 DEFAULT_ARTIFACT_CONTEXT_BYTES = 12_288
 
@@ -69,6 +69,33 @@ def _reference_content(spec_dir, artifacts, references, source):
             raise ArtifactError(f"{source}: {reference!r}: {exc}") from exc
 
 
+def validate_task_references(spec_dir: Path, manifest: list, tasks: list[dict]) -> None:
+    """Verify every referenced section before a task plan is persisted."""
+    artifacts = manifest_entries(manifest)
+    for index, task in enumerate(tasks, 1):
+        source = f"step-{index}/{len(tasks)}"
+        details = task.get("details") or ""
+        if not isinstance(details, str):
+            raise ArtifactError(f"{source}: details must be Markdown text")
+        references = task_artifact_references(spec_dir, artifacts, details, source=source)
+        for _ in _reference_content(spec_dir, artifacts, references, source):
+            pass
+
+
+def append_missing_artifact_context(
+    rendered: str, metadata: dict, *, include_main: bool = False,
+) -> str:
+    """Preserve artifact data when a template omits its context variables."""
+    fields = {"artifact_index": "artifact-index", "artifact_context": "artifact-context"}
+    if include_main:
+        fields = {"spec_content": "specification", **fields}
+    for field, tag in fields.items():
+        content = metadata.get(field) or ""
+        if content and content.rstrip() not in rendered:
+            rendered = f"{rendered.rstrip()}\n\n<{tag}>\n{content.rstrip()}\n</{tag}>"
+    return rendered
+
+
 def _fit_context(blocks, budget, source):
     included, omitted = [], []
     remaining = budget - sum(min(kept[0], dropped[0]) for _, kept, dropped in blocks)
@@ -104,7 +131,7 @@ def build_artifact_context(
     index = "".join(
         f'<artifact path="{escape(item.path)}" role="{item.role}" kind="{escape(item.kind)}" />\n'
         for item in (artifacts[0], *supporting)
-    ) if supporting else ""
+    ) if supporting or artifacts[0].path != DEFAULT_MAIN.path else ""
     references = (
         tuple((item.path, "", item.path) for item in supporting) if details is None
         else task_artifact_references(spec_dir, artifacts, details, source=source)

@@ -749,7 +749,7 @@ def _do_register_artifacts(args):
         sys.exit(str(exc))
 
 
-def _do_post_action(args, *, spec_dir=None, before_notify=None):
+def _do_post_action(args, *, spec_dir=None, before_notify=None, validate_references=False):
     """Validate todo.json and trigger post-action hook."""
     from common import parse_front_matter_description
     from config import get_project_context
@@ -768,6 +768,10 @@ def _do_post_action(args, *, spec_dir=None, before_notify=None):
     # Synchronize the main document's description.
     meta_data = load_meta(spec_dir)
     try:
+        if validate_references:
+            from artifact_context import validate_task_references
+
+            validate_task_references(spec_dir, meta_data.artifacts if meta_data else [], data)
         spec_content = read_main_artifact(spec_dir, meta_data.artifacts if meta_data else [])
     except ArtifactError as exc:
         sys.exit(str(exc))
@@ -914,7 +918,10 @@ def _finalize(args, spec_dir, *, modify):
         def before_notify(data):
             return prepare(spec_dir, data, has_transaction, save_versions=save_versions)
 
-        _do_post_action(args, spec_dir=spec_dir, before_notify=before_notify)
+        _do_post_action(
+            args, spec_dir=spec_dir, before_notify=before_notify,
+            validate_references=not modify,
+        )
     if has_transaction or pending.exists() or pending.is_symlink():
         _commit_finalized_todo(args.name, todo_path, backup_path, modify=modify)
 

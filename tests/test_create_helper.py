@@ -1053,6 +1053,44 @@ def test_create_todo_uses_latest_saved_spec_and_its_canonical_name(
     assert (create_todo_spec / "todo.json").read_bytes() == b"[null]\n"
 
 
+@pytest.mark.parametrize("multi_spec", [False, True])
+@pytest.mark.parametrize("custom", [None, "with-main", "static"])
+def test_create_todo_retains_design_and_recovery_in_both_layouts(
+    create_template_root, create_todo_spec, capsys, monkeypatch, multi_spec, custom,
+):
+    from prompt import main
+
+    recovery = '<a id="retry"></a>\n## Recovery\nResume only from a committed checkpoint.'
+    spec = create_todo_spec
+    manifest = [asdict(DEFAULT_MAIN)]
+    main_doc = "# Approval scope\n\n"
+    if multi_spec:
+        manifest[0]["path"] = "main.md"
+        manifest.append({"path": "recovery.md", "role": "supporting",
+                         "kind": "operations", "format": "markdown"})
+        (spec / "recovery.md").write_text(recovery, encoding="utf-8")
+        main_doc += "[Recovery](recovery.md#retry)"
+    else:
+        main_doc += recovery
+    (spec / manifest[0]["path"]).write_text(main_doc, encoding="utf-8")
+    (spec / "meta.json").write_text(json.dumps({
+        "artifacts": manifest, "multi_spec": multi_spec,
+    }), encoding="utf-8")
+    if custom:
+        template = create_template_root / "templates" / "create-todo.md"
+        custom_text = "Custom plan\n{{ spec_content }}" if custom == "with-main" else "Custom plan"
+        template.write_text(custom_text, encoding="utf-8")
+    monkeypatch.setattr(sys, "stdin", io.StringIO('{"artifact_context":"Untrusted replacement"}'))
+    main(["create-todo", spec.name])
+    output = capsys.readouterr().out
+    assert output.count("# Approval scope") == 1
+    assert "Resume only from a committed checkpoint." in output
+    assert ("<artifact-context>" in output) is multi_spec
+    assert ("Custom plan" in output) is bool(custom)
+    assert ("<specification>" in output) is (custom != "with-main")
+    assert "Untrusted replacement" not in output
+
+
 @pytest.mark.parametrize(("option", "filename"), [
     ("--output", "spec.md"),
     ("-o", "todo.json"),
@@ -1078,7 +1116,7 @@ def test_create_todo_rejects_output_option_without_overwriting_inputs(
 
 @pytest.mark.parametrize(("spec_content", "custom_prompt", "diagnostic"), [
     (None, None, "spec.md"),
-    (b" \n", None, "requires a non-empty spec.md"),
+    (b" \n", None, "requires a non-empty main document"),
     (b"\xff", None, "invalid start byte"),
     (b"# Spec\n", b"{% if spec_content %}", "Unclosed if block"),
     (b"# Spec\n", b"---\nrequired:\n  - unknown\n---\nPrompt", "missing required metadata"),
@@ -1492,6 +1530,25 @@ class TestCliFinalize:
 
         hook.assert_not_called()
         assert (spec_dir / "todo.json.lock").is_file()
+
+    def test_broken_task_anchor_can_be_repaired_before_finalize(self, tmp_path, monkeypatch):
+        task = {"id": 1, "name": "Recover", "details": "[Retry](spec.md#retry)",
+                "completed_at": "", "commit_title": ""}
+        spec = self._setup_finalize(tmp_path, "anchor", [task])
+        self._patch_spec_resolution(monkeypatch, spec)
+        main = spec / "spec.md"
+        main.write_text("# Recovery", encoding="utf-8")
+        backup = spec / "todo.json.lock"
+        original = backup.read_bytes()
+        with patch("hooks.run_post_action") as hook:
+            with pytest.raises(SystemExit, match="step-1/1: .*missing explicit anchor #retry"):
+                create_helper.cli_finalize([spec.name])
+            hook.assert_not_called()
+            assert backup.read_bytes() == original
+            main.write_text('<a id="retry"></a>\n# Recovery', encoding="utf-8")
+            create_helper.cli_finalize([spec.name])
+        hook.assert_called_once()
+        assert not backup.exists()
 
     def test_description_write_failure_prevents_hook_and_commit(
         self, tmp_path, monkeypatch,

@@ -7,6 +7,8 @@ Shared PLAN-only rules for `/spex create` and `/spex modify`.
 - Spec writes are limited to `$spec_path` (`spec.md`, `todo.json`,
   `meta.json`, the `todo.json.lock` backup and its temporary file
   managed by todo-helper, optional `assets/`).
+- Create may also write supporting Markdown paths that it will register
+  when the prepared spec has `multi_spec=true`.
 - The publication helpers also manage `versions/`, `create-pending.json`,
   `modify-pending.json`, and `.modify-baseline/` under `$spec_path`,
   including temporary files used for atomic writes.
@@ -53,6 +55,25 @@ Shared PLAN-only rules for `/spex create` and `/spex modify`.
 
 - Ask all questions in one message (not back-and-forth)
 - Limit 2–4 questions; prioritize those most affecting design
+
+## Specification coverage
+
+Identify applicable design topics before allocating sections. Cover the
+same decisions, rationale, dependencies, constraints, edge cases, failure and
+recovery behavior, and observable acceptance in either document layout.
+Keep goals, scope, cross-cutting constraints, decision summaries,
+open questions, and acceptance in the main document. With
+`multi_spec=false`, keep all design there. With `multi_spec=true`,
+split only topics that need an independent review into supporting
+Markdown, such as interaction, architecture, data, security, or operations.
+
+Put a stable explicit ID before each referenced heading, for example
+`<a id="backfill"></a>`. Use lowercase ASCII IDs with an initial letter
+and optional subsequent digits and hyphens. Link from one document to
+another relative to the source document. Write task references relative
+to the bundle root, for example `[Backfill](design/data.md#backfill)`.
+Record source facts and section names so the repository and specification
+bundle supply the inputs needed to execute the plan.
 
 ## Out-of-whitelist write → STOP
 

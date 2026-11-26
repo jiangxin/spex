@@ -118,7 +118,7 @@ not evaluated as Spex template syntax.
 |----------|---------|------|
 | `create-spec.md` | `general-create-spec.md` | Spec writing guidance using `prompt_context` and `spec_name` |
 | `spec-template.md` | `general-spec-template.md` | Spec document skeleton |
-| `create-todo.md` | `general-create-todo.md` | Task planning guidance using saved `spec_content` and `spec_name` |
+| `create-todo.md` | `general-create-todo.md` | Task planning guidance using the saved main spec and artifact context |
 | `review-plan.md` | `general-review-plan.md` | Specification and development plan review |
 | `modify-spec.md` | `general-modify-spec.md` | Spec revision |
 | `modify-todo.md` | `general-modify-todo.md` | Task plan revision |
@@ -139,6 +139,13 @@ point. Edit the copy in `templates/` to activate the override. Spex skips
 `templates/examples/` during lookup and may overwrite its files when
 syncing built-in examples. Existing custom `spec-template.md` files
 continue to serve as software skeletons.
+
+For `create-todo`, `spec_content` contains the registered main document.
+Use the optional `artifact_index` and `artifact_context` variables for
+supporting paths and content. The renderer appends that data when a
+custom template omits the variables. Apply the shared [specification
+coverage rules](../references/plan-command-common.md#specification-coverage)
+when customizing either layout.
 
 ## Plan review context
 

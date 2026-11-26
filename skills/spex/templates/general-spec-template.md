@@ -17,7 +17,9 @@ version: "0.1.1"
 # Delivery Plan
 
 <!-- Describe inputs, workflow, intermediate artifacts, and output paths.
-     Explain how to resume after missing inputs or incomplete outputs. -->
+     Explain how to resume after missing inputs or incomplete outputs.
+     Keep delivery decisions and cross-cutting constraints here. Link to
+     registered supporting material when the prepared layout allows it. -->
 
 <!-- spex:begin:test-plan -->
 # Acceptance Plan

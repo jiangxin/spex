@@ -14,7 +14,8 @@ Supported extensions are `.png`, `.jpg`, `.jpeg`, `.gif`, `.svg`,
 
 - Create `$spec_path/assets/` and copy images there with their original
   filenames.
-- Link images in `spec.md` as `![description](assets/filename.png)`.
+- Link images using a path relative to the document containing the link.
+  From a root document use `![description](assets/filename.png)`.
 - Register paths relative to `$spec_path` at the time specified below:
 
    ```bash
@@ -24,7 +25,8 @@ Supported extensions are `.png`, `.jpg`, `.jpeg`, `.gif`, `.svg`,
 
 ## Timing Notes
 
-- **create**: copy before or while writing `spec.md` with the links,
-  then register after saving the spec.
+- **create**: copy before or while writing the linked documents.
+  Register image paths after saving the documents and before validating
+  the artifact manifest.
 - **modify**: copy and register when saving the request. Add the links
   when updating `spec.md`.

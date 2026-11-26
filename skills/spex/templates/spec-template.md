@@ -22,7 +22,9 @@ description: |
 # Detailed Design
 
 <!-- Describe the design and its dependencies. Record compatibility,
-     failure, and recovery conditions and the state each must preserve. -->
+     failure, and recovery conditions and the state each must preserve.
+     Keep decision summaries and global constraints here. Link to
+     registered supporting design when the prepared layout allows it. -->
 
 <!-- spex:begin:test-plan -->
 # Test Plan

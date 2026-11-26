@@ -12,6 +12,7 @@ import sys
 from pathlib import Path
 from typing import Optional
 
+from artifact_context import append_missing_artifact_context, build_artifact_context
 from cli import ArgumentParser, nonempty_spec_name
 from common import (
     find_template_path,
@@ -30,6 +31,7 @@ from common import (
     validate_unique_ids,
 )
 from config import get_project_context
+from spec_artifacts import DEFAULT_MAIN, ArtifactError, read_main_artifact
 from task_mode import GENERAL, SOFTWARE, TaskModeError, template_filename
 from template import TemplateError
 from template import render as render_template
@@ -844,8 +846,14 @@ def _build_metadata(template_name, spec_name=None):
             metadata["user_email"] = ""
     if template_name == "create-todo" and spec_name:
         metadata["spec_name"] = spec_dir.name
-        spec_path = spec_dir / "spec.md"
-        metadata["spec_content"] = spec_path.read_bytes().decode("utf-8")
+        manifest = meta.artifacts if meta else []
+        metadata["spec_content"] = read_main_artifact(spec_dir, manifest)
+        if metadata["spec_content"] is None:
+            raise FileNotFoundError(f"{spec_dir / DEFAULT_MAIN.path} not found")
+        context = build_artifact_context(spec_dir, manifest, source=spec_dir.name)
+        metadata.update(
+            artifact_index=context.artifact_index, artifact_context=context.artifact_context,
+        )
     elif template_name != "spec-template" and spec_name:
         metadata.update(_build_task_context(
             spec_dir, include_scope=template_name == "apply-one-task",
@@ -983,7 +991,7 @@ def render_prompt(name, spec_name=None, extra_vars=None, metadata=None):
     if name == "create-todo":
         spec_content = metadata.get("spec_content")
         if not isinstance(spec_content, str) or not spec_content.strip():
-            raise TemplateError("create-todo.md requires a non-empty spec.md")
+            raise TemplateError("create-todo.md requires a non-empty main document")
 
     # All-done detection for task-based templates.
     # apply-one-task / apply-commit: empty description means no current task.
@@ -1005,7 +1013,7 @@ def render_prompt(name, spec_name=None, extra_vars=None, metadata=None):
         rendered = render_template(strip_front_matter(content), metadata)
         if not rendered.strip():
             raise TemplateError("create-todo.md rendered an empty prompt")
-        return rendered
+        return append_missing_artifact_context(rendered, metadata, include_main=True)
     rendered = render_template(content, metadata)
     return strip_front_matter(rendered)
 
@@ -1725,13 +1733,14 @@ def _do_render(args):
     try:
         metadata = _build_metadata(args.template, args.name)
         if extra_vars:
-            if args.template == "create-todo":
-                extra_vars.pop("spec_content", None)
-                extra_vars.pop("spec_name", None)
-            metadata.update(extra_vars)
+            protected = {"spec_content", "spec_name", "artifact_index", "artifact_context"}
+            metadata.update({
+                key: value for key, value in extra_vars.items()
+                if args.template != "create-todo" or key not in protected
+            })
 
         rendered = render_prompt(args.template, args.name, metadata=metadata)
-    except (OSError, UnicodeError) as e:
+    except (OSError, UnicodeError, ArtifactError) as e:
         logger.error("Error loading %s prompt input: %s", args.template, e)
         sys.exit(1)
     except TemplateError as e:

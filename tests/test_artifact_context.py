@@ -24,6 +24,13 @@ def test_legacy_details_and_only_main_keep_existing_prompt_layout(tmp_path):
     assert result.artifact_context == ""
 
 
+def test_alternate_main_path_appears_even_without_supporting_documents(tmp_path):
+    manifest = [{**asdict(DEFAULT_MAIN), "path": "main.md"}]
+    result = build_artifact_context(tmp_path, manifest)
+    assert 'path="main.md" role="main"' in result.artifact_index
+    assert result.artifact_context == ""
+
+
 def test_scopes_to_anchors_in_root_and_supporting_documents(tmp_path):
     _write_document(tmp_path, "plans/start.md", '<a id="scope"></a>\n# Scope\nOnly current.')
     small = _write_document(tmp_path, "a.md", '<a id="part"></a>\n# 数据\n<unsafe>&\n# Hidden')

@@ -98,7 +98,7 @@ def _locate_artifact(spec_dir: Path, artifact: Artifact) -> tuple[Path, stat_res
 
 def _read_document(path: Path, artifact: Artifact) -> str:
     try:
-        return path.read_text(encoding="utf-8")
+        return path.read_bytes().decode("utf-8")
     except (OSError, UnicodeError) as exc:
         raise ArtifactError(f"{artifact.path}: cannot read UTF-8 document: {exc}") from exc
 
