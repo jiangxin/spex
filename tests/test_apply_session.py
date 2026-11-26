@@ -196,6 +196,19 @@ def test_apply_records_intent_before_git_and_retries_unchanged_head(
     assert before["commit_intent"]["marker"] in _git(repo, "log", "-1", "--format=%B")
     assert before["owner"] not in _git(repo, "log", "-1", "--format=%B")
     assert read_session(bundle)["commit_intent"]["committed_head"] == head
+    assert _git(repo, "log", "-1", "--format=%an <%ae>") == "Apply Test <test@example.invalid>"
+
+
+@pytest.mark.slow
+def test_owned_commit_uses_recorded_author(bundle, monkeypatch, owned_checkout):
+    (bundle / "meta.json").write_text(json.dumps({
+        "user_name": "Recorded Author", "user_email": "author@example.invalid",
+    }), encoding="utf-8")
+    monkeypatch.setattr("sys.stdin", StringIO("feat: record authored work"))
+    apply_helper.main(["commit-task", "--name", "example", "--id", "1"])
+    assert _git(owned_checkout, "log", "-1", "--format=%an <%ae>") == (
+        "Recorded Author <author@example.invalid>"
+    )
 
 
 @pytest.mark.slow

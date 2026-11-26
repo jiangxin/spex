@@ -15,9 +15,11 @@ from spec_artifacts import (
     MODIFY_PENDING,
     MODIFY_STAGE_PREFIX,
     TODO_FILE,
+    TODO_LOCK,
     locate_bundle_file,
     resolve_artifacts,
 )
+from spec_session import SessionError
 
 
 def stage_root(spec_dir: Path, active: dict) -> Path:
@@ -65,7 +67,10 @@ def _read_bundle_meta(spec_dir):
 
 def read_staged_meta(spec_dir: Path) -> SpecMeta:
     """Read staged metadata after checking its local file type."""
-    return SpecMeta.from_dict(_read_bundle_meta(spec_dir))
+    try:
+        return SpecMeta.from_dict(_read_bundle_meta(spec_dir))
+    except (OSError, ValueError) as exc:
+        raise SessionError(str(exc)) from exc
 
 
 def fingerprint(spec_dir: Path, names) -> dict[str, str]:
@@ -83,6 +88,50 @@ def _stage_directories(root):
         if directory.is_symlink() or not directory.is_dir():
             raise ValueError(f"invalid staged modify directory: {directory}")
     return paths
+
+
+def staged_spec_directory(path: Path) -> Path | None:
+    """Find the guarded live spec for an explicit staging-directory path."""
+    for directory in (path, *path.parents):
+        if re.fullmatch(f"{re.escape(MODIFY_STAGE_PREFIX)}[0-9a-f]{{32}}", directory.name):
+            return directory.parent
+    return None
+
+
+def editing_directory(spec_dir: Path, active, *, write: bool = False) -> Path:
+    """Resolve an authorized modification's candidate under the live guard."""
+    if not active or not active.get("staged"):
+        return spec_dir
+    allowed = ("editing",) if write else ("editing", "stage-ready", "stage-request-running")
+    phase = active.get("phase")
+    if active.get("kind") != "modify" or phase not in allowed:
+        raise SessionError(f"{spec_dir}: candidate unavailable during modify phase {phase}")
+    try:
+        return _stage_directories(stage_root(spec_dir, active))[1]
+    except ValueError as exc:
+        raise SessionError(str(exc)) from exc
+
+
+def staged_todo_path(candidate: Path) -> Path:
+    """Check the candidate todo and transaction backup before use."""
+    try:
+        path, _ = locate_bundle_file(candidate, PurePosixPath(TODO_FILE))
+        backup = candidate / TODO_LOCK
+        if backup.exists() or backup.is_symlink():
+            locate_bundle_file(candidate, PurePosixPath(TODO_LOCK))
+    except ValueError as exc:
+        raise SessionError(str(exc)) from exc
+    return path
+
+
+def replace_manifest(candidate: Path, manifest: list) -> None:
+    """Persist normalized artifact entries after checking candidate documents."""
+    from dataclasses import asdict
+
+    artifacts = resolve_artifacts(candidate, manifest)
+    meta = _read_bundle_meta(candidate)
+    meta["artifacts"] = [asdict(item) for item in artifacts]
+    atomic_write_json(candidate / META_FILE, meta)
 
 
 def verify_baseline(spec_dir: Path, active: dict) -> tuple[Path, Path]:

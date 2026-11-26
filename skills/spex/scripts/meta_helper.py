@@ -198,24 +198,28 @@ def main(argv=None):
 
     spec_dir = resolve_spec_dir(args.spec_name)
     from modify_session import guard_modify
+    from modify_stage import editing_directory
     from published_revision import guard_create
     from spec_session import guard_spec_command
 
     write = bool(args.pre_action or args.value is not None or args.stdin_flag or args.add_images)
-    with guard_spec_command(spec_dir, write=write):
+    with guard_spec_command(spec_dir, write=write) as active:
         try:
             if write:
                 guard_create(spec_dir)
                 guard_modify(spec_dir, editing_allowed=True)
-            _run_subcommand(spec_dir, args)
+            candidate = editing_directory(spec_dir, active, write=write)
+            _run_subcommand(spec_dir, candidate, args)
         except (OSError, ValueError) as exc:
             logger.error("%s", exc)
             sys.exit(1)
 
 
-def _run_subcommand(spec_dir, args):
-    meta_path = spec_dir / "meta.json"
-    meta = _read_meta(meta_path)
+def _run_subcommand(spec_dir, candidate, args):
+    from modify_stage import read_staged_meta
+
+    meta_path = candidate / "meta.json"
+    meta = _read_meta(meta_path) if candidate == spec_dir else read_staged_meta(candidate)
     key = args.key
     value = args.value
     add_images = args.add_images

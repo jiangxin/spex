@@ -32,7 +32,7 @@ from common import (
     validate_unique_ids,
 )
 from config import get_project_context
-from spec_artifacts import DEFAULT_MAIN, ArtifactError, read_main_artifact
+from spec_artifacts import DEFAULT_MAIN, ArtifactError, manifest_entries, read_main_artifact
 from spec_session import guard_spec_command
 from task_mode import GENERAL, SOFTWARE, TaskModeError, template_filename
 from template import TemplateError
@@ -678,7 +678,7 @@ def _spec_excerpt(content, references):
     return "\n\n".join(sections)
 
 
-def _build_task_context(spec_dir, verbose_items=20, *, include_scope=False):
+def _build_task_context(spec_dir, verbose_items=20, *, include_scope=False, manifest=None):
     """Extract task context from a spec directory.
 
     Reads spec.md and todo.json, computes completed/current/future task info.
@@ -694,8 +694,11 @@ def _build_task_context(spec_dir, verbose_items=20, *, include_scope=False):
         current_task_description, current_commit_title, resume_phase,
         skip_commit, future_tasks.
     """
-    spec_path = spec_dir / "spec.md"
-    if spec_path.exists():
+    spec_path = spec_dir / DEFAULT_MAIN.path
+    if manifest is not None:
+        spec_path = spec_dir / manifest_entries(manifest)[0].path
+        spec_content = read_main_artifact(spec_dir, manifest) or ""
+    elif spec_path.exists():
         spec_content = spec_path.read_text(encoding="utf-8")
     else:
         spec_content = ""
@@ -810,9 +813,17 @@ def _build_metadata(template_name, spec_name=None):
     Different template names may produce different metadata.
     """
     if template_name in ("modify-spec", "modify-todo") and spec_name:
+        from modify_stage import editing_directory, staged_todo_path
+
         spec_dir = resolve_spec_dir(spec_name)
-        with guard_spec_command(spec_dir):
-            return _build_spec_metadata(template_name, spec_name, spec_dir)
+        with guard_spec_command(spec_dir) as active:
+            candidate = editing_directory(spec_dir, active)
+            staged = candidate != spec_dir
+            if staged:
+                staged_todo_path(candidate)
+            metadata = _build_spec_metadata(template_name, spec_dir.name, candidate, staged=staged)
+            metadata["spec_name"] = spec_dir.name
+            return metadata
     if template_name.startswith("apply-") and spec_name:
         spec_dir = resolve_spec_dir(spec_name)
         select_task = template_name == "apply-one-task"
@@ -826,14 +837,19 @@ def _build_metadata(template_name, spec_name=None):
     return _build_spec_metadata(template_name, spec_name)
 
 
-def _build_spec_metadata(template_name, spec_name, spec_dir=None):
+def _build_spec_metadata(template_name, spec_name, spec_dir=None, *, staged=False):
     if template_name == "create-todo" and not spec_name:
         raise TemplateError("create-todo.md requires a spec name")
     metadata = {}
     if spec_name:
         spec_dir = spec_dir if spec_dir is not None else resolve_spec_dir(spec_name)
         metadata["spec_name"] = spec_dir.name
-        meta = load_meta(spec_dir)
+        if staged:
+            from modify_stage import read_staged_meta
+
+            meta = read_staged_meta(spec_dir)
+        else:
+            meta = load_meta(spec_dir)
         if meta:
             metadata.update(meta.to_dict())
     if not metadata:
@@ -875,9 +891,17 @@ def _build_spec_metadata(template_name, spec_name, spec_dir=None):
             artifact_index=context.artifact_index, artifact_context=context.artifact_context,
         )
     elif template_name != "spec-template" and spec_name:
+        modify = template_name in ("modify-spec", "modify-todo")
+        manifest = (meta.artifacts if meta else []) if modify else None
         metadata.update(_build_task_context(
             spec_dir, include_scope=template_name == "apply-one-task",
+            manifest=manifest,
         ))
+        if modify:
+            context = build_artifact_context(spec_dir, manifest, source=spec_name)
+            metadata.update(
+                artifact_index=context.artifact_index, artifact_context=context.artifact_context,
+            )
 
     metadata["spex_skill_dir"] = str(Path(__file__).resolve().parent.parent)
     return metadata
@@ -1034,8 +1058,10 @@ def render_prompt(name, spec_name=None, extra_vars=None, metadata=None):
         if not rendered.strip():
             raise TemplateError("create-todo.md rendered an empty prompt")
         return append_missing_artifact_context(rendered, metadata, include_main=True)
-    rendered = render_template(content, metadata)
-    return strip_front_matter(rendered)
+    if name in ("modify-spec", "modify-todo"):
+        rendered = render_template(strip_front_matter(content), metadata)
+        return append_missing_artifact_context(rendered, metadata, include_main=True)
+    return strip_front_matter(render_template(content, metadata))
 
 
 def _output_rendered(rendered, output_path):
@@ -1660,28 +1686,7 @@ def cli_apply_fix(argv=None):
 
 def _do_modify_spec(args):
     """Handle modify-spec subcommand."""
-    import json
-
-
-    extra_vars = _read_stdin_extra_vars(args.stdin_flag)
-
-    try:
-        metadata = _build_metadata("modify-spec", args.name)
-        if extra_vars:
-            metadata.update(extra_vars)
-
-        rendered = render_prompt("modify-spec", args.name, metadata=metadata)
-    except FileNotFoundError as e:
-        logger.error("Error: %s", e)
-        sys.exit(1)
-    except TemplateError as e:
-        logger.error("Error rendering template: %s", e)
-        sys.exit(1)
-
-    if args.json_mode:
-        _output_rendered(json.dumps({"prompt": rendered}), args.output)
-    else:
-        _output_rendered(rendered, args.output)
+    _render_modify_prompt(args, "modify-spec")
 
 
 def cli_modify_spec(argv=None):
@@ -1692,18 +1697,25 @@ def cli_modify_spec(argv=None):
 
 def _do_modify_todo(args):
     """Handle modify-todo subcommand."""
-    import json
+    _render_modify_prompt(args, "modify-todo")
 
 
+def _render_modify_prompt(args, template_name):
     extra_vars = _read_stdin_extra_vars(args.stdin_flag)
 
     try:
-        metadata = _build_metadata("modify-todo", args.name)
+        metadata = _build_metadata(template_name, args.name)
         if extra_vars:
-            metadata.update(extra_vars)
+            protected = {
+                "spec_name", "spec_content", "completed_tasks", "current_task_description",
+                "future_tasks", "artifact_index", "artifact_context",
+            }
+            metadata.update(
+                (key, value) for key, value in extra_vars.items() if key not in protected
+            )
 
-        rendered = render_prompt("modify-todo", args.name, metadata=metadata)
-    except FileNotFoundError as e:
+        rendered = render_prompt(template_name, args.name, metadata=metadata)
+    except (OSError, UnicodeError, ArtifactError) as e:
         logger.error("Error: %s", e)
         sys.exit(1)
     except TemplateError as e:

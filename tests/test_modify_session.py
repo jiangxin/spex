@@ -8,6 +8,7 @@ from unittest.mock import Mock
 
 import create_helper
 import hooks
+import meta_helper
 import modify_session
 import modify_stage
 import pytest
@@ -377,8 +378,6 @@ def test_owned_modify_blocks_other_commands_and_allows_early_cancel(
 def test_owned_modify_recovers_without_duplicate_snapshot_or_request(
     spec_dir, owned_modify, monkeypatch, interrupted,
 ):
-    import meta_helper
-
     monkeypatch.setenv(SESSION_ENV, owned_modify)
     calls = []
     monkeypatch.setattr(hooks, "run_pre_action", lambda *args, **kwargs: calls.append(args))
@@ -543,3 +542,92 @@ def test_stage_prepare_rejects_symlinked_assets(spec_dir, owned_modify, monkeypa
     active = read_session(spec_dir)
     assert not modify_stage.stage_root(spec_dir, active).exists()
     assert _meta(spec_dir) == {"custom": True, "version": 1}
+
+
+@pytest.mark.parametrize("include_main", [False, True])
+def test_modify_prompts_and_writers_use_only_the_owned_candidate(
+    spec_dir, owned_modify, capsys, monkeypatch, include_main,
+):
+    import prompt
+    import todo_helper
+
+    (spec_dir / "todo.json").write_text("[]\n", encoding="utf-8")
+
+    for module in (meta_helper, prompt, todo_helper):
+        monkeypatch.setattr(module, "resolve_spec_dir", lambda _name: spec_dir)
+    custom = (
+        "{{ spec_name }}\n{{ spec_content }}\n{{ current_task_description }}"
+        if include_main else "Static modify instructions"
+    )
+    monkeypatch.setattr(prompt, "get_template", lambda _template: custom)
+    monkeypatch.setenv(SESSION_ENV, owned_modify)
+    create_helper.main(["begin-modify", "example", "--staged"])
+    candidate = Path(json.loads(capsys.readouterr().out)["staging_path"])
+    baseline, _ = modify_stage.verify_baseline(spec_dir, read_session(spec_dir))
+    live = {name: (spec_dir / name).read_bytes() for name in modify_stage.bundle_files(spec_dir)}
+    (candidate / "design").mkdir()
+    main = candidate / "design/main.md"
+    (candidate / "spec.md").rename(main)
+    main.write_text("# Revised main", encoding="utf-8")
+    (candidate / "design/notes.md").write_text("# Supporting guide", encoding="utf-8")
+    artifact = {"path": "design/main.md", "role": "main",
+                "kind": "specification", "format": "markdown"}
+    support = {**artifact, "path": "design/notes.md", "role": "supporting", "kind": "design"}
+    register = ["stage-artifacts", "example", "--stdin"]
+    monkeypatch.setattr("sys.stdin", StringIO(json.dumps({"artifacts": [artifact, support]})))
+    create_helper.main(register)
+
+    meta_helper.main(["example", "description", "A candidate only"])
+    assert _meta(candidate)["description"] == "A candidate only"
+    capsys.readouterr()
+    todo_helper.main(["append", "example", "--step-name", "Draft step", "--details", "Check"])
+    monkeypatch.setattr("sys.stdin", StringIO(""))
+    for name in ("modify-spec", "modify-todo"):
+        prompt.main([name, "example", "--json"])
+        result = json.loads(capsys.readouterr().out)["prompt"]
+        assert result.count("Revised main") == 1 and "Supporting guide" in result
+        assert ("Draft step" in result) is include_main
+        assert ("<specification>" in result) is not include_main
+        assert result.startswith("example\n" if include_main else custom)
+
+    (candidate / "design/notes.md").unlink()
+    monkeypatch.setattr("sys.stdin", StringIO(json.dumps({"artifacts": [artifact]})))
+    create_helper.main(register)
+    assert _meta(candidate)["artifacts"] == [artifact]
+    assert all((spec_dir / name).read_bytes() == value for name, value in live.items())
+    assert all((baseline / name).read_bytes() == value for name, value in live.items())
+
+
+def test_static_modify_templates_receive_the_single_candidate_document(
+    spec_dir, owned_modify, capsys, monkeypatch,
+):
+    import prompt
+
+    monkeypatch.setattr(prompt, "resolve_spec_dir", lambda _name: spec_dir)
+    monkeypatch.setattr(prompt, "get_template", lambda _template: "Static modify instructions")
+    monkeypatch.setenv(SESSION_ENV, owned_modify)
+    create_helper.main(["begin-modify", "example", "--staged"])
+    candidate = Path(json.loads(capsys.readouterr().out)["staging_path"])
+    (candidate / "spec.md").write_text("# Candidate only", encoding="utf-8")
+    monkeypatch.setattr("sys.stdin", StringIO(""))
+    for name in ("modify-spec", "modify-todo"):
+        prompt.main([name, "example", "--json"])
+        result = json.loads(capsys.readouterr().out)["prompt"]
+        assert "<specification>\n# Candidate only\n</specification>" in result
+        assert "# Original" not in result
+
+
+def test_explicit_staged_todo_paths_require_the_owning_candidate(
+    spec_dir, owned_modify, monkeypatch,
+):
+    import todo_helper
+
+    monkeypatch.setenv(SESSION_ENV, owned_modify)
+    create_helper.main(["begin-modify", "example", "--staged"])
+    baseline, candidate = modify_stage.verify_baseline(spec_dir, read_session(spec_dir))
+    args = ["show", "--todo-file"]
+    with pytest.raises(SystemExit, match="only the owned candidate todo"):
+        todo_helper.main([*args, str(baseline / "todo.json")])
+    monkeypatch.delenv(SESSION_ENV)
+    with pytest.raises(SystemExit, match="occupied by modify session"):
+        todo_helper.main([*args, str(candidate / "todo.json")])

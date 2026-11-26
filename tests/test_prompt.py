@@ -1138,10 +1138,10 @@ class TestApplyCommitWithTopic:
 
 @pytest.mark.slow
 class TestApplyCommitUserIdentity:
-    """Test apply-commit template renders user identity in git command."""
+    """Test apply-commit guidance routes identity through the owned helper."""
 
     def test_user_identity_in_commit_command(self, tmp_path, monkeypatch):
-        """When meta.json has user_name and user_email, commit uses -c flags."""
+        """A saved identity is handled by the owned helper."""
         tasks = [
             _make_task("step-1", name="First step", completed=True),
             _make_task("step-2", name="Add feature", details="Implement X"),
@@ -1163,11 +1163,12 @@ class TestApplyCommitUserIdentity:
         from prompt import render_prompt
 
         rendered = render_prompt("apply-commit", "test-topic")
-        assert 'git -c user.name="John Doe"' in rendered
-        assert '-c user.email="john@example.com"' in rendered
+        assert "Phase 5 commit helper" in rendered
+        assert "John Doe" not in rendered
+        assert "john@example.com" not in rendered
 
     def test_no_user_identity_uses_default(self, tmp_path, monkeypatch):
-        """When meta.json has no user_name/user_email, uses plain git commit."""
+        """An unspecified identity also routes through the owned helper."""
         tasks = [
             _make_task("step-1", name="First step", completed=True),
             _make_task("step-2", name="Add feature", details="Implement X"),
@@ -1178,13 +1179,13 @@ class TestApplyCommitUserIdentity:
         from prompt import render_prompt
 
         rendered = render_prompt("apply-commit", "test-topic")
-        assert "git commit -F-" in rendered
+        assert "Phase 5 commit helper" in rendered
         assert "-c user.name" not in rendered
 
     def test_user_identity_skipped_when_matches_runtime(
         self, tmp_path, monkeypatch
     ):
-        """When meta.json user matches runtime config, skip -c flags."""
+        """The prompt needs no Git options when saved and current settings agree."""
         tasks = [
             _make_task("step-1", name="First step", completed=True),
             _make_task("step-2", name="Add feature", details="Implement X"),
@@ -1223,7 +1224,7 @@ class TestApplyCommitUserIdentity:
 
             rendered = render_prompt("apply-commit", "test-topic")
 
-        assert "git commit -F-" in rendered
+        assert "Phase 5 commit helper" in rendered
         assert "-c user.name" not in rendered
         assert "-c user.email" not in rendered
 

@@ -1022,15 +1022,30 @@ def main(argv=None):
 
     todo_path = _resolve_todo_path(args)
     from modify_session import guard_modify
+    from modify_stage import editing_directory, staged_spec_directory, staged_todo_path
     from published_revision import guard_create
+    from spec_artifacts import TODO_FILE
     from spec_session import guard_spec_command
 
+    directory = todo_path.parent.resolve()
+    stage_owner = staged_spec_directory(todo_path.parent.absolute())
+    stage_owner = stage_owner or staged_spec_directory(directory)
+    spec_dir = stage_owner.resolve() if stage_owner else directory
     write = args.subcmd not in ("validate", "show", "list")
-    with guard_spec_command(todo_path.parent.resolve(), write=write):
+    with guard_spec_command(spec_dir, write=write) as active:
+        candidate = editing_directory(spec_dir, active, write=write)
+        if stage_owner and (candidate == spec_dir or directory != candidate):
+            sys.exit(f"{directory}: only the owned candidate todo is accessible")
+        if candidate != spec_dir:
+            if todo_path.name != TODO_FILE:
+                sys.exit(f"{directory}: staged modification requires {TODO_FILE}")
+            todo_path = staged_todo_path(candidate)
         try:
-            if todo_path.name == "todo.json" and write and args.subcmd != "transaction":
-                guard_create(todo_path.parent)
-                guard_modify(todo_path.parent, editing_allowed=True)
+            if candidate == spec_dir and todo_path.name == TODO_FILE and (
+                write and args.subcmd != "transaction"
+            ):
+                guard_create(spec_dir)
+                guard_modify(spec_dir, editing_allowed=True)
             _run_subcommand(todo_path, args)
         except (OSError, ValueError) as exc:
             logger.error("%s", exc)

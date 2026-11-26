@@ -846,6 +846,31 @@ def _do_register_artifacts(args):
         _register_artifacts(spec_dir)
 
 
+def _read_manifest():
+    payload = json.load(sys.stdin)
+    manifest = payload.get("artifacts") if isinstance(payload, dict) else None
+    if not isinstance(manifest, list) or not manifest or any(
+        not isinstance(entry, dict) or not {"path", "role", "kind", "format"} <= entry.keys()
+        for entry in manifest
+    ):
+        raise ValueError("Expected a complete artifacts array with path, role, kind, and format")
+    return manifest
+
+
+def _do_stage_artifacts(args):
+    from modify_stage import editing_directory, replace_manifest
+
+    spec_dir = _modify_spec_dir(args.name)
+    with guard_spec_command(spec_dir, write=True) as active:
+        candidate = editing_directory(spec_dir, active, write=True)
+        if candidate == spec_dir:
+            sys.exit("stage-artifacts requires an owned staged modification")
+        try:
+            replace_manifest(candidate, _read_manifest())
+        except (OSError, ValueError) as exc:
+            sys.exit(str(exc))
+
+
 def _register_artifacts(spec_dir):
     from artifact_links import validate_document_links
     from config import get_project_context
@@ -867,16 +892,7 @@ def _register_artifacts(spec_dir):
         ctx = get_project_context()
         if not ctx.is_related_to(data):
             raise ValueError(f"Spec {spec_dir.name!r} is bound to a different Git checkout")
-        payload = json.load(sys.stdin)
-        manifest = payload.get("artifacts") if isinstance(payload, dict) else None
-        if not isinstance(manifest, list) or not manifest or any(
-            not isinstance(entry, dict) or not {"path", "role", "kind", "format"} <= entry.keys()
-            for entry in manifest
-        ):
-            raise ValueError(
-                "Expected a complete artifacts array with path, role, kind, and format",
-            )
-        artifacts = resolve_artifacts(spec_dir, manifest)
+        artifacts = resolve_artifacts(spec_dir, _read_manifest())
         if not multi_spec and artifacts != (DEFAULT_MAIN,):
             raise ValueError("multi_spec=false allows only the default spec.md main document")
         worktree = ctx.top_workdir if data.get("workdir") else None
@@ -1169,6 +1185,9 @@ def _build_parser():
     p_register.add_argument(
         "--stdin", action="store_true", required=True, help="Read JSON manifest",
     )
+    p_stage = subs.add_parser("stage-artifacts", help="Replace the owned candidate manifest")
+    p_stage.add_argument("name", type=nonempty_spec_name, metavar="<spec-name>")
+    p_stage.add_argument("--stdin", action="store_true", required=True, help="Read JSON manifest")
 
     p_post = subs.add_parser(
         "post-action",
@@ -1244,6 +1263,8 @@ def main(argv=None, *, log_route=None):
         _do_discard_incomplete(args)
     elif args.subcmd == "register-artifacts":
         _do_register_artifacts(args)
+    elif args.subcmd == "stage-artifacts":
+        _do_stage_artifacts(args)
     elif args.subcmd == "post-action":
         _do_post_action(args)
     elif args.subcmd == "finalize":

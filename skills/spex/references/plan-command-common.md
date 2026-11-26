@@ -12,6 +12,9 @@ Shared PLAN-only rules for `/spex create` and `/spex modify`.
 - The publication helpers also manage `versions/`, `create-pending.json`,
   `modify-pending.json`, `.spex-session.json` and `.modify-baseline/` under `$spec_path`,
   including temporary files used for atomic writes.
+- For an owned staged modification, write documents and copy assets only
+  under the returned candidate path. Use the guarded helpers for
+  candidate metadata and todo. Keep the baseline read-only.
 - The modify post-action helper may update or restore
   `branch.<spex_branch>.description` in the spec's bound repository's local
   Git configuration. This is the only permitted Git configuration write.

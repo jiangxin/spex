@@ -76,6 +76,9 @@ EOF
   Recover an interrupted snapshot or verified request save with the same
   owner and original stdin. An unverified request save needs inspection
   of the pre-action and metadata before any further write.
+- When preparing an isolated candidate explicitly, follow
+  [staged modify editing](../references/modify-staging.md#edit-an-owned-candidate)
+  for the document, metadata, and todo paths.
 - For pasted or referenced images, load and follow
   `references/spec-assets.md` (modify timing). Copy into `assets/`,
   register with `meta-helper --add-images`, and link them in Phase 5.
