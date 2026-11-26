@@ -9,6 +9,7 @@ from unittest.mock import Mock
 import create_helper
 import hooks
 import modify_session
+import modify_stage
 import pytest
 import todo_helper
 from published_revision import fingerprint, install
@@ -430,3 +431,115 @@ def test_owned_finalize_retries_commit_only_and_releases_session(
     assert len(calls) == 1
     assert read_session(spec_dir) is None
     assert not (spec_dir / "todo.json.lock").exists()
+
+
+def test_staged_prepare_keeps_registered_bundle_and_metadata_isolated(
+    spec_dir, owned_modify, capsys, monkeypatch,
+):
+    metadata = {
+        "version": 3, "execution_bindings": {"1": {"version": 2}},
+        "artifacts": [{"path": "design/计划.md", "role": "main",
+                       "kind": "specification", "format": "markdown"}],
+    }
+    (spec_dir / "meta.json").write_text(json.dumps(metadata), encoding="utf-8")
+    (spec_dir / "design").mkdir()
+    (spec_dir / "design/计划.md").write_bytes(b"# Plan\r\n![Map](../assets/map.png)\r\n")
+    (spec_dir / "assets").mkdir(exist_ok=True)
+    (spec_dir / "assets/map.png").write_bytes(b"\xff\x00")
+    managed = modify_stage.bundle_files(spec_dir)
+    originals = {path: (spec_dir / path).read_bytes() for path in managed}
+    monkeypatch.setenv(SESSION_ENV, owned_modify)
+    calls = []
+    monkeypatch.setattr(hooks, "run_pre_action", lambda *args, **kwargs: calls.append(args))
+    monkeypatch.setattr("sys.stdin", StringIO("Revise the candidate"))
+    command = ["begin-modify", "example", "--staged", "--stdin"]
+    create_helper.main(command)
+    result = json.loads(capsys.readouterr().out)
+    stage = Path(result["staging_path"])
+    assert result["main_path"] == "design/计划.md"
+    baseline, candidate = modify_stage.verify_baseline(spec_dir, read_session(spec_dir))
+    assert stage == candidate
+    assert _meta(candidate)["version"] == 4
+    assert _meta(candidate)["execution_bindings"] == metadata["execution_bindings"]
+    assert _meta(candidate)["prompts"][-1]["text"] == "Revise the candidate"
+    assert all((baseline / path).read_bytes() == value for path, value in originals.items())
+    (candidate / "design/计划.md").write_text("# Revised", encoding="utf-8")
+    monkeypatch.setattr("sys.stdin", StringIO("Revise the candidate"))
+    create_helper.main(command)
+    assert json.loads(capsys.readouterr().out) == result
+    assert (candidate / "design/计划.md").read_text() == "# Revised"
+    assert len(calls) == 1
+    assert all((spec_dir / path).read_bytes() == value for path, value in originals.items())
+
+
+@pytest.mark.parametrize("replay", ["different-request", "symlinked-meta"])
+def test_stage_prepare_rejects_invalid_replay_without_losing_edits(
+    spec_dir, owned_modify, capsys, monkeypatch, replay,
+):
+    monkeypatch.setenv(SESSION_ENV, owned_modify)
+    calls = []
+    monkeypatch.setattr(hooks, "run_pre_action", lambda *args, **kwargs: calls.append(args))
+    command = ["begin-modify", "example", "--staged", "--stdin"]
+    monkeypatch.setattr("sys.stdin", StringIO("Original request"))
+    create_helper.main(command)
+    candidate = Path(json.loads(capsys.readouterr().out)["staging_path"])
+    document = candidate / "spec.md"
+    document.write_text("# Candidate edits", encoding="utf-8")
+    meta = candidate / "meta.json"
+    before = meta.read_bytes()
+    active = read_session(spec_dir)
+    if replay == "symlinked-meta":
+        external = spec_dir.parent / "external.json"
+        meta.rename(external)
+        meta.symlink_to(external)
+        request = "Original request"
+        diagnostic = "meta.json: symbolic link"
+    else:
+        request = "Different request"
+        diagnostic = "request differs from staged preparation"
+    monkeypatch.setattr("sys.stdin", StringIO(request))
+
+    with pytest.raises(SystemExit, match=diagnostic):
+        create_helper.main(command)
+
+    assert document.read_text(encoding="utf-8") == "# Candidate edits"
+    assert meta.read_bytes() == before
+    assert read_session(spec_dir) == active
+    assert len(calls) == 1
+
+
+def test_stage_prepare_reuses_verified_interrupted_copy(spec_dir, owned_modify, monkeypatch):
+    monkeypatch.setenv(SESSION_ENV, owned_modify)
+    prepare = modify_stage.materialize
+
+    def interrupt(*args):
+        prepare(*args)
+        raise KeyboardInterrupt
+
+    command = ["begin-modify", "example", "--staged"]
+    with monkeypatch.context() as patch:
+        patch.setattr(modify_stage, "materialize", interrupt)
+        with pytest.raises(KeyboardInterrupt):
+            create_helper.main(command)
+    active = read_session(spec_dir)
+    stage = modify_stage.stage_root(spec_dir, active)
+    identity = stage.stat().st_ino
+    assert active["phase"] == "stage-copy"
+    create_helper.main(command)
+    assert stage.stat().st_ino == identity
+    baseline, _ = modify_stage.verify_baseline(spec_dir, read_session(spec_dir))
+    (baseline / "spec.md").write_text("Corrupted", encoding="utf-8")
+    with pytest.raises(SystemExit, match="baseline no longer matches"):
+        create_helper.main(command)
+
+
+def test_stage_prepare_rejects_symlinked_assets(spec_dir, owned_modify, monkeypatch):
+    monkeypatch.setenv(SESSION_ENV, owned_modify)
+    assets = spec_dir / "assets"
+    assets.mkdir(exist_ok=True)
+    (assets / "alias.png").symlink_to(spec_dir / "spec.md")
+    with pytest.raises(SystemExit, match="invalid asset file"):
+        create_helper.main(["begin-modify", "example", "--staged"])
+    active = read_session(spec_dir)
+    assert not modify_stage.stage_root(spec_dir, active).exists()
+    assert _meta(spec_dir) == {"custom": True, "version": 1}

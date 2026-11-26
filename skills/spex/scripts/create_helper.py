@@ -137,7 +137,14 @@ def _do_modify_session(args):
                 if active:
                     finish_session(spec_dir, active["owner"])
                 return
-            if active:
+            if args.staged:
+                if not active or active["kind"] != "modify":
+                    sys.exit("Staged modify preparation requires an owned modify session")
+                request = sys.stdin.read() if args.stdin_flag else None
+                _prepare_staged_modify(spec_dir, active, request)
+            elif active and active.get("staged"):
+                sys.exit("This owned modification requires --staged")
+            elif active:
                 request = sys.stdin.read() if args.stdin_flag else None
                 _prepare_owned_modify(spec_dir, active, request)
             else:
@@ -152,6 +159,44 @@ def _do_modify_session(args):
         sys.exit("Modify request save interrupted. Check the spec state before starting again.")
     except (OSError, RuntimeError, ValueError) as exc:
         sys.exit(str(exc))
+
+
+def _prepare_staged_modify(spec_dir, active, request):
+    from meta_helper import save_modify_request
+    from modify_stage import materialize, read_staged_meta, verify_baseline
+
+    phase = active.get("phase")
+    owner = active["owner"]
+    if phase == "selected":
+        active = update_session(spec_dir, owner, phase="stage-copy", staged=True)
+        phase = "stage-copy"
+    if not active.get("staged") or phase not in ("stage-copy", "stage-ready", "editing"):
+        raise ValueError(f"{spec_dir}: cannot prepare staged modify in phase {phase}")
+    if phase == "stage-copy":
+        _, files = materialize(spec_dir, active)
+        active = update_session(spec_dir, owner, phase="stage-ready", baseline_files=files)
+        phase = "stage-ready"
+    baseline, candidate = verify_baseline(spec_dir, active)
+    meta = read_staged_meta(candidate)
+    if phase == "stage-ready":
+        status = "not_needed"
+        if request is not None:
+            update_session(spec_dir, owner, phase="stage-request-running", pre_action="started")
+            save_modify_request(spec_dir, request, target_dir=candidate)
+            meta = read_staged_meta(candidate)
+            status = "succeeded"
+        update_session(spec_dir, owner, phase="editing", pre_action=status)
+    elif request:
+        previous = read_staged_meta(baseline).prompts
+        index = len(previous) if isinstance(previous, list) else 0
+        recorded = meta.prompts[index:index + 1] if isinstance(meta.prompts, list) else []
+        if (
+            active.get("pre_action") != "succeeded" or not recorded
+            or not isinstance(recorded[0], dict) or recorded[0].get("text") != request
+        ):
+            raise ValueError(f"{candidate / META_FILE}: request differs from staged preparation")
+    main = manifest_entries(meta.artifacts)[0]
+    print(json.dumps({"staging_path": str(candidate), "main_path": main.path}))
 
 
 def validate_create_name(name: str, description: str) -> dict:
@@ -983,6 +1028,8 @@ def _do_finalize(args, *, modify=False):
     try:
         with published_revision.publication_lock(spec_dir) as active:
             if active:
+                if active.get("staged"):
+                    sys.exit(f"{spec_dir}: staged modification requires staged publication")
                 phase = active.get("phase")
                 if (
                     not modify or active["kind"] != "modify"
@@ -1161,6 +1208,7 @@ def _build_parser():
         "--stdin", action="store_true", dest="stdin_flag",
         help="Run pre-action and save the modification request from stdin",
     )
+    snapshot.add_argument("--staged", action="store_true", help="Prepare an isolated candidate")
     rollback = subs.add_parser("rollback-modify", help="Restore an unpublished modification")
     rollback.add_argument("name", type=nonempty_spec_name, metavar="<spec-name>")
     for action, help_text in (
