@@ -35,6 +35,15 @@ class Artifact:
 DEFAULT_MAIN = Artifact("spec.md", "main", "specification", "markdown")
 
 
+def is_reserved_bundle_path(path: PurePosixPath, *, allow_assets: bool = False) -> bool:
+    root = path.parts[0].casefold()
+    reserved_root = root in RESERVED_ROOT_NAMES and not (allow_assets and root == "assets")
+    return reserved_root or root.startswith((
+        MODIFY_STAGE_PREFIX, f".{TODO_LOCK}.", "review-step-",
+    )) or any(part.casefold() == ".git" or part.casefold().endswith((".lock", ".tmp"))
+              for part in path.parts)
+
+
 def _artifact_path(value):
     if not isinstance(value, str) or not value or "\\" in value or "\0" in value:
         raise ArtifactError(f"Invalid artifact path: {value!r}")
@@ -43,11 +52,7 @@ def _artifact_path(value):
         raise ArtifactError(f"Expected a bundle-relative artifact path: {value!r}")
     if not path.parts or value.endswith("/") or path.suffix != ".md":
         raise ArtifactError(f"Expected a Markdown artifact path: {value!r}")
-    root = path.parts[0].casefold()
-    if (root in RESERVED_ROOT_NAMES or root.startswith((
-        MODIFY_STAGE_PREFIX, f".{TODO_LOCK}.", "review-step-",
-    )) or any(part.casefold() == ".git" or part.casefold().endswith((".lock", ".tmp"))
-              for part in path.parts)):
+    if is_reserved_bundle_path(path):
         raise ArtifactError(f"Reserved artifact path: {value!r}")
     return path.as_posix()
 
@@ -69,20 +74,26 @@ def _parse_entry(entry):
     return Artifact(path, role, kind, format_), legacy
 
 
-def _locate_artifact(spec_dir: Path, artifact: Artifact) -> tuple[Path, stat_result]:
-    parts = PurePosixPath(_artifact_path(artifact.path)).parts
+def locate_bundle_file(spec_dir: Path, relative: PurePosixPath) -> tuple[Path, stat_result]:
+    """Locate a regular file from an already-normalized bundle-relative path."""
+    if not relative.parts or relative.is_absolute() or ".." in relative.parts:
+        raise ArtifactError(f"{relative}: expected a bundle-relative file")
     path = spec_dir
     try:
-        for part in parts:
+        for part in relative.parts:
             path /= part
             info = path.lstat()
             if stat.S_ISLNK(info.st_mode):
-                raise ArtifactError(f"{artifact.path}: symbolic link component {path}")
+                raise ArtifactError(f"{relative}: symbolic link component {path}")
         if not stat.S_ISREG(info.st_mode):
-            raise ArtifactError(f"{artifact.path}: expected a regular file")
+            raise ArtifactError(f"{relative}: expected a regular file")
         return path, info
     except OSError as exc:
-        raise ArtifactError(f"{artifact.path}: cannot read UTF-8 document: {exc}") from exc
+        raise ArtifactError(f"{relative}: cannot read bundle file: {exc}") from exc
+
+
+def _locate_artifact(spec_dir: Path, artifact: Artifact) -> tuple[Path, stat_result]:
+    return locate_bundle_file(spec_dir, PurePosixPath(_artifact_path(artifact.path)))
 
 
 def _read_document(path: Path, artifact: Artifact) -> str:

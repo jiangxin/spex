@@ -23,7 +23,8 @@ class RepositoryArtifact:
     content: bytes
 
 
-def _decode(value: str) -> str:
+def decode_uri_component(value: str) -> str:
+    """Decode a URI component with strict percent and UTF-8 validation."""
     if re.search(r"%(?![0-9a-fA-F]{2})", value):
         raise ValueError("invalid percent escape")
     return unquote(value, errors="strict")
@@ -37,11 +38,11 @@ def parse_repo_reference(reference: str) -> tuple[str, str]:
         raw_path, _, raw_fragment = reference[len(REPO_REFERENCE_PREFIX):].partition("#")
         if "?" in raw_path:
             raise ValueError("query parameters are unsupported")
-        parts = [_decode(segment) for segment in raw_path.split("/")]
+        parts = [decode_uri_component(segment) for segment in raw_path.split("/")]
         for part in parts:
             if part in ("", ".", "..") or re.search(r"[/\\\x00-\x1f\x7f]", part):
                 raise ValueError("expected unambiguous repository-relative path components")
-        return "/".join(parts), _decode(raw_fragment)
+        return "/".join(parts), decode_uri_component(raw_fragment)
     except ValueError as exc:
         raise ArtifactError(f"{reference}: {exc}") from exc
 
