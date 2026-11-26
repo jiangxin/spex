@@ -18,7 +18,8 @@ def guard_apply(spec_dir, *, write=False):
         yield active
 
 
-def start(spec_dir):
+def start(spec_dir, owner_pid=None):
+    from apply_recovery import require_live_pid
     from modify_session import guard_modify
     from published_revision import guard_create
 
@@ -35,7 +36,8 @@ def start(spec_dir):
             raise SystemExit(f"{spec_dir}: unfinished todo transaction at {backup}")
         if is_spec_completed(spec_dir):
             return {"all_done": True}
-        record = start_session(spec_dir, "apply", phase="selected")
+        require_live_pid(owner_pid)
+        record = start_session(spec_dir, "apply", phase="selected", owner_pid=owner_pid)
         return {"owner": record["owner"]}
 
 
@@ -44,7 +46,7 @@ def bind_task(spec_dir, active, task_id, resume_phase):
         from apply_commit import git_checkout, verify_checkout, verify_review_checkout
 
         phase = active.get("phase")
-        if phase not in ("selected", "running", "step-completed"):
+        if phase not in ("selected", "prechecked", "running", "step-completed"):
             raise SystemExit(f"{spec_dir}: cannot select a task during apply phase {phase}")
         try:
             if phase == "running":

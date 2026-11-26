@@ -10,7 +10,7 @@ from pathlib import Path
 
 from acceptance import validate_acceptance_evidence
 from apply_session import guard_apply, mark_step_completed, verify_task
-from cli import ArgumentParser
+from cli import ArgumentParser, nonempty_spec_name
 from common import (
     DEFAULT_SPEX_BRANCH_PREFIX,
     SpecMeta,
@@ -476,19 +476,25 @@ def _do_precheck(args):
     """Perform branch setup for applying a spec."""
     import common
     import config as cfg
+    from spec_session import update_session
 
     ctx = cfg.get_project_context()
     spec_dir = common.resolve_spec_dir(args.name)
-    with guard_apply(spec_dir, write=True):
-        _precheck(spec_dir, ctx, args)
+    with guard_apply(spec_dir, write=True) as active:
+        if active:
+            if active.get("phase") not in ("selected", "precheck-validating"):
+                sys.exit(f"{spec_dir}: branch setup cannot start in phase {active.get('phase')}")
+            update_session(spec_dir, active["owner"], phase="precheck-validating")
+        _precheck(spec_dir, ctx, args, active=active)
 
 
-def _precheck(spec_dir, ctx, args):
+def _precheck(spec_dir, ctx, args, *, active=None):
     import common
     import config as cfg
     import hooks
     from modify_session import guard_modify
     from published_revision import guard_create
+    from spec_session import update_session
 
     try:
         guard_create(spec_dir)
@@ -501,6 +507,8 @@ def _precheck(spec_dir, ctx, args):
 
     meta = common.load_meta(spec_dir) or SpecMeta()
     git_cwd = resolve_apply_git_cwd(meta, ctx.top_workdir)
+    if active:
+        update_session(spec_dir, active["owner"], phase="precheck-hook-running")
     hooks.run_pre_action(
         "apply",
         {
@@ -510,8 +518,13 @@ def _precheck(spec_dir, ctx, args):
         workdir=git_cwd,
         spec_name=spec_dir.name,
     )
-
     coding_path = str(Path(meta.spex_worktree).resolve()) if meta.spex_worktree else ""
+    if args.json or active:
+        # Match a fresh config process in the caller's checkout after branch setup and hooks.
+        cfg.clear_config_cache()
+        spex_root = cfg.get_project_context(ctx.cwd).spex_root
+        if active:
+            update_session(spec_dir, active["owner"], phase="prechecked", spex_root=spex_root)
     if coding_path:
         logger.info("Coding path (spex worktree): %s", coding_path)
     if args.json or coding_path:
@@ -521,9 +534,7 @@ def _precheck(spec_dir, ctx, args):
             "coding_path": coding_path,
         }
         if args.json:
-            # Match a fresh config process in the caller's checkout after branch setup and hooks.
-            cfg.clear_config_cache()
-            result["spex_root"] = cfg.get_project_context(ctx.cwd).spex_root
+            result["spex_root"] = spex_root
         print(json.dumps(result))
 
 
@@ -856,6 +867,21 @@ def _do_commit_task(args):
         print(json.dumps(result))
 
 
+def _do_recover_session(args):
+    from apply_recovery import recover
+    from common import resolve_spec_dir
+
+    spec_dir = resolve_spec_dir(args.name)
+    try:
+        result = recover(
+            spec_dir, abandon=args.subcmd == "abandon", confirm_stopped=args.confirm_stopped,
+            owner_pid=getattr(args, "owner_pid", None),
+        )
+    except (OSError, ValueError, OverflowError) as exc:
+        sys.exit(f"{spec_dir}: {exc}")
+    print(json.dumps(result))
+
+
 def _complete_step(spec_dir, args, active):
     from debug_log import emit_apply_task
 
@@ -907,7 +933,23 @@ def _build_parser():
         ("start-session", "Acquire ownership before applying a specification"),
         ("finish-session", "Release ownership after verified step completion"),
     ):
-        subs.add_parser(action, help=help_text).add_argument("--name", required=True)
+        command = subs.add_parser(action, help=help_text)
+        command.add_argument("--name", required=True)
+        if action == "start-session":
+            command.add_argument("--owner-pid", type=int, help="Long-lived executor PID")
+
+    for action, help_text in (
+        ("resume", "Verify an interrupted apply and take over"),
+        ("abandon", "Release a verified uncommitted apply"),
+    ):
+        command = subs.add_parser(action, help=help_text)
+        command.add_argument("name", type=nonempty_spec_name, metavar="<spec-name>")
+        command.add_argument(
+            "--confirm-stopped", action="store_true",
+            help="Confirm the prior executor stopped when it did not record a PID",
+        )
+        if action == "resume":
+            command.add_argument("--owner-pid", type=int, help="New long-lived executor PID")
 
     p_precheck = subs.add_parser(
         "precheck",
@@ -1012,12 +1054,17 @@ def main(argv=None):
         _do_complete_step(args)
     elif args.subcmd == "commit-task":
         _do_commit_task(args)
+    elif args.subcmd in ("resume", "abandon"):
+        _do_recover_session(args)
     elif args.subcmd in ("start-session", "finish-session"):
         import apply_session
         from common import resolve_spec_dir
 
         spec_dir = resolve_spec_dir(args.name)
         if args.subcmd == "start-session":
-            print(json.dumps(apply_session.start(spec_dir)))
+            try:
+                print(json.dumps(apply_session.start(spec_dir, args.owner_pid)))
+            except (OSError, ValueError, OverflowError) as exc:
+                sys.exit(f"{spec_dir}: {exc}")
         else:
             apply_session.finish(spec_dir)

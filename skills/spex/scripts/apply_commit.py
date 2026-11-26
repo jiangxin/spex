@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import subprocess
 import sys
 from pathlib import Path
@@ -52,18 +53,31 @@ def verify_checkout(spec_dir, active):
     return current["worktree"], current["base_head"]
 
 
+def head_history(cwd):
+    """Fingerprint recorded HEAD transitions without storing their messages."""
+    reflog = _git(cwd, "reflog", "show", "--format=%H", "HEAD")
+    return hashlib.sha256(reflog.encode("ascii")).hexdigest() if reflog else None
+
+
+def resolve_task_commit(cwd, commit_title):
+    """Resolve a stored task title to the full Git commit identity."""
+    short = sha_from_commit_title(commit_title)
+    if not short:
+        raise ValueError("the task has no recorded Git commit")
+    return _git(cwd, "rev-parse", "--verify", f"{short}^{{commit}}")
+
+
 def verify_review_checkout(spec_dir, active, task_id, cwd, head):
     """Require the recorded task commit or a verified amendment at the current tip."""
     from review_helper import matches_review_amendment, review_filename
 
     task = next((item for item in load_todo(spec_dir) or [] if item["id"] == task_id), {})
-    short = sha_from_commit_title(task.get("commit_title", ""))
-    if not short:
-        raise ValueError(f"step {task_id} has no recorded Git commit")
-    original = _git(cwd, "rev-parse", "--verify", f"{short}^{{commit}}")
+    original = resolve_task_commit(cwd, task.get("commit_title", ""))
     intent_head = (active.get("commit_intent") or {}).get("committed_head")
     if intent_head and intent_head != original:
         raise ValueError(f"step {task_id} commit differs from durable apply intent")
+    if active.get("commit_intent"):
+        verify_committed_intent(cwd, active, original)
     if head == original or matches_review_amendment(
         spec_dir / review_filename(task_id), original, head, cwd,
     ):
@@ -77,8 +91,10 @@ def verify_committed_intent(cwd, active, head):
     parts = _git(cwd, "show", "-s", "--format=%H%x00%P%x00%T%x00%h: %s%x00%B", head).split("\0")
     oid, parents, tree, title, message = parts
     marker = intent.get("marker")
+    expected = f"{TRAILER}{active.get('session_id')}/{active.get('task_id')}"
     if (oid != (intent.get("committed_head") or head) or parents != active["git"]["base_head"]
-            or tree != intent.get("tree") or not marker or message.splitlines().count(marker) != 1):
+            or tree != intent.get("tree") or marker != expected
+            or message.splitlines().count(marker) != 1):
         raise ValueError(f"cannot verify apply commit {head} against durable intent")
     return title
 
@@ -98,11 +114,14 @@ def commit_task(spec_dir, active, task_id, message):
     previous = active.get("commit_intent") or {}
     if previous.get("committed_head"):
         raise ValueError("the session already recorded a successful Git commit")
+    history = head_history(cwd)
+    if previous and (not history or previous.get("head_history") != history):
+        raise ValueError("HEAD history cannot verify a safe commit retry")
     session_id = active.get("session_id")
     if not session_id:
         raise ValueError("apply session lacks a public commit identifier")
     marker = f"{TRAILER}{session_id}/{task_id}"
-    intent = {"marker": marker, "tree": _git(cwd, "write-tree")}
+    intent = {"marker": marker, "tree": _git(cwd, "write-tree"), "head_history": history}
     active = update_session(spec_dir, active["owner"], commit_intent=intent)
     meta = load_meta(spec_dir)
     identity = []

@@ -14,7 +14,8 @@ $spex_skill_dir/scripts/spex apply-helper start-session --name "$spec_name"
 
 - On exit 0 bind `$apply_owner` from JSON `owner`. If `all_done` is true,
   stop with the caller's completed-spec result. On other failures follow
-  the CLI diagnostic and stop.
+  the CLI diagnostic and stop. Use `--owner-pid <pid>` when the
+  executor has a process that remains alive for the entire apply.
 - Prefix every later spec-specific Spex invocation for this spec with
   `SPEX_SPEC_SESSION="$apply_owner"`. Pass this owner explicitly to
   implementation, review, and fix sub-agents. It stays bound across
@@ -43,6 +44,35 @@ $spex_skill_dir/scripts/spex apply-helper precheck --name "$spec_name" --json
   fixes. Keep the IDE root and workspace unchanged.
 - Use `$spex_root` for dirty filtering and staging exclusions.
   Pass both paths to the Phases 4–5 sub-agent in `apply`.
+
+### Resume an interrupted apply
+
+Verify the prior executor has exited, then run:
+
+```bash
+$spex_skill_dir/scripts/spex apply-helper resume "$spec_name"
+```
+
+If no PID was recorded, use `--confirm-stopped` only after confirming
+the prior executor stopped. If the helper reports a live PID, preserve
+the session and stop. A successful takeover returns a new `owner`.
+Reuse the existing branch and worktree. Route `resume_phase=precheck`
+to branch validation without starting another session. An owned precheck
+may retry branch validation after a failure before pre-action. If the
+helper reports an unverified pre-action outcome, inspect the hook and
+preserve the session without rerunning it. Route
+`select-task`, `implement`, or `review` through Phase 3 without
+rerunning pre-action. For those three routes, bind and validate
+`spex_root` and `spex_worktree` from the resume JSON using the
+same path contract as precheck. A verified nonfinal task completion resumes at
+the next unfinished task.
+The helper restores a missing commit title only after verifying the
+commit's task marker, parent, and tree.
+
+Use `apply-helper abandon "$spec_name"` to release a confirmed
+uncommitted session. Follow the same executor check for takeover.
+The current owner may abandon explicitly using its session variable.
+Preserve the worktree and todo state.
 
 ## Phase 3: Build Prompt / Resume Gate
 

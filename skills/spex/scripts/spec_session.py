@@ -183,7 +183,9 @@ def guard_spec_command(spec_dir: Path, *, write: bool = False):
         raise SystemExit(str(exc)) from exc
 
 
-def start_session(spec_dir: Path, kind: str, *, phase: str | None = None) -> dict:
+def start_session(
+    spec_dir: Path, kind: str, *, phase: str | None = None, owner_pid: int | None = None,
+) -> dict:
     """Record ownership across successive commands."""
     if kind not in _KINDS:
         raise SessionError(f"{spec_dir}: unknown specification session kind {kind!r}")
@@ -195,6 +197,8 @@ def start_session(spec_dir: Path, kind: str, *, phase: str | None = None) -> dic
         }
         if phase is not None:
             record["phase"] = phase
+        if owner_pid is not None:
+            record["owner_pid"] = owner_pid
         atomic_write_json(spec_dir / SESSION_FILE, record)
         return record
 
@@ -213,3 +217,14 @@ def finish_session(spec_dir: Path, owner: str) -> None:
     """Clear the durable session after its owner finishes."""
     with guard_spec(spec_dir, write=True, owner=owner):
         (spec_dir / SESSION_FILE).unlink()
+
+
+def rotate_owner(spec_dir: Path, owner: str, owner_pid: int | None) -> dict:
+    """Replace the private owner while preserving the public session identifier."""
+    with guard_spec(spec_dir, write=True, owner=owner) as active:
+        record = {**active, "owner": secrets.token_hex(16)}
+        record.pop("owner_pid", None)
+        if owner_pid is not None:
+            record["owner_pid"] = owner_pid
+        atomic_write_json(spec_dir / SESSION_FILE, record)
+        return record
