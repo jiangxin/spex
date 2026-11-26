@@ -15,6 +15,7 @@ from typing import Callable
 
 from common import _resolve_hook_roots, logger
 from config import get_project_context
+from spec_session import hook_lock_options
 
 
 def find_hook(hook_name: str, workdir=None) -> Path | None:
@@ -138,13 +139,15 @@ def _run_found_hook(hook_name, hook_path, event_data, workdir):
         return None
 
     payload = json.dumps(event_data() if callable(event_data) else event_data)
-    result = subprocess.run(
-        [str(hook_path)],
-        input=payload,
-        capture_output=True,
-        text=True,
-        cwd=workdir,
-    )
+    with hook_lock_options() as lock_options:
+        result = subprocess.run(
+            [str(hook_path)],
+            input=payload,
+            capture_output=True,
+            text=True,
+            cwd=workdir,
+            **lock_options,
+        )
     if result.returncode != 0:
         logger.warning(
             "Hook '%s' exited with code %d:\nstderr: %s",

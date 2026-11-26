@@ -298,6 +298,8 @@ def test_disabled_snapshot_commit_boundary(publication, monkeypatch, committed):
 
 
 def test_todo_edit_is_serialized_with_publication(publication, monkeypatch):
+    from contextvars import Context
+
     spec, notification = publication
     todo = spec / "todo.json"
     _command("begin-modify")
@@ -307,7 +309,7 @@ def test_todo_edit_is_serialized_with_publication(publication, monkeypatch):
 
     def finalize_during_edit(*args):
         with pytest.raises(SystemExit, match="Another publication operation is active"):
-            _command("finalize-modify")
+            Context().run(_command, "finalize-modify")
         notification.assert_not_called()
         return edit(*args)
 

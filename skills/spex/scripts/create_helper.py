@@ -37,6 +37,7 @@ from spec_artifacts import (
     read_main_artifact,
     resolve_artifacts,
 )
+from spec_session import guard_spec, guard_spec_command
 from task_mode import SOFTWARE, TASK_MODES, template_filename
 
 SPEC_NAME_PATTERN = re.compile(r"^\d{4}-\d{2}-\d{2}-\d{2}-\d{2}-[a-z0-9][a-z0-9-]*$")
@@ -316,6 +317,11 @@ def discard_incomplete_spec(
         return False
     if not path.is_dir():
         raise ValueError(f"Not a spec directory: {path}")
+    with guard_spec(path, write=True):
+        return _discard_stub(path, specs_dir)
+
+
+def _discard_stub(path, specs_dir):
     if not is_incomplete_spec_dir(path):
         raise ValueError(
             f"Refusing to discard '{path.name}': main document already exists"
@@ -709,10 +715,15 @@ def _sync_modified_description(
 
 
 def _do_register_artifacts(args):
+    spec_dir = resolve_spec_dir(args.name)
+    with guard_spec_command(spec_dir, write=True):
+        _register_artifacts(spec_dir)
+
+
+def _register_artifacts(spec_dir):
     from artifact_links import validate_document_links
     from config import get_project_context
 
-    spec_dir = resolve_spec_dir(args.name)
     meta_path = spec_dir / META_FILE
     try:
         for name in (TODO_FILE, TODO_LOCK):
@@ -750,12 +761,19 @@ def _do_register_artifacts(args):
 
 
 def _do_post_action(args, *, spec_dir=None, before_notify=None, validate_references=False):
+    spec_dir = spec_dir or resolve_spec_dir(args.name)
+    with guard_spec_command(spec_dir, write=True):
+        _post_action(
+            args, spec_dir, before_notify=before_notify, validate_references=validate_references,
+        )
+
+
+def _post_action(args, spec_dir, *, before_notify=None, validate_references):
     """Validate todo.json and trigger post-action hook."""
     from common import parse_front_matter_description
     from config import get_project_context
     from todo_helper import validate_todo
 
-    spec_dir = spec_dir or resolve_spec_dir(args.name)
     json_path = spec_dir / "todo.json"
 
     if not json_path.is_file():

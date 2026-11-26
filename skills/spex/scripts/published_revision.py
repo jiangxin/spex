@@ -23,17 +23,13 @@ class PublicationBusyError(OSError):
 @contextmanager
 def publication_lock(spec_dir):
     """Exclude competing publication and metadata operations for a spec."""
-    directory_fd = os.open(spec_dir, os.O_RDONLY | os.O_DIRECTORY)
+    from spec_session import SessionError, guard_spec
+
     try:
-        try:
-            fcntl.flock(directory_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError as exc:
-            raise PublicationBusyError(
-                f"Another publication operation is active: {spec_dir}"
-            ) from exc
-        yield
-    finally:
-        os.close(directory_fd)
+        with guard_spec(spec_dir, write=True) as active:
+            yield active
+    except SessionError as exc:
+        raise PublicationBusyError(f"Another publication operation is active: {exc}") from exc
 
 
 def guard_create(spec_dir):

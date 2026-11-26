@@ -1021,26 +1021,23 @@ def main(argv=None):
         sys.exit(0)
 
     todo_path = _resolve_todo_path(args)
+    from modify_session import guard_modify
+    from published_revision import guard_create
+    from spec_session import guard_spec_command
 
-    if todo_path.name == "todo.json" and args.subcmd not in (
-        "validate", "show", "list", "transaction",
-    ):
-        from modify_session import guard_modify
-        from published_revision import guard_create, publication_lock
-
+    write = args.subcmd not in ("validate", "show", "list")
+    with guard_spec_command(todo_path.parent.resolve(), write=write):
         try:
-            with publication_lock(todo_path.parent):
+            if todo_path.name == "todo.json" and write and args.subcmd != "transaction":
                 guard_create(todo_path.parent)
                 guard_modify(todo_path.parent, editing_allowed=True)
-                _dispatch(todo_path, args)
+            _run_subcommand(todo_path, args)
         except (OSError, ValueError) as exc:
             logger.error("%s", exc)
             sys.exit(1)
-        return
-    _dispatch(todo_path, args)
 
 
-def _dispatch(todo_path, args):
+def _run_subcommand(todo_path, args):
     if args.subcmd == "validate":
         cmd_validate(todo_path)
     elif args.subcmd == "append":

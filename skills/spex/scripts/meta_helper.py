@@ -181,10 +181,13 @@ def _run_pre_action(spec_dir, meta, event_type):
 
 def save_modify_request(spec_dir):
     """Run the modify pre-action and atomically append the stdin request."""
-    meta_path = spec_dir / "meta.json"
-    meta = _read_meta(meta_path)
-    _run_pre_action(spec_dir, meta, "modify")
-    _set_key(meta, "prompts", sys.stdin.read(), meta_path, display=False)
+    from spec_session import guard_spec_command
+
+    with guard_spec_command(spec_dir, write=True):
+        meta_path = spec_dir / "meta.json"
+        meta = _read_meta(meta_path)
+        _run_pre_action(spec_dir, meta, "modify")
+        _set_key(meta, "prompts", sys.stdin.read(), meta_path, display=False)
 
 
 def main(argv=None):
@@ -192,25 +195,23 @@ def main(argv=None):
     args = parser.parse(argv)
 
     spec_dir = resolve_spec_dir(args.spec_name)
-    if args.key is not None and (
-        args.value is not None or args.stdin_flag or (args.key == "prompts" and args.add_images)
-    ):
-        from modify_session import guard_modify
-        from published_revision import guard_create, publication_lock
+    from modify_session import guard_modify
+    from published_revision import guard_create
+    from spec_session import guard_spec_command
 
+    write = bool(args.pre_action or args.value is not None or args.stdin_flag or args.add_images)
+    with guard_spec_command(spec_dir, write=write):
         try:
-            with publication_lock(spec_dir):
+            if write:
                 guard_create(spec_dir)
                 guard_modify(spec_dir, editing_allowed=True)
-                _execute(args, spec_dir)
+            _run_subcommand(spec_dir, args)
         except (OSError, ValueError) as exc:
             logger.error("%s", exc)
             sys.exit(1)
-        return
-    _execute(args, spec_dir)
 
 
-def _execute(args, spec_dir):
+def _run_subcommand(spec_dir, args):
     meta_path = spec_dir / "meta.json"
     meta = _read_meta(meta_path)
     key = args.key

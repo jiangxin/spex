@@ -289,7 +289,10 @@ def load_review(path: Path) -> dict:
 
 def save_review(path: Path, data: dict) -> None:
     """Atomically write the review JSON file (batch-state fields normalized)."""
-    atomic_write_json(path, normalize_review_state(data))
+    from spec_session import guard_spec_command
+
+    with guard_spec_command(path.parent, write=True):
+        atomic_write_json(path, normalize_review_state(data))
 
 
 def _count_open(findings: list) -> tuple[int, int]:
@@ -1719,7 +1722,14 @@ def main(argv=None):
     if step_id.isascii() and step_id.isdecimal() and int(step_id) > 0:
         args.step = step_id = int(step_id)
     path = resolve_review_path(args.name, step_id)
+    from spec_session import guard_spec_command
 
+    # Commit validation can repair the review record even on status calls.
+    with guard_spec_command(path.parent, write=True):
+        _run_subcommand(path, step_id, args)
+
+
+def _run_subcommand(path, step_id, args):
     if args.subcmd != "init" and isinstance(step_id, int) and path.is_file():
         todo = load_todo(path.parent) or []
         if step_id <= len(todo):

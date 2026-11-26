@@ -7,6 +7,7 @@ import json
 import os
 import secrets
 import stat
+import tempfile
 from contextlib import contextmanager
 from contextvars import ContextVar
 from pathlib import Path
@@ -15,6 +16,7 @@ from common import atomic_write_json
 from spec_artifacts import SESSION_FILE
 
 SESSION_ENV = "SPEX_SPEC_SESSION"
+_HOOK_LOCKS_ENV = "SPEX_HOOK_READ_LOCKS"
 _HELD = ContextVar("spex_held_spec_guards", default={})
 _KINDS = ("apply", "modify")
 
@@ -78,9 +80,78 @@ def _directory_lock(spec_dir: Path, write: bool):
             raise SessionError(f"{spec_dir}: cannot verify locked directory: {exc}") from exc
         if not os.path.samestat(locked, current):
             raise SessionError(f"{spec_dir}: directory changed while acquiring its lock")
-        yield
+        yield descriptor
     finally:
         os.close(descriptor)
+
+
+@contextmanager
+def hook_lock_options():
+    """Delegate nested reads while the synchronous hook is running."""
+    identities = []
+    for write, descriptor in _HELD.get().values():
+        if write:
+            info = os.fstat(descriptor)
+            identities.append(f"{info.st_dev}:{info.st_ino}")
+    if not identities:
+        yield {}
+        return
+    with tempfile.NamedTemporaryFile() as gate:
+        reader, writer = os.pipe()
+        try:
+            os.set_blocking(reader, False)
+            lease = json.dumps([gate.name, reader, identities])
+            env = {**os.environ, _HOOK_LOCKS_ENV: lease}
+            yield {"env": env, "pass_fds": (reader,)}
+        finally:
+            os.close(writer)
+            os.close(reader)
+            # Finish admitted readers under the parent guard after blocking new ones.
+            fcntl.flock(gate.fileno(), fcntl.LOCK_EX)
+
+
+def _hook_is_running(descriptor: int) -> bool:
+    if not stat.S_ISFIFO(os.fstat(descriptor).st_mode) or os.get_blocking(descriptor):
+        return False
+    try:
+        os.read(descriptor, 1)
+    except BlockingIOError:
+        return True
+    return False
+
+
+def _admit_hook_read(spec_dir: Path) -> int | None:
+    lease = os.environ.get(_HOOK_LOCKS_ENV)
+    if not lease:
+        return None
+    descriptor = None
+    try:
+        gate, reader, identities = json.loads(lease)
+        current = spec_dir.lstat()
+        if f"{current.st_dev}:{current.st_ino}" in identities and _hook_is_running(reader):
+            descriptor = os.open(gate, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            if stat.S_ISREG(os.fstat(descriptor).st_mode):
+                fcntl.flock(descriptor, fcntl.LOCK_SH | fcntl.LOCK_NB)
+                if _hook_is_running(reader):
+                    return descriptor
+    except (OSError, TypeError, ValueError, OverflowError):
+        pass
+    if descriptor is not None:
+        os.close(descriptor)
+    return None
+
+
+@contextmanager
+def _spec_lock(spec_dir: Path, write: bool):
+    delegated = None if write else _admit_hook_read(spec_dir)
+    if delegated is None:
+        with _directory_lock(spec_dir, write) as descriptor:
+            yield descriptor
+    else:
+        try:
+            yield delegated
+        finally:
+            os.close(delegated)
 
 
 @contextmanager
@@ -90,16 +161,26 @@ def guard_spec(spec_dir: Path, *, write: bool = False, owner: str | None = None)
     owner = owner if owner is not None else (os.environ.get(SESSION_ENV) or None)
     held = _HELD.get()
     if spec_dir in held:
-        if write and not held[spec_dir]:
+        if write and not held[spec_dir][0]:
             raise SessionError(f"{spec_dir}: cannot upgrade a specification read lock")
         yield _check_owner(spec_dir, owner)
         return
-    with _directory_lock(spec_dir, write):
-        token = _HELD.set({**held, spec_dir: write})
+    with _spec_lock(spec_dir, write) as descriptor:
+        token = _HELD.set({**held, spec_dir: (write, descriptor)})
         try:
             yield _check_owner(spec_dir, owner)
         finally:
             _HELD.reset(token)
+
+
+@contextmanager
+def guard_spec_command(spec_dir: Path, *, write: bool = False):
+    """Use the session guard with a CLI diagnostic on ownership failures."""
+    try:
+        with guard_spec(spec_dir, write=write) as active:
+            yield active
+    except SessionError as exc:
+        raise SystemExit(str(exc)) from exc
 
 
 def start_session(spec_dir: Path, kind: str) -> dict:

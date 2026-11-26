@@ -1798,6 +1798,8 @@ class TestCliFinalize:
         assert (spec_dir / "versions/1/todo.json").is_file()
 
     def test_finalize_excludes_competing_finalize_and_recovery(self, tmp_path, monkeypatch):
+        from contextvars import Context
+
         import todo_helper
 
         spec_dir = self._setup_finalize(tmp_path, "competing-finalize")
@@ -1806,9 +1808,9 @@ class TestCliFinalize:
 
         def notify(*_args):
             with pytest.raises(SystemExit, match="Another publication operation"):
-                create_helper.cli_finalize(["competing-finalize"])
+                Context().run(create_helper.cli_finalize, ["competing-finalize"])
             with pytest.raises(SystemExit):
-                todo_helper.cmd_transaction(todo_path, "commit")
+                Context().run(todo_helper.cmd_transaction, todo_path, "commit")
             assert (spec_dir / "todo.json.lock").is_file()
             raise KeyboardInterrupt
 
