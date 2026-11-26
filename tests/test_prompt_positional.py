@@ -10,7 +10,7 @@ from debug_log import parse_name_from_argv
 COMMANDS = sorted(prompt._KNOWN_SUBCMDS)
 
 
-@pytest.mark.parametrize("command", sorted(prompt._KNOWN_SUBCMDS - {"review-plan"}))
+@pytest.mark.parametrize("command", sorted(prompt._KNOWN_SUBCMDS - {"review-plan", "task-source"}))
 def test_specialized_positional_selector(command):
     args = prompt._build_parser().parse([command, "topic", "--json"])
     assert args.name == "topic"

@@ -10,9 +10,18 @@ from urllib.parse import quote
 from artifact_links import is_external_reference, local_reference
 from artifact_markdown import markdown_links, markdown_sections
 from common import escape_xml_text
-from spec_artifacts import DEFAULT_MAIN, Artifact, ArtifactError, manifest_entries, read_artifact
+from repo_artifacts import resolve_repo_reference
+from spec_artifacts import (
+    DEFAULT_MAIN,
+    Artifact,
+    ArtifactError,
+    manifest_entries,
+    read_artifact,
+    read_main_artifact,
+)
 
 DEFAULT_ARTIFACT_CONTEXT_BYTES = 12_288
+TASK_ARTIFACT_CONTEXT_BYTES = 4_096
 
 
 @dataclass(frozen=True)
@@ -20,6 +29,8 @@ class ArtifactContext:
     artifact_index: str
     artifact_context: str
     omitted: tuple[str, ...]
+    scoped: bool = False
+    binary: tuple[str, ...] = ()
 
 
 def task_artifact_references(
@@ -108,7 +119,10 @@ def append_missing_artifact_context(
     rendered: str, metadata: dict, *, include_main: bool = False,
 ) -> str:
     """Preserve artifact data when a template omits its context variables."""
-    fields = {"artifact_index": "artifact-index", "artifact_context": "artifact-context"}
+    fields = {
+        "artifact_index": "artifact-index", "artifact_context": "artifact-context",
+        "artifact_recovery": "artifact-recovery",
+    }
     if include_main:
         fields = {"spec_content": "specification", **fields}
     for field, tag in fields.items():
@@ -138,14 +152,91 @@ def _fit_context(blocks, budget, source):
 def _context_blocks(content):
     for label, body in content:
         reference = escape(label, quote=True)
+        if body is None:
+            full = f'<artifact ref="{reference}">Binary repository file.</artifact>\n'
+            size = len(full.encode("utf-8"))
+            yield label, (size, full), (size, full)
+            continue
         full = f'<artifact ref="{reference}">\n{escape_xml_text(body)}\n</artifact>\n'
         omission = f'<omitted ref="{reference}">Read this source before proceeding.</omitted>\n'
         yield label, (len(full.encode("utf-8")), full), (len(omission.encode("utf-8")), omission)
 
 
+def _repository_target(reference, worktree, oid, require_pin):
+    if require_pin and not oid:
+        raise ArtifactError(f"{reference}: historical snapshot has no pinned Git commit")
+    return resolve_repo_reference(reference, worktree, commit_oid=oid)
+
+
+def _repository_text(target, reference):
+    try:
+        text = target.content.decode("utf-8")
+    except UnicodeError as exc:
+        if not target.fragment:
+            return None
+        raise ArtifactError(f"{reference}: {exc}") from exc
+    if not target.fragment:
+        return None if "\0" in text else text
+    sections = markdown_sections(text, target.path)
+    if target.fragment not in sections:
+        raise ArtifactError(f"{reference}: missing explicit anchor #{target.fragment}")
+    return sections[target.fragment]
+
+
+def read_artifact_source(
+    spec_dir, manifest, reference, *, worktree=None, commit_oid=None, require_pin=False, raw=False,
+):
+    """Read an exact registered document section or a file from the bound Git tree."""
+    if reference.lower().startswith("spex-repo:"):
+        target = _repository_target(reference, worktree, commit_oid, require_pin)
+        if raw and not target.fragment:
+            return target.content
+        if not raw:
+            text = _repository_text(target, reference)
+            if text is not None:
+                return text
+            raise ArtifactError(f"{reference}: binary repository file; read with --raw")
+    if raw:
+        raise ArtifactError("--raw requires a repository file reference without an anchor")
+    path, fragment = local_reference(reference, spec_dir=spec_dir)
+    artifacts = manifest_entries(manifest)
+    if str(path) not in {item.path for item in artifacts}:
+        raise ArtifactError(f"{reference}: target document is not registered")
+    return next(_reference_content(
+        spec_dir, artifacts, [(str(path), fragment, reference)], "task source",
+    ))[1]
+
+
+def _repository_context(sections, worktree, oid, require_pin):
+    references = sorted({
+        link.destination
+        for body, definitions in sections
+        for link in markdown_links(body, definition_source=definitions)
+        if not link.image and link.destination.lower().startswith("spex-repo:")
+    })
+    for reference in references:
+        target = _repository_target(reference, worktree, oid, require_pin)
+        oid = target.commit_oid
+        yield reference, _repository_text(target, reference)
+
+
+def _selected_sections(spec_dir, manifest, artifacts, references, content):
+    if not content:
+        yield read_main_artifact(spec_dir, manifest) or "", None
+        return
+    by_path = {item.path: item for item in artifacts}
+    definitions = {}
+    for (path, fragment, _), (_, body) in zip(references, content):
+        if fragment and path not in definitions:
+            definitions[path] = read_artifact(spec_dir, by_path[path])
+        yield body, definitions.get(path)
+
+
 def build_artifact_context(
     spec_dir: Path, manifest: list, *, details: str | None = None,
     source: str = "task details", max_bytes: int = DEFAULT_ARTIFACT_CONTEXT_BYTES,
+    repository: tuple[Path | None, str | None] | None = None,
+    require_repository_pin: bool = False,
 ) -> ArtifactContext:
     """Render index and bounded design excerpts, or supporting documents during planning."""
     artifacts = manifest_entries(manifest)
@@ -162,6 +253,12 @@ def build_artifact_context(
     if budget < 0:
         paths = ", ".join(item.path for item in (artifacts[0], *supporting))
         raise ArtifactError(f"{source}: artifact index exceeds prompt budget: {paths}")
-    blocks = list(_context_blocks(_reference_content(spec_dir, artifacts, references, source)))
+    content = list(_reference_content(spec_dir, artifacts, references, source))
+    if repository is not None:
+        selected = _selected_sections(spec_dir, manifest, artifacts, references, content)
+        content.extend(_repository_context(selected, *repository, require_repository_pin))
+    blocks = list(_context_blocks(content))
     context, omitted = _fit_context(blocks, budget, source)
-    return ArtifactContext(index, context, omitted)
+    binary = tuple(label for label, body in content if body is None)
+    scoped = details is not None and bool(references)
+    return ArtifactContext(index, context, omitted, scoped, binary)

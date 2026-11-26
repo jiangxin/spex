@@ -630,7 +630,7 @@ def main(argv=None):
     read_only_list = args.command == "list" and "--read-only" in options
     read_only_prompt = (
         args.command == "prompt" and remaining
-        and remaining[0].replace("_", "-") == "review-plan"
+        and remaining[0].replace("_", "-") in ("review-plan", "task-source")
     )
     if not (read_only_list or read_only_prompt) and (enabled or trace_enabled()):
         log_path = resolve_debug_log_path(full_argv) if enabled and temporary is None else None

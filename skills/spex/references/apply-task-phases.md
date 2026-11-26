@@ -121,6 +121,10 @@ Parse JSON stdout and route as follows.
   handoff. Do **not** re-run unless `$task_prompt` was lost
   (e.g. new session).
 
+- The task prompt uses the current execution binding. Load every
+  `<omitted ref="…">` source before acting with
+  [the task source helper](task-artifacts.md#read-an-omitted-task-source).
+
 - Step incomplete until `completed_at` set. IF `commit_title` set
   AND `completed_at` empty -> `$resume_phase` is `review` (skip
   implement/commit)
