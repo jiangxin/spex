@@ -25,6 +25,7 @@ from common import (
     resolve_spec_dir,
     sha_from_commit_title,
 )
+from repo_artifacts import bound_git_environment
 from task_mode import GENERAL
 
 VALID_SEVERITIES = ("major", "minor")
@@ -90,11 +91,12 @@ def _is_amend_chain(
     """Verify contiguous amendments of the original commit at the coding tip."""
     meta = load_meta(path.parent)
     cwd = cwd or ((meta.spex_worktree or meta.workdir or None) if meta else None)
-    ref = f"refs/heads/{meta.spex_branch}" if meta and meta.spex_branch else "HEAD"
+    branch = meta.spex_branch.removeprefix("refs/heads/") if meta else ""
+    ref = f"refs/heads/{branch}" if branch else "HEAD"
     try:
         result = subprocess.run(
             ["git", "reflog", "show", "--format=%H%x09%gs", ref],
-            cwd=cwd, capture_output=True, text=True, check=False,
+            cwd=cwd, env=bound_git_environment(), capture_output=True, text=True, check=False,
         )
     except OSError:
         return False
@@ -1001,6 +1003,26 @@ def general_review_head(path: Path, original_sha: str, *, review_enabled: bool) 
     ):
         raise ValueError("the review amendment is not verified for the step's recorded commit")
     return fixed
+
+
+def matches_review_amendment(path: Path, original: str, head: str, cwd: str) -> bool:
+    """Recognize a completed batch or a recoverable pending general amendment."""
+    if not path.is_file():
+        return False
+    data = load_review(path)
+    if not sha_matches(data.get("original_commit_sha", ""), original):
+        return False
+    meta = load_meta(path.parent)
+    general = meta is not None and meta.task_mode == GENERAL
+    fixed = data["fixed_commit_sha"]
+    evidence = normalize_check_evidence(data["check_evidence"], general=general)
+    if sha_matches(data["commit_sha"], head) and sha_matches(fixed, head):
+        return bool(evidence and evidence_is_successful(evidence, head))
+    base = data["fix_base_commit_sha"]
+    return bool(
+        general and data["pending_findings"] and sha_matches(data["commit_sha"], base)
+        and _is_amend_chain(path, head, base, cwd=cwd)
+    )
 
 
 def _finding_ids_set(ids) -> set[str]:

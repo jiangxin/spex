@@ -1,0 +1,117 @@
+"""Bind apply commits to an owned task, checkout, and staged tree."""
+
+from __future__ import annotations
+
+import subprocess
+import sys
+from pathlib import Path
+
+from common import load_meta, load_todo, sha_from_commit_title
+from config import get_project_context
+from repo_artifacts import bound_git_environment
+from spec_session import update_session
+
+TRAILER = "Spex-Apply-Task: "
+
+
+def _git(cwd, *args, message=None):
+    result = subprocess.run(
+        ["git", "--no-replace-objects", *args], cwd=cwd, env=bound_git_environment(),
+        input=message, text=True, capture_output=True,
+    )
+    if result.returncode:
+        raise ValueError(result.stderr.strip() or result.stdout.strip() or f"Git failed: {args[0]}")
+    return result.stdout.strip()
+
+
+def git_checkout(spec_dir):
+    """Inspect the spec's bound worktree, requiring an attached Git branch."""
+    meta = load_meta(spec_dir)
+    ctx = get_project_context()
+    worktree = (meta.spex_worktree if meta else "") or ctx.top_workdir or ctx.cwd
+    cwd = Path(worktree).resolve()
+    if Path(_git(cwd, "rev-parse", "--show-toplevel")).resolve() != cwd:
+        raise ValueError(f"bound checkout is not a Git worktree root: {cwd}")
+    ref = _git(cwd, "symbolic-ref", "--quiet", "HEAD")
+    if not ref.startswith("refs/heads/"):
+        raise ValueError(f"HEAD does not name a local branch: {ref}")
+    branch = ref.removeprefix("refs/heads/")
+    if meta and meta.spex_branch and branch != meta.spex_branch.removeprefix("refs/heads/"):
+        raise ValueError(f"checkout branch {branch!r} does not match {meta.spex_branch!r}")
+    head = _git(cwd, "rev-parse", "--verify", "HEAD")
+    return {"worktree": str(cwd), "branch": branch, "base_head": head}
+
+
+def verify_checkout(spec_dir, active):
+    expected = active.get("git") or {}
+    current = git_checkout(spec_dir)
+    for field in ("worktree", "branch"):
+        if current[field] != expected.get(field):
+            raise ValueError(f"apply {field} drift: expected {expected.get(field)!r}, "
+                             f"got {current[field]!r}")
+    return current["worktree"], current["base_head"]
+
+
+def verify_review_checkout(spec_dir, active, task_id, cwd, head):
+    """Require the recorded task commit or a verified amendment at the current tip."""
+    from review_helper import matches_review_amendment, review_filename
+
+    task = next((item for item in load_todo(spec_dir) or [] if item["id"] == task_id), {})
+    short = sha_from_commit_title(task.get("commit_title", ""))
+    if not short:
+        raise ValueError(f"step {task_id} has no recorded Git commit")
+    original = _git(cwd, "rev-parse", "--verify", f"{short}^{{commit}}")
+    intent_head = (active.get("commit_intent") or {}).get("committed_head")
+    if intent_head and intent_head != original:
+        raise ValueError(f"step {task_id} commit differs from durable apply intent")
+    if head == original or matches_review_amendment(
+        spec_dir / review_filename(task_id), original, head, cwd,
+    ):
+        return
+    raise ValueError(f"HEAD moved to {head}; recover step {task_id} review for {original}")
+
+
+def verify_committed_intent(cwd, active, head):
+    """Return the title only when one observed commit matches all intent evidence."""
+    intent = active.get("commit_intent") or {}
+    parts = _git(cwd, "show", "-s", "--format=%H%x00%P%x00%T%x00%h: %s%x00%B", head).split("\0")
+    oid, parents, tree, title, message = parts
+    marker = intent.get("marker")
+    if (oid != (intent.get("committed_head") or head) or parents != active["git"]["base_head"]
+            or tree != intent.get("tree") or not marker or message.splitlines().count(marker) != 1):
+        raise ValueError(f"cannot verify apply commit {head} against durable intent")
+    return title
+
+
+def commit_task(spec_dir, active, task_id, message):
+    """Save Git intent before running a single commit under the specification guard."""
+    if not active:
+        raise ValueError("commit-task requires an owned apply session")
+    if not message.strip() or any(line.startswith(TRAILER) for line in message.splitlines()):
+        raise ValueError("provide a commit message without a Spex task trailer")
+    task = next((item for item in load_todo(spec_dir) or [] if not item["completed_at"]), None)
+    if not task or task["id"] != task_id or task.get("commit_title"):
+        raise ValueError(f"step {task_id} is not the first uncommitted pending task")
+    cwd, head = verify_checkout(spec_dir, active)
+    if head != active["git"]["base_head"]:
+        raise ValueError(f"HEAD changed before commit: {head}; recover the apply session")
+    previous = active.get("commit_intent") or {}
+    if previous.get("committed_head"):
+        raise ValueError("the session already recorded a successful Git commit")
+    session_id = active.get("session_id")
+    if not session_id:
+        raise ValueError("apply session lacks a public commit identifier")
+    marker = f"{TRAILER}{session_id}/{task_id}"
+    intent = {"marker": marker, "tree": _git(cwd, "write-tree")}
+    active = update_session(spec_dir, active["owner"], commit_intent=intent)
+    meta = load_meta(spec_dir)
+    identity = []
+    if meta and meta.user_name and meta.user_email:
+        identity = ["-c", f"user.name={meta.user_name}", "-c", f"user.email={meta.user_email}"]
+    output = _git(cwd, *identity, "commit", "-F-", message=f"{message.rstrip()}\n\n{marker}\n")
+    if output:
+        print(output, file=sys.stderr)
+    _, head = verify_checkout(spec_dir, active)
+    title = verify_committed_intent(cwd, active, head)
+    update_session(spec_dir, active["owner"], commit_intent={**intent, "committed_head": head})
+    return {"commit_title": title, "commit_sha": sha_from_commit_title(title), "commit_oid": head}

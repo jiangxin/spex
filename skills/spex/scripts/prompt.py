@@ -819,7 +819,9 @@ def _build_metadata(template_name, spec_name=None):
         with guard_apply(spec_dir, write=select_task) as active:
             metadata = _build_spec_metadata(template_name, spec_name, spec_dir)
             if select_task:
-                bind_task(spec_dir, active, metadata.get("current_task_id"))
+                bind_task(
+                    spec_dir, active, metadata.get("current_task_id"), metadata.get("resume_phase"),
+                )
             return metadata
     return _build_spec_metadata(template_name, spec_name)
 

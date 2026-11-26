@@ -215,31 +215,29 @@ EOF
     later `skip_commit=true|auto` steps (false STOP / unwanted
     commits)
   - Do NOT stage any files under `$spex_root/`
-  - Commit via heredoc: `git commit -F- <<-EOF ... EOF`
-  - ON_FAIL (e.g. pre-commit hook): fix + retry **once**; IF still
-    fails -> STOP + report
 
-- After commit OK:
+- Commit with the owned helper. It saves the staged tree and unique
+  task marker before committing in the bound worktree.
 
 ```bash
-git log -1 --pretty="%h: %s"
+$spex_skill_dir/scripts/spex apply-helper commit-task \
+  --name "$spec_name" --id "$current_task_id" <<'EOF'
+<commit message>
+EOF
 ```
 
-- `$commit_title` ← output
-
-```bash
-git rev-parse --short HEAD
-```
-
-- `$commit_sha` ← output
-- `$did_commit` ← `true`
+- Exit 0: bind `$commit_title` and short `$commit_sha` from JSON
+  `commit_title` and `commit_sha`. Set `$did_commit` to `true`.
+- If the helper fails before Git changes HEAD, fix and retry once.
+  On HEAD drift or unverified commit evidence, preserve the session and
+  stop. Verify the existing commit before any recovery write.
 
 - **Persist commit_title now — do NOT set `completed_at` yet**
   (review/fix may still be pending; enables interrupt resume).
   Persist **before** any return to main or residual-dirty STOP:
-  `commit_title` is the only resume source of truth — if it is
-  missing, the next `prompt apply-one-task` resumes at
-  `implement` and re-implements the step (likely a second commit).
+  `commit_title` routes the next task prompt to review. An owned task
+  whose HEAD moved before its title was saved must recover the commit
+  intent before rendering another implementation prompt.
   Use a short transaction for this edit:
 
 ```bash

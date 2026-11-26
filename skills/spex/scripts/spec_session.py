@@ -190,7 +190,9 @@ def start_session(spec_dir: Path, kind: str, *, phase: str | None = None) -> dic
     with guard_spec(spec_dir, write=True) as active:
         if active:
             raise SessionError(f"{spec_dir}: {active['kind']} session is already active")
-        record = {"kind": kind, "owner": secrets.token_hex(16)}
+        record = {
+            "kind": kind, "owner": secrets.token_hex(16), "session_id": secrets.token_hex(16),
+        }
         if phase is not None:
             record["phase"] = phase
         atomic_write_json(spec_dir / SESSION_FILE, record)

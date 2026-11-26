@@ -842,6 +842,20 @@ def _do_complete_step(args):
         _complete_step(spec_dir, args, active)
 
 
+def _do_commit_task(args):
+    from apply_commit import commit_task
+    from common import resolve_spec_dir
+
+    spec_dir = resolve_spec_dir(args.name)
+    with guard_apply(spec_dir, write=True) as active:
+        verify_task(spec_dir, active, args.id)
+        try:
+            result = commit_task(spec_dir, active, args.id, sys.stdin.read())
+        except (OSError, ValueError) as exc:
+            sys.exit(f"{spec_dir}: {exc}")
+        print(json.dumps(result))
+
+
 def _complete_step(spec_dir, args, active):
     from debug_log import emit_apply_task
 
@@ -959,6 +973,10 @@ def _build_parser():
     p_handoff.add_argument("--id", required=True, type=int, help="Current task ID")
     p_handoff.add_argument("--head", required=True, help="Full SHA of the accepted checkout")
 
+    p_commit = subs.add_parser("commit-task", help="Record intent and commit the owned task")
+    p_commit.add_argument("--name", required=True, help="Spec name")
+    p_commit.add_argument("--id", required=True, type=int, help="Current task ID")
+
     p_complete = subs.add_parser(
         "complete-step", help="Commit step completion and report remaining work",
     )
@@ -992,6 +1010,8 @@ def main(argv=None):
         _do_verify_handoff(args)
     elif args.subcmd == "complete-step":
         _do_complete_step(args)
+    elif args.subcmd == "commit-task":
+        _do_commit_task(args)
     elif args.subcmd in ("start-session", "finish-session"):
         import apply_session
         from common import resolve_spec_dir

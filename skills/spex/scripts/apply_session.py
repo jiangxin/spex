@@ -39,14 +39,34 @@ def start(spec_dir):
         return {"owner": record["owner"]}
 
 
-def bind_task(spec_dir, active, task_id):
+def bind_task(spec_dir, active, task_id, resume_phase):
     if active and task_id:
+        from apply_commit import git_checkout, verify_checkout, verify_review_checkout
+
         phase = active.get("phase")
         if phase not in ("selected", "running", "step-completed"):
             raise SystemExit(f"{spec_dir}: cannot select a task during apply phase {phase}")
-        if phase == "running" and active.get("task_id") != task_id:
-            raise SystemExit(f"{spec_dir}: apply still owns step {active.get('task_id')}")
-        update_session(spec_dir, active["owner"], phase="running", task_id=task_id)
+        try:
+            if phase == "running":
+                if active.get("task_id") != task_id:
+                    raise ValueError(f"apply still owns step {active.get('task_id')}")
+                cwd, head = verify_checkout(spec_dir, active)
+                if resume_phase == "implement" and head != active["git"]["base_head"]:
+                    raise ValueError(f"HEAD moved to {head}; recover the apply session")
+                if resume_phase == "review":
+                    verify_review_checkout(spec_dir, active, task_id, cwd, head)
+                return
+            checkout = git_checkout(spec_dir)
+            if resume_phase == "review":
+                verify_review_checkout(
+                    spec_dir, {}, task_id, checkout["worktree"], checkout["base_head"],
+                )
+            update_session(
+                spec_dir, active["owner"], phase="running", task_id=task_id,
+                git=checkout, commit_intent=None,
+            )
+        except (OSError, ValueError) as exc:
+            raise SystemExit(f"{spec_dir}: {exc}") from exc
 
 
 def verify_task(spec_dir, active, task_id):
