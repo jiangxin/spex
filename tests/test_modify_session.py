@@ -196,7 +196,7 @@ def test_disabled_snapshots_leave_history_alone(publication, monkeypatch, has_hi
     if not has_history:
         shutil.rmtree(versions)
     settings = {"save_spec_versions": False}
-    monkeypatch.setattr("config.load_config", lambda: settings)
+    monkeypatch.setattr("config.load_config", lambda *_: settings)
 
     _command("begin-modify")
     _change(spec)
@@ -221,7 +221,7 @@ def test_disabled_snapshots_leave_history_alone(publication, monkeypatch, has_hi
 def test_recovery_uses_recorded_snapshot_setting(publication, monkeypatch, enabled):
     spec, notification = publication
     settings = {"save_spec_versions": enabled}
-    monkeypatch.setattr("config.load_config", lambda: settings)
+    monkeypatch.setattr("config.load_config", lambda *_: settings)
     notification.side_effect = KeyboardInterrupt
     _command("begin-modify")
     _change(spec)
@@ -237,7 +237,7 @@ def test_recovery_uses_recorded_snapshot_setting(publication, monkeypatch, enabl
 def test_rollback_without_snapshot_directory(publication, monkeypatch):
     spec, notification = publication
     shutil.rmtree(spec / "versions")
-    monkeypatch.setattr("config.load_config", lambda: {"save_spec_versions": False})
+    monkeypatch.setattr("config.load_config", lambda *_: {"save_spec_versions": False})
     notification.side_effect = KeyboardInterrupt
     original = fingerprint(spec)
     _command("begin-modify")
@@ -254,7 +254,7 @@ def test_rollback_without_snapshot_directory(publication, monkeypatch):
 def test_disabled_snapshot_commit_boundary(publication, monkeypatch, committed):
     spec, notification = publication
     shutil.rmtree(spec / "versions")
-    monkeypatch.setattr("config.load_config", lambda: {"save_spec_versions": False})
+    monkeypatch.setattr("config.load_config", lambda *_: {"save_spec_versions": False})
     original = fingerprint(spec)
     _command("begin-modify")
     _change(spec)

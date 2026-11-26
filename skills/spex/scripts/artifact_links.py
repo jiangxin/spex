@@ -64,10 +64,22 @@ def _validate_local(spec_dir, source, link, sections):
         _require_anchor(fragment, sections.get(path.as_posix(), {}))
 
 
+def is_external_reference(reference: str) -> bool:
+    """Identify external URLs separately from files and Spex repository references."""
+    scheme = _URI_SCHEME.match(reference)
+    if scheme:
+        return len(scheme[0]) != 2 and scheme[0].lower() not in ("file:", "spex-repo:")
+    if reference.startswith("//"):
+        network_path = urlsplit(reference)
+        if (network_path.hostname and not re.search(r"[\\\s\x00-\x1f\x7f]", network_path.netloc)):
+            _ = network_path.port  # Validate an optional port before skipping the URL.
+            return True
+    return False
+
+
 def _validate_link(spec_dir, source, link: MarkdownLink, sections, worktree, commit_oid):
     reference = link.destination
-    scheme = _URI_SCHEME.match(reference)
-    if scheme and scheme[0].lower() == "spex-repo:":
+    if reference.lower().startswith("spex-repo:"):
         target = resolve_repo_reference(reference, worktree, commit_oid=commit_oid)
         if not link.image and target.fragment:
             if PurePosixPath(target.path).suffix.casefold() != ".md":
@@ -75,14 +87,8 @@ def _validate_link(spec_dir, source, link: MarkdownLink, sections, worktree, com
             anchors = markdown_sections(target.content.decode("utf-8"), target.path)
             _require_anchor(target.fragment, anchors)
         return target.commit_oid
-    if scheme and len(scheme[0]) != 2 and scheme[0].lower() != "file:":
-        return commit_oid
-    if reference.startswith("//"):
-        network_path = urlsplit(reference)
-        if (network_path.hostname and not re.search(r"[\\\s\x00-\x1f\x7f]", network_path.netloc)):
-            _ = network_path.port  # Validate an optional port before skipping the URL.
-            return commit_oid
-    _validate_local(spec_dir, source, link, sections)
+    if not is_external_reference(reference):
+        _validate_local(spec_dir, source, link, sections)
     return commit_oid
 
 
