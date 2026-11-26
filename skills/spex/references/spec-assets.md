@@ -12,11 +12,12 @@ Supported extensions are `.png`, `.jpg`, `.jpeg`, `.gif`, `.svg`,
 
 ## Copy + Register
 
-- Create `$spec_path/assets/` and copy images there with their original
-  filenames.
+- Copy images with their original filenames into the bundle's `assets/`
+  directory. Use `$spec_path` for create and `$staging_path` for modify.
 - Link images using a path relative to the document containing the link.
   From a root document use `![description](assets/filename.png)`.
-- Register paths relative to `$spec_path` at the time specified below:
+- Register paths relative to that bundle at the time specified below.
+  For modify, prefix the command with `SPEX_SPEC_SESSION="$modify_owner"`.
 
    ```bash
    $spex_skill_dir/scripts/spex meta-helper "$spec_name" prompts \
@@ -28,5 +29,5 @@ Supported extensions are `.png`, `.jpg`, `.jpeg`, `.gif`, `.svg`,
 - **create**: copy before or while writing the linked documents.
   Register image paths after saving the documents and before validating
   the artifact manifest.
-- **modify**: copy and register when saving the request. Add the links
-  when updating `spec.md`.
+- **modify**: copy and register after preparing the candidate. Add the links
+  when updating the candidate documents.

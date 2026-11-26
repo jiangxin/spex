@@ -132,11 +132,6 @@ def _do_modify_session(args):
         spec_dir = _modify_spec_dir(args.name)
         with publication_lock(spec_dir) as active:
             guard_create(spec_dir)
-            if args.subcmd == "rollback-modify":
-                modify_session.rollback(spec_dir, _restore_branch_description)
-                if active:
-                    finish_session(spec_dir, active["owner"])
-                return
             if args.staged:
                 if not active or active["kind"] != "modify":
                     sys.exit("Staged modify preparation requires an owned modify session")
@@ -228,7 +223,10 @@ def _run_staged_pre_action(spec_dir, active, meta, request):
 
     def before_execute():
         nonlocal started
-        update_session(spec_dir, owner, phase="stage-request-running", pre_action="started")
+        update_session(
+            spec_dir, owner, phase="stage-request-running", pre_action="started",
+            request_digest=_request_digest(request),
+        )
         started = True
 
     try:
@@ -1071,10 +1069,11 @@ def _commit_finalized_todo(spec_name, todo_path, backup_path, *, modify=False, s
             if modify:
                 logger.error("Todo transaction backup: %s", backup_path)
             if session:
+                recovery = "resume-modify" if session.get("staged") else "finalize-modify"
                 logger.error(
                     "Recovery command with the same SPEX_SPEC_SESSION: "
-                    "spex create-helper finalize-modify %s",
-                    shlex.quote(spec_name),
+                    "spex create-helper %s %s",
+                    recovery, shlex.quote(spec_name),
                 )
             else:
                 logger.error(
@@ -1104,9 +1103,14 @@ def capture_branch_description(plan):
     }
 
 
-def sync_staged_branch_description(spec_dir, state):
+def sync_staged_branch_description(spec_dir, state, *, restore=False):
     """Sync only the branch recorded in the durable publication intent."""
-    from branch import get_branch_description, has_local_branch
+    from branch import (
+        get_branch_description,
+        has_local_branch,
+        set_branch_description,
+        unset_branch_description,
+    )
 
     if state is None:
         return
@@ -1120,10 +1124,95 @@ def sync_staged_branch_description(spec_dir, state):
     previous = get_branch_description(branch, worktree, env=env)
     if previous not in (state["before"], state["after"]):
         raise ValueError(f"{spec_dir}: branch description changed outside the modification")
-    _sync_modified_description(spec_dir / META_FILE, meta, state["after"])
+    desired = state["before" if restore else "after"]
+    if previous != desired:
+        if desired is None:
+            unset_branch_description(branch, worktree, env=env)
+        else:
+            set_branch_description(branch, desired, worktree, env=env)
+        if get_branch_description(branch, worktree, env=env) != desired:
+            raise ValueError(f"{spec_dir}: could not verify the branch description")
 
 
-def _finalize_staged(spec_dir, args, active):
+def _resume_modify(spec_dir, args, active):
+    phase = active["phase"]
+    owner = active["owner"]
+    if phase == "stage-request-running":
+        from modify_stage import verify_baseline
+
+        if active.get("pre_action") not in ("started", "failed"):
+            raise ValueError("invalid pre-action state for interrupted request")
+        if not args.confirm_hook_succeeded:
+            raise ValueError(
+                "pre-action may have external side effects; verify its outcome before "
+                "using resume-modify --confirm-hook-succeeded with --stdin",
+            )
+        request = sys.stdin.read() if args.stdin_flag else None
+        if request is None or _request_digest(request) != active.get("request_digest"):
+            raise ValueError("supply the original request using --stdin")
+        verify_baseline(spec_dir, active)
+        active = update_session(
+            spec_dir, owner, phase="stage-request-saving", pre_action="succeeded",
+        )
+        _prepare_staged_modify(spec_dir, active, request)
+    elif phase in ("selected", "stage-copy", "stage-ready", "stage-request-saving", "editing"):
+        if args.confirm_hook_succeeded:
+            raise ValueError(f"no pre-action or post-action to confirm during {phase}")
+        if args.stdin_flag or phase == "editing":
+            request = sys.stdin.read() if args.stdin_flag else None
+            _prepare_staged_modify(spec_dir, active, request)
+        else:
+            print(json.dumps({"phase": phase}))
+    elif phase in ("publishing", "publish-hook", "publish-commit", "published"):
+        if args.stdin_flag:
+            raise ValueError(f"unexpected request input during {phase}")
+        if args.confirm_hook_succeeded:
+            raise ValueError(f"no pre-action to confirm during {phase}")
+        _finalize_staged(spec_dir, args, active, recover=True)
+    else:
+        raise ValueError(f"cannot resume during {phase}; use rollback-modify")
+
+
+def _recover_modify(args, *, rollback=False):
+    import modify_session
+    from modify_publish import rollback as rollback_publication
+    from spec_session import SESSION_FILE
+
+    spec_dir = _modify_spec_dir(args.name)
+    with guard_spec_command(spec_dir, write=True, allow_finished=True) as active:
+        pending = spec_dir / modify_session.PENDING_NAME
+        if rollback and (pending.exists() or pending.is_symlink()) and (
+            not active or active["kind"] == "modify" and not active.get("staged")
+        ):
+            try:
+                modify_session.rollback(spec_dir, _restore_branch_description)
+                if active:
+                    finish_session(spec_dir, active["owner"])
+            except (OSError, ValueError) as exc:
+                sys.exit(str(exc))
+            return
+        if active is None:
+            print(json.dumps({"already_clean": True}))
+            return
+        if active["kind"] != "modify" or (
+            not active.get("staged") and active["phase"] not in ("selected", "rolled-back")
+        ):
+            sys.exit(f"{spec_dir}: expected an owned staged modification")
+        try:
+            if rollback:
+                rollback_publication(
+                    spec_dir, active,
+                    restore_branch=lambda path, state: sync_staged_branch_description(
+                        path, state, restore=True,
+                    ),
+                )
+            else:
+                _resume_modify(spec_dir, args, active)
+        except (OSError, RuntimeError, ValueError, subprocess.CalledProcessError) as exc:
+            sys.exit(f"{spec_dir / SESSION_FILE}: {exc}")
+
+
+def _finalize_staged(spec_dir, args, active, *, recover=False):
     from modify_publish import publish
 
     args.event_type = "modify"
@@ -1144,6 +1233,8 @@ def _finalize_staged(spec_dir, args, active):
             run_post_action=run_hook, commit_todo=commit_todo,
         )
     except (OSError, RuntimeError, ValueError, subprocess.CalledProcessError) as exc:
+        if recover:
+            raise
         sys.exit(str(exc))
 
 
@@ -1343,8 +1434,6 @@ def _build_parser():
         help="Run pre-action and save the modification request from stdin",
     )
     snapshot.add_argument("--staged", action="store_true", help="Prepare an isolated candidate")
-    rollback = subs.add_parser("rollback-modify", help="Restore an unpublished modification")
-    rollback.add_argument("name", type=nonempty_spec_name, metavar="<spec-name>")
     for action, help_text in (
         ("start-modify", "Acquire ownership before reading a modification baseline"),
         ("cancel-modify", "Release ownership before preparing a modification"),
@@ -1352,6 +1441,17 @@ def _build_parser():
         subs.add_parser(action, help=help_text).add_argument(
             "name", type=nonempty_spec_name, metavar="<spec-name>",
         )
+    resume = subs.add_parser("resume-modify", help="Resume an owned staged modification")
+    resume.add_argument("name", type=nonempty_spec_name, metavar="<spec-name>")
+    resume.add_argument(
+        "--stdin", action="store_true", dest="stdin_flag", help="Read original request",
+    )
+    resume.add_argument(
+        "--confirm-hook-succeeded", action="store_true",
+        help="Record an independently verified pre-action or post-action success",
+    )
+    rollback = subs.add_parser("rollback-modify", help="Restore an owned unpublished baseline")
+    rollback.add_argument("name", type=nonempty_spec_name, metavar="<spec-name>")
 
     return parser
 
@@ -1386,9 +1486,11 @@ def main(argv=None, *, log_route=None):
         _do_finalize(args)
     elif args.subcmd == "finalize-modify":
         _do_finalize(args, modify=True)
-    elif args.subcmd in ("begin-modify", "rollback-modify"):
+    elif args.subcmd == "begin-modify":
         _do_modify_session(args)
     elif args.subcmd == "start-modify":
         _start_modify(args)
     elif args.subcmd == "cancel-modify":
         _cancel_modify(args)
+    elif args.subcmd in ("resume-modify", "rollback-modify"):
+        _recover_modify(args, rollback=args.subcmd == "rollback-modify")

@@ -550,6 +550,40 @@ def test_stage_request_write_failure_preserves_hook_outcome(
     assert len(calls) == int(hook_exists)
 
 
+def test_resume_interrupted_pre_action_verifies_outcome_and_request(
+    spec_dir, owned_modify, monkeypatch,
+):
+    monkeypatch.setenv(SESSION_ENV, owned_modify)
+    attempts = []
+
+    def interrupt(*_args, before_execute, **_kwargs):
+        before_execute()
+        attempts.append(True)
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(hooks, "run_pre_action", interrupt)
+    monkeypatch.setattr("sys.stdin", StringIO("Original request"))
+    with pytest.raises(SystemExit, match="request save interrupted"):
+        create_helper.main(["begin-modify", "example", "--staged", "--stdin"])
+    active = read_session(spec_dir)
+    assert active["phase"] == "stage-request-running"
+    resume = ["resume-modify", "example"]
+    with pytest.raises(SystemExit, match="pre-action may have external side effects"):
+        create_helper.main(resume)
+    confirmed = [*resume, "--confirm-hook-succeeded", "--stdin"]
+    monkeypatch.setattr("sys.stdin", StringIO("A different request"))
+    with pytest.raises(SystemExit, match="supply the original request"):
+        create_helper.main(confirmed)
+    assert read_session(spec_dir) == active
+    monkeypatch.setattr("sys.stdin", StringIO("Original request"))
+    create_helper.main(confirmed)
+    recovered = read_session(spec_dir)
+    _, candidate = modify_stage.verify_baseline(spec_dir, recovered)
+    assert recovered["phase"] == "editing"
+    assert _meta(candidate)["prompts"][0]["text"] == "Original request"
+    assert attempts == [True]
+
+
 def test_stage_prepare_reuses_verified_interrupted_copy(spec_dir, owned_modify, monkeypatch):
     monkeypatch.setenv(SESSION_ENV, owned_modify)
     prepare = modify_stage.materialize
@@ -573,6 +607,46 @@ def test_stage_prepare_reuses_verified_interrupted_copy(spec_dir, owned_modify, 
     (baseline / "spec.md").write_text("Corrupted", encoding="utf-8")
     with pytest.raises(SystemExit, match="baseline no longer matches"):
         create_helper.main(command)
+
+
+@pytest.mark.parametrize("recovery", ["resume", "rollback"])
+def test_staging_copy_recovery_removes_only_owned_scratch(
+    spec_dir, owned_modify, capsys, monkeypatch, recovery,
+):
+    monkeypatch.setenv(SESSION_ENV, owned_modify)
+    managed = modify_stage.bundle_files(spec_dir)
+    original = {name: (spec_dir / name).read_bytes() for name in managed}
+    unrelated = spec_dir / ".modify-copy-unrelated"
+    unrelated.mkdir()
+    (unrelated / "keep").write_text("Unrelated", encoding="utf-8")
+
+    def interrupt(_source, target, *_args, **_kwargs):
+        target.write_bytes(b"partial copy")
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patch:
+        patch.setattr(modify_stage.shutil, "copyfile", interrupt)
+        with pytest.raises(KeyboardInterrupt):
+            create_helper.main(["begin-modify", "example", "--staged"])
+    active = read_session(spec_dir)
+    assert active["phase"] == "stage-copy"
+    stage = modify_stage.stage_root(spec_dir, active)
+    scratch = modify_stage.stage_copy_path(stage)
+    assert (scratch / "baseline/meta.json").read_bytes() == b"partial copy"
+
+    if recovery == "resume":
+        monkeypatch.setattr("sys.stdin", StringIO("Retain the live files"))
+        create_helper.main(["resume-modify", "example", "--stdin"])
+        result = json.loads(capsys.readouterr().out)
+        assert Path(result["staging_path"]) == stage / "candidate"
+        assert (stage / "baseline/meta.json").read_bytes() == original["meta.json"]
+    else:
+        create_helper.main(["rollback-modify", "example"])
+        assert read_session(spec_dir) is None
+        assert not stage.exists()
+    assert not scratch.exists()
+    assert (unrelated / "keep").read_text(encoding="utf-8") == "Unrelated"
+    assert all((spec_dir / name).read_bytes() == content for name, content in original.items())
 
 
 def test_stage_prepare_rejects_symlinked_assets(spec_dir, owned_modify, monkeypatch):

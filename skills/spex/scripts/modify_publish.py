@@ -22,6 +22,7 @@ from common import (
 from config import get_project_context, load_config
 from modify_stage import (
     bundle_files,
+    discard_stage_copy,
     fingerprint,
     read_bundle_metadata,
     stage_root,
@@ -160,11 +161,13 @@ def verify_live_overlay(spec_dir, baseline_files, proposed_files):
             raise ValueError(f"live publication path changed unexpectedly: {target}")
 
 
-def copy_managed_files(source, destination, names, *, expected=None):
+def copy_managed_files(source, destination, names, *, expected=None, scratch=None):
     for name in names:
         source_path = checked_target(source, name)
         target = checked_target(destination, name, create_parents=True)
-        with tempfile.NamedTemporaryFile(dir=target.parent, suffix=".tmp", delete=False) as stream:
+        with tempfile.NamedTemporaryFile(
+            dir=scratch or target.parent, suffix=".tmp", delete=False,
+        ) as stream:
             temporary = Path(stream.name)
             try:
                 with source_path.open("rb") as content:
@@ -213,15 +216,67 @@ def cleanup_published(spec_dir, active):
     finish_session(spec_dir, active["owner"])
 
 
+def rollback(spec_dir, active, *, restore_branch):
+    """Restore the frozen baseline before releasing its publication guard."""
+    phase = active["phase"]
+    owner = active["owner"]
+    stage = stage_root(spec_dir, active)
+    before = active.get("baseline_files")
+    after = active.get("publish_files")
+    if phase in ("publishing", "publish-hook", "publish-commit", "rolling-back"):
+        baseline, _ = verify_baseline(spec_dir, active)
+        verify_live_overlay(spec_dir, before, after)
+        history = (
+            history_path(spec_dir, active["baseline_version"] + 1)
+            if active["save_spec_versions"] else None
+        )
+        if history is not None and history.exists():
+            raise ValueError(f"{history}: revision is already installed; use resume-modify")
+        update_session(spec_dir, owner, phase="rolling-back")
+        copy_managed_files(baseline, spec_dir, before, expected=before, scratch=stage)
+        for name in sorted(after.keys() - before.keys()):
+            checked_target(spec_dir, name).unlink(missing_ok=True)
+        restore_branch(spec_dir, active.get("branch_description"))
+        if history is not None:
+            staged_revision = history.with_name(f".publish-{history.name}")
+            if staged_revision.exists() or staged_revision.is_symlink():
+                shutil.rmtree(staged_revision)
+            if active["created_versions"] and history.parent.is_dir() and not any(
+                history.parent.iterdir()
+            ):
+                history.parent.rmdir()
+        for name in active.get("created_directories", []):
+            directory = checked_target(spec_dir, f"{name}/unused").parent
+            if directory.is_symlink():
+                raise ValueError(f"publication directory was replaced: {directory}")
+            if directory.is_dir() and not any(directory.iterdir()):
+                directory.rmdir()
+    elif phase not in (
+        "selected", "stage-copy", "stage-ready", "stage-request-running",
+        "stage-request-saving", "editing", "rolled-back",
+    ):
+        raise ValueError(f"{spec_dir}: cannot roll back during phase {phase}; use resume-modify")
+    if before is not None and fingerprint(spec_dir, bundle_files(spec_dir)) != before:
+        raise ValueError(f"cannot verify restored specification at {spec_dir}")
+    if phase != "rolled-back":
+        update_session(spec_dir, owner, phase="rolled-back")
+    discard_stage_copy(stage)
+    if stage.exists():
+        shutil.rmtree(stage)
+    finish_session(spec_dir, owner)
+
+
 def _start_publication(spec_dir, active, capture_branch):
     plan = prepare_publication(spec_dir, active)
     save_versions = load_config()["save_spec_versions"]
     if type(save_versions) is not bool:
         raise ValueError("save_spec_versions must be a boolean")
+    created_versions = False
     if save_versions:
         history = history_path(spec_dir, plan.version + 1)
         if history.exists():
             raise ValueError(f"specification revision already exists: {history}")
+        created_versions = not history.parent.exists()
     branch_state = capture_branch(plan)
     files = fingerprint(plan.candidate, bundle_files(plan.candidate))
     if files != plan.candidate_files:
@@ -233,12 +288,18 @@ def _start_publication(spec_dir, active, capture_branch):
         files[name] = hashlib.sha256(atomic_json_text(payload).encode("utf-8")).hexdigest()
     if fingerprint(plan.candidate, bundle_files(plan.candidate)) != files:
         raise ValueError(f"staged candidate changed after validation: {plan.candidate}")
+    created_directories = {
+        str(parent) for name in files for parent in PurePosixPath(name).parents
+        if not (spec_dir / parent).exists()
+    }
     return update_session(
         spec_dir, active["owner"], phase="publishing", baseline_version=plan.version,
         publish_files=files, post_action="pending", branch_description=branch_state,
         repository_worktree=str(plan.repository_worktree) if plan.repository_worktree else None,
         repository_oid=plan.repository_oid,
         save_spec_versions=save_versions,
+        created_directories=sorted(created_directories, key=lambda name: (-name.count("/"), name)),
+        created_versions=created_versions,
     )
 
 
@@ -247,7 +308,9 @@ def _install_publication(spec_dir, active, candidate):
     after = active["publish_files"]
     verify_live_overlay(spec_dir, before, after)
     names = sorted(after, key=lambda name: (name in (META_FILE, TODO_FILE), name))
-    copy_managed_files(candidate, spec_dir, names, expected=after)
+    copy_managed_files(
+        candidate, spec_dir, names, expected=after, scratch=stage_root(spec_dir, active),
+    )
     for name in sorted(before.keys() - after.keys()):
         checked_target(spec_dir, name).unlink(missing_ok=True)
     if fingerprint(spec_dir, bundle_files(spec_dir)) != after:

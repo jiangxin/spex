@@ -1,15 +1,19 @@
 # Staged modify editing
 
+## Resolve the main document
+
+Read the baseline main path from the artifact entry with `role: main`.
+Use `spec.md` when the manifest is missing, empty, or consists solely of
+legacy supporting entries without explicit role or format. Stop if the
+resolved document is missing or unreadable, or if an explicit main is
+invalid or ambiguous.
+
 ## Edit an owned candidate
 
 After acquiring modify ownership, pass `--staged` to `begin-modify`.
 Bind the candidate directory from JSON `staging_path` and the
 bundle-relative main document from `main_path`. Carry the session owner
 as `SPEX_SPEC_SESSION` on subsequent helper calls.
-
-If request persistence fails in `stage-request-saving`, retry
-`begin-modify --staged --stdin` under the same owner with the original
-request. The helper reuses the recorded pre-action result.
 
 Read and edit documents under the candidate path. Keep image links
 relative to their source documents and copy images into the candidate's
@@ -34,3 +38,30 @@ Use the logical spec name for `prompt`, `meta-helper`, and
 Finalization installs the candidate as the next revision. Follow the shared
 [publication rules](plan-command-common.md#publication-and-recovery)
 for optional numbered snapshots and notifications.
+
+## Recover an interrupted revision
+
+Inspect `$spec_path/.spex-session.json` for the recorded owner and phase.
+Use that owner for recovery commands:
+
+```bash
+SPEX_SPEC_SESSION="$modify_owner" $spex_skill_dir/scripts/spex create-helper resume-modify "$spec_name"
+```
+
+- In `selected`, `stage-copy`, `stage-ready`, or `stage-request-saving`,
+  pass `--stdin` with the original redacted request and re-enter Phase 3.
+  In `editing`, use the returned candidate paths and continue the
+  unfinished planning phase.
+- If pre-action started and its success was unrecorded, verify its result
+  and possible external effects with the operator. Pass
+  `--confirm-hook-succeeded` and `--stdin` with the original redacted
+  request after success is verified.
+- During publication, resume revalidates the candidate and continues
+   from the recorded phase without sending another notification. After the
+   `published` marker it only verifies and cleans up the published revision.
+- To abandon before the numbered snapshot is atomically installed, or before
+  the `published` marker when snapshots are disabled, run
+  `create-helper rollback-modify "$spec_name"`
+  with the same owner. This restores the baseline bundle and branch
+  description. Verify any external hook effects separately. Retry an
+  interrupted rollback with the same command and owner.

@@ -47,7 +47,8 @@ def owned_draft(draft, monkeypatch):
         live, owner, staged=True, baseline_files=record["baseline_files"], pre_action="not_needed",
     )
     monkeypatch.setenv(SESSION_ENV, owner)
-    monkeypatch.setattr(create_helper, "resolve_spec_dir", lambda _name: live)
+    monkeypatch.setattr(create_helper, "resolve_spec_dir", lambda _name, **_: live)
+    monkeypatch.setattr(create_helper, "_modify_spec_dir", lambda _name: live)
     def finalize():
         create_helper.main(["finalize-modify", live.name])
 
@@ -153,6 +154,117 @@ def test_staged_finalize_without_numbered_snapshots(owned_draft, monkeypatch):
     assert read_session(live) is None
     assert not (live / "versions").exists()
     assert json.loads((live / "meta.json").read_text())["version"] == 2
+
+
+@pytest.mark.parametrize("phase", ["publish-hook", "published"])
+def test_recover_around_publication_marker(owned_draft, monkeypatch, phase, capsys):
+    import create_helper
+
+    live, candidate, finalize = owned_draft
+    original = fingerprint(live, bundle_files(live))
+    (live / "unmanaged.txt").write_text("keep")
+    (candidate / "docs").mkdir()
+    (candidate / "spec.md").rename(candidate / "docs/main.md")
+    (candidate / "meta.json").write_text(json.dumps({
+        "version": 2, "artifacts": [{**asdict(DEFAULT_MAIN), "path": "docs/main.md"}],
+    }))
+    (candidate / "docs/main.md").write_text("# Revised")
+    attempts = []
+
+    def interrupt_post(*_args, before_execute, require_success):
+        before_execute()
+        attempts.append(True)
+        raise KeyboardInterrupt
+
+    def interrupt_cleanup(*_args):
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patch:
+        if phase == "publish-hook":
+            patch.setattr("hooks.run_post_action", interrupt_post)
+        else:
+            patch.setattr(modify_publish, "cleanup_published", interrupt_cleanup)
+        with pytest.raises(KeyboardInterrupt):
+            finalize()
+    record = read_session(live)
+    assert record["phase"] == phase
+    assert fingerprint(live, bundle_files(live)) == record["publish_files"]
+    rollback = ["rollback-modify", live.name]
+    resume = ["resume-modify", live.name]
+    if phase == "publish-hook":
+        with monkeypatch.context() as patch:
+            patch.setattr(modify_publish, "finish_session", interrupt_cleanup)
+            with pytest.raises(KeyboardInterrupt):
+                create_helper.main(rollback)
+        assert read_session(live)["phase"] == "rolled-back"
+        create_helper.main(rollback)
+        assert attempts == [True]
+        assert fingerprint(live, bundle_files(live)) == original
+        assert not (live / "versions" / "2").exists()
+        assert not (live / "docs").exists()
+        create_helper.main(rollback)
+    else:
+        with pytest.raises(SystemExit, match="use resume-modify"):
+            create_helper.main(rollback)
+        create_helper.main(resume)
+        assert fingerprint(live, bundle_files(live)) == record["publish_files"]
+        revision = live / "versions" / "2"
+        assert fingerprint(revision, record["publish_files"]) == record["publish_files"]
+        create_helper.main(resume)
+    assert not candidate.exists()
+    assert (live / "unmanaged.txt").read_text() == "keep"
+    assert read_session(live) is None
+    assert json.loads(capsys.readouterr().out.splitlines()[-1]) == {"already_clean": True}
+
+
+def test_recover_interrupted_post_action_skips_the_hook(owned_draft, monkeypatch):
+    import create_helper
+
+    live, candidate, finalize = owned_draft
+    todo_helper.cmd_transaction(candidate / "todo.json", "start")
+    attempts = []
+
+    def interrupt(*_args, before_execute, require_success):
+        before_execute()
+        attempts.append(True)
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr("hooks.run_post_action", interrupt)
+    with pytest.raises(KeyboardInterrupt):
+        finalize()
+    create_helper.main(["resume-modify", live.name])
+    assert attempts == [True]
+    assert read_session(live) is None
+    assert not candidate.exists()
+
+
+@pytest.mark.parametrize("save_versions", [False, True])
+def test_recover_after_publication_boundary(owned_draft, monkeypatch, save_versions):
+    import create_helper
+
+    live, _, finalize = owned_draft
+    settings = {"save_spec_versions": save_versions}
+    monkeypatch.setattr(modify_publish, "load_config", lambda: settings)
+    action = "verify_published_contents" if save_versions else "cleanup_published"
+    with monkeypatch.context() as patch:
+        def interrupt(*_args):
+            raise KeyboardInterrupt
+
+        patch.setattr(modify_publish, action, interrupt)
+        with pytest.raises(KeyboardInterrupt):
+            finalize()
+    record = read_session(live)
+    target = live / "versions/2"
+    if save_versions:
+        assert fingerprint(target, record["publish_files"]) == record["publish_files"]
+    else:
+        assert not (live / "versions").exists()
+    with pytest.raises(SystemExit, match="use resume-modify"):
+        create_helper.main(["rollback-modify", live.name])
+    settings["save_spec_versions"] = not save_versions
+    create_helper.main(["resume-modify", live.name])
+    assert target.exists() is save_versions
+    assert read_session(live) is None
 
 
 def test_publication_plan_validates_moves_and_normalizes_candidate(draft):

@@ -48,13 +48,17 @@ def read_session(spec_dir: Path) -> dict | None:
     return record
 
 
-def _check_owner(spec_dir: Path, owner: str | None) -> dict | None:
+def _check_owner(spec_dir: Path, owner: str | None, *, allow_finished=False) -> dict | None:
     record = read_session(spec_dir)
     if record is not None and owner != record["owner"]:
-        raise SessionError(
-            f"{spec_dir}: occupied by {record['kind']} session {record['owner']}",
-        )
-    if record is None and owner is not None:
+        diagnostic = f"{spec_dir}: occupied by {record['kind']} session {record['owner']}"
+        if record.get("staged") and record["kind"] == "modify":
+            diagnostic += (
+                f". Inspect {spec_dir / SESSION_FILE} and use create-helper resume-modify"
+                " or rollback-modify with the recorded owner."
+            )
+        raise SessionError(diagnostic)
+    if record is None and owner is not None and not allow_finished:
         raise SessionError(f"{spec_dir}: session {owner} is no longer active")
     return record
 
@@ -155,7 +159,9 @@ def _spec_lock(spec_dir: Path, write: bool):
 
 
 @contextmanager
-def guard_spec(spec_dir: Path, *, write: bool = False, owner: str | None = None):
+def guard_spec(
+    spec_dir: Path, *, write: bool = False, owner: str | None = None, allow_finished=False,
+):
     """Hold a shared read or exclusive write lock and verify session ownership."""
     spec_dir = spec_dir.parent.resolve() / spec_dir.name
     owner = owner if owner is not None else (os.environ.get(SESSION_ENV) or None)
@@ -163,21 +169,21 @@ def guard_spec(spec_dir: Path, *, write: bool = False, owner: str | None = None)
     if spec_dir in held:
         if write and not held[spec_dir][0]:
             raise SessionError(f"{spec_dir}: cannot upgrade a specification read lock")
-        yield _check_owner(spec_dir, owner)
+        yield _check_owner(spec_dir, owner, allow_finished=allow_finished)
         return
     with _spec_lock(spec_dir, write) as descriptor:
         token = _HELD.set({**held, spec_dir: (write, descriptor)})
         try:
-            yield _check_owner(spec_dir, owner)
+            yield _check_owner(spec_dir, owner, allow_finished=allow_finished)
         finally:
             _HELD.reset(token)
 
 
 @contextmanager
-def guard_spec_command(spec_dir: Path, *, write: bool = False):
+def guard_spec_command(spec_dir: Path, *, write: bool = False, allow_finished=False):
     """Use the session guard with a CLI diagnostic on ownership failures."""
     try:
-        with guard_spec(spec_dir, write=write) as active:
+        with guard_spec(spec_dir, write=write, allow_finished=allow_finished) as active:
             yield active
     except SessionError as exc:
         raise SystemExit(str(exc)) from exc

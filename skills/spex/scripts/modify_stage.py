@@ -6,7 +6,6 @@ import hashlib
 import json
 import re
 import shutil
-import tempfile
 from pathlib import Path, PurePosixPath
 
 from common import SpecMeta, atomic_write_json
@@ -149,19 +148,32 @@ def verify_baseline(spec_dir: Path, active: dict) -> tuple[Path, Path]:
     return baseline, candidate
 
 
+def stage_copy_path(root: Path) -> Path:
+    """Return the scratch directory reserved for this session's stage copy."""
+    return root.with_name(f"{root.name}-copy")
+
+
+def discard_stage_copy(root: Path) -> None:
+    scratch = stage_copy_path(root)
+    if scratch.is_symlink() or (scratch.exists() and not scratch.is_dir()):
+        raise ValueError(f"invalid staged copy directory: {scratch}")
+    if scratch.exists():
+        shutil.rmtree(scratch)
+
+
 def _assemble_stage(spec_dir, root, names, proposed_meta):
-    with tempfile.TemporaryDirectory(dir=spec_dir, prefix=f"{MODIFY_STAGE_PREFIX}copy-") as tmp:
-        stage = Path(tmp) / "stage"
-        baseline = stage / "baseline"
-        for name in names:
-            source, _ = locate_bundle_file(spec_dir, PurePosixPath(name))
-            target = baseline / name
-            target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(source, target)
-        candidate = stage / "candidate"
-        shutil.copytree(baseline, candidate)
-        atomic_write_json(candidate / META_FILE, proposed_meta)
-        stage.rename(root)
+    scratch = stage_copy_path(root)
+    scratch.mkdir()
+    baseline = scratch / "baseline"
+    for name in names:
+        source, _ = locate_bundle_file(spec_dir, PurePosixPath(name))
+        target = baseline / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source, target)
+    candidate = scratch / "candidate"
+    shutil.copytree(baseline, candidate)
+    atomic_write_json(candidate / META_FILE, proposed_meta)
+    scratch.rename(root)
 
 
 def materialize(spec_dir: Path, active: dict) -> tuple[Path, dict[str, str]]:
@@ -177,6 +189,7 @@ def materialize(spec_dir: Path, active: dict) -> tuple[Path, dict[str, str]]:
     if type(version) is not int or version < 1:
         raise ValueError(f"{spec_dir / META_FILE}: invalid baseline version")
     proposed = {**meta, "version": version + 1}
+    discard_stage_copy(root)
     if not root.exists():
         _assemble_stage(spec_dir, root, names, proposed)
     baseline, candidate = verify_baseline(spec_dir, {**active, "baseline_files": expected})

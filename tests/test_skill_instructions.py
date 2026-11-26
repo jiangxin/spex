@@ -673,7 +673,7 @@ class TestModifyPlanOnlySop:
     def test_modify_save_precedes_assets_and_prompt_render(self):
         text = _read(MODIFY_MD)
         phase3 = _h3_section(text, "Phase 3: Save Request")
-        save = _index(phase3, """create-helper begin-modify "$spec_name" --stdin <<'EOF'""")
+        save = _index(phase3, """begin-modify "$spec_name" --staged --stdin <<'EOF'""")
         stop = _index(phase3, "STOP before asset registration")
         assets = _index(phase3, "`references/spec-assets.md`")
         assert save < stop < assets
@@ -723,9 +723,10 @@ class TestModifyPlanOnlySop:
         _index(completed, "including a rebuild")
         _index(_read(MODIFY_TODO), "Keep the contents and positions of completed steps")
 
-    def test_phase5_readonly_updates_spec_md_only(self):
-        phase5 = _h3_section(_read(MODIFY_MD), "Phase 5: Modify spec.md")
-        _index(phase5, "update **only** `$spec_path/spec.md`")
+    def test_phase5_edits_candidate_documents(self):
+        phase5 = _h3_section(_read(MODIFY_MD), "Phase 5: Edit Candidate Documents")
+        _index(phase5, "update the candidate main and affected supporting")
+        _index(phase5, "Register the complete candidate manifest")
         _index(phase5, "Read-only explore")
         _index(phase5, "ON_FAIL")
         lower = phase5.lower()
@@ -753,7 +754,8 @@ class TestModifyPlanOnlySop:
         section = _h2_section(_read(MODIFY_MD), "Failure Handling")
         _index(section, "plan-command-common.md")
         _index(section, "immediate STOP")
-        _index(section, "publication rules linked in Phase 8")
+        _index(section, "shared todo transaction rollback for editing failures")
+        _index(section, "`rollback-modify` to abandon the entire unpublished revision")
         assert "git restore" not in section
         shared = _read(PLAN_COMMAND_COMMON)
         recovery = _h2_section(shared, "Todo transaction failure handling")
@@ -773,7 +775,10 @@ class TestModifyPlanOnlySop:
         _index(recovery, "spex create-helper rollback-modify <spec-name>")
         _index(recovery, "Rollback refuses to remove an installed revision")
         phase8 = _h3_section(_read(MODIFY_MD), "Phase 8: Post-Action")
-        _index(phase8, "plan-command-common.md#interrupted-modify")
+        _index(phase8, "modify-staging.md#recover-an-interrupted-revision")
+        staged = _read(PLAN_COMMAND_COMMON.with_name("modify-staging.md"))
+        _index(staged, "without sending another notification")
+        _index(staged, "before the numbered snapshot is atomically installed")
         _index(shared, "`$spec_path`")
 
 
