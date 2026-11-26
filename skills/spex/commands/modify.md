@@ -39,6 +39,17 @@ $spex_skill_dir/scripts/spex list --read-only --json -- "<probe>"
 - On skip-confirm paths S1/S2/S3, adopt non-empty `$request` without
   another confirmation. If empty after selection, ask for the changes
   and use the full reply as `$request`.
+- Acquire ownership before reading the baseline:
+
+```bash
+$spex_skill_dir/scripts/spex create-helper start-modify "$spec_name"
+```
+
+- If the helper reports a step pending review, it acquired no session.
+  Report its `/spex apply-one-step` command and STOP.
+- On exit 0 bind `$modify_owner` from JSON `owner`. STOP on other failures.
+  Prefix each spec-specific CLI call through Phase 8 with
+  `SPEX_SPEC_SESSION="$modify_owner"`, including image and todo helpers.
 - Read `$spec_path/spec.md`. Limit exploration to relevant references
   and patterns under the shared read-only whitelist.
 - Keep the saved `task_mode` in `meta.json` (missing means `software`).
@@ -54,15 +65,17 @@ $spex_skill_dir/scripts/spex list --read-only --json -- "<probe>"
   records the request in `meta.json`.
 
 ```bash
-$spex_skill_dir/scripts/spex create-helper begin-modify "$spec_name" --stdin <<'EOF'
+SPEX_SPEC_SESSION="$modify_owner" $spex_skill_dir/scripts/spex create-helper begin-modify "$spec_name" --stdin <<'EOF'
 $request
 EOF
 ```
 
 - On failure or interruption, report stderr or the unknown save state
   and STOP before asset registration. Do not automatically rerun the
-  command. If a pending record exists, follow
-  [Interrupted modify](../references/plan-command-common.md#interrupted-modify).
+  command. Inspect the durable session and saved request before resuming.
+  Recover an interrupted snapshot or verified request save with the same
+  owner and original stdin. An unverified request save needs inspection
+  of the pre-action and metadata before any further write.
 - For pasted or referenced images, load and follow
   `references/spec-assets.md` (modify timing). Copy into `assets/`,
   register with `meta-helper --add-images`, and link them in Phase 5.
@@ -73,7 +86,7 @@ EOF
 - CMD:
 
 ```bash
-$spex_skill_dir/scripts/spex prompt modify-spec \
+SPEX_SPEC_SESSION="$modify_owner" $spex_skill_dir/scripts/spex prompt modify-spec \
   "$spec_name" --json --stdin <<'EOF'
 $request
 EOF
@@ -92,7 +105,7 @@ EOF
 - CMD:
 
 ```bash
-$spex_skill_dir/scripts/spex prompt modify-todo --json "$spec_name"
+SPEX_SPEC_SESSION="$modify_owner" $spex_skill_dir/scripts/spex prompt modify-todo --json "$spec_name"
 ```
 
 - On success, bind `$todo_prompt` from JSON `prompt`. On failure, STOP.
@@ -121,11 +134,10 @@ $spex_skill_dir/scripts/spex prompt modify-todo --json "$spec_name"
     shifts a completed step is unsafe, including a rebuild that would
     remove unfinished entries before it. Use targeted edits that keep
     those positions, or stop before editing if none fit.
-  - Preserve review recovery: an unfinished step with a recorded
-    `commit_title` is pending review. If the planned changes would
-    alter its contents or position, including any rebuild that would
-    remove it, STOP before editing the list. Resume its review via
-    `/spex apply-one-step`, then retry the plan update.
+  - Preserve review recovery: if a step with `commit_title` and no
+    `completed_at` appears despite the Phase 2 gate, STOP before editing
+    the list. An edit must never alter its contents or position. Report
+    the step and retain the owned session for recovery.
   - Small batches: each new step is a minimal, independently verifiable
     increment. Steps that produce commits are independently committable.
   - Self-contained: production code + tests in same step — never split
@@ -142,7 +154,7 @@ $spex_skill_dir/scripts/spex prompt modify-todo --json "$spec_name"
 - Before editing, start one transaction (writes the todo backup):
 
 ```bash
-$spex_skill_dir/scripts/spex todo-helper transaction start "$spec_name"
+SPEX_SPEC_SESSION="$modify_owner" $spex_skill_dir/scripts/spex todo-helper transaction start "$spec_name"
 ```
 
 - IF non-zero exit -> follow the start failure rule in
@@ -150,7 +162,7 @@ $spex_skill_dir/scripts/spex todo-helper transaction start "$spec_name"
 - For a rebuild only, remove unfinished entries before appending:
 
 ```bash
-$spex_skill_dir/scripts/spex todo-helper remove-undone "$spec_name"
+SPEX_SPEC_SESSION="$modify_owner" $spex_skill_dir/scripts/spex todo-helper remove-undone "$spec_name"
 ```
 
 - Use current positions for every operation. Refresh positions with
@@ -167,10 +179,10 @@ $spex_skill_dir/scripts/spex todo-helper remove-undone "$spec_name"
   [Publication and recovery](../references/plan-command-common.md#publication-and-recovery).
 
 ```bash
-$spex_skill_dir/scripts/spex create-helper finalize-modify "$spec_name"
+SPEX_SPEC_SESSION="$modify_owner" $spex_skill_dir/scripts/spex create-helper finalize-modify "$spec_name"
 ```
 
-- Exit `0` -> proceed to Phase 9.
+- Exit `0` releases ownership. Proceed to Phase 9.
 - Exit `1` -> report the pre-commit failure. Correct recoverable
   errors and retry finalize-modify. Apply any todo fixes under Phase 7
   using the existing transaction if open and publication has not started.
@@ -178,7 +190,7 @@ $spex_skill_dir/scripts/spex create-helper finalize-modify "$spec_name"
 - Exit `3` -> the helper retried the commit or snapshot installation
   once and both attempts failed.
   Report stderr, the backup path if present, and the commit-only recovery
-  command, then STOP before output.
+  command, then STOP before output. Use the same owner for recovery.
 - Other exit or process interruption -> report unknown state, preserve
   any backup for inspection, and STOP before output. Follow
   [Interrupted modify](../references/plan-command-common.md#interrupted-modify)
@@ -201,6 +213,14 @@ $spex_skill_dir/scripts/spex create-helper finalize-modify "$spec_name"
 
 ## Failure Handling
 
+- If abandoning before Phase 3 starts, release ownership:
+
+```bash
+SPEX_SPEC_SESSION="$modify_owner" $spex_skill_dir/scripts/spex create-helper cancel-modify "$spec_name"
+```
+
+- After Phase 3 starts, preserve the session for recovery. Inspect
+  `$spec_path/.spex-session.json` if the owner or phase response was lost.
 - Follow `references/cli-contract.md` for diagnostics.
 - Out-of-scope write -> immediate STOP and rollback when possible
   per `references/plan-command-common.md`.

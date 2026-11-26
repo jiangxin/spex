@@ -10,7 +10,7 @@ Shared PLAN-only rules for `/spex create` and `/spex modify`.
 - Create may also write supporting Markdown paths that it will register
   when the prepared spec has `multi_spec=true`.
 - The publication helpers also manage `versions/`, `create-pending.json`,
-  `modify-pending.json`, and `.modify-baseline/` under `$spec_path`,
+  `modify-pending.json`, `.spex-session.json` and `.modify-baseline/` under `$spec_path`,
   including temporary files used for atomic writes.
 - The modify post-action helper may update or restore
   `branch.<spex_branch>.description` in the spec's bound repository's local

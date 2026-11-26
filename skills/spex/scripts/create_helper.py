@@ -20,6 +20,7 @@ from common import (
     SpecMeta,
     atomic_write_json,
     get_spex_root,
+    load_and_validate_todo_json,
     load_meta,
     logger,
     resolve_spec_dir,
@@ -37,7 +38,13 @@ from spec_artifacts import (
     read_main_artifact,
     resolve_artifacts,
 )
-from spec_session import guard_spec, guard_spec_command
+from spec_session import (
+    finish_session,
+    guard_spec,
+    guard_spec_command,
+    start_session,
+    update_session,
+)
 from task_mode import SOFTWARE, TASK_MODES, template_filename
 
 SPEC_NAME_PATTERN = re.compile(r"^\d{4}-\d{2}-\d{2}-\d{2}-\d{2}-[a-z0-9][a-z0-9-]*$")
@@ -48,23 +55,97 @@ MAX_CREATE_NAME_BYTES = 31
 MAX_SPEC_NAME_BYTES = 64
 
 
+def _modify_spec_dir(name):
+    specs_dir = Path(get_spex_root(auto_init=False)) / "specs"
+    return resolve_spec_dir(name, specs_dir=specs_dir)
+
+
+def _start_modify(args):
+    from modify_session import guard_modify
+    from published_revision import guard_create
+
+    spec_dir = _modify_spec_dir(args.name)
+    with guard_spec_command(spec_dir, write=True):
+        try:
+            guard_create(spec_dir)
+            guard_modify(spec_dir)
+        except ValueError as exc:
+            sys.exit(str(exc))
+        backup = spec_dir / TODO_LOCK
+        if backup.exists() or backup.is_symlink():
+            sys.exit(f"Unfinished todo transaction: {backup}")
+        todo = spec_dir / TODO_FILE
+        if todo.exists() or todo.is_symlink():
+            for index, item in enumerate(load_and_validate_todo_json(todo, allow_empty=True), 1):
+                if (
+                    isinstance(item, dict) and item.get("commit_title")
+                    and not item.get("completed_at")
+                ):
+                    sys.exit(
+                        f"{spec_dir.name}: step-{index} is pending review. "
+                        f"Resume with /spex apply-one-step {spec_dir.name} before modifying.",
+                    )
+        record = start_session(spec_dir, "modify", phase="selected")
+        print(json.dumps({"owner": record["owner"]}))
+
+
+def _cancel_modify(args):
+    spec_dir = _modify_spec_dir(args.name)
+    with guard_spec_command(spec_dir, write=True) as active:
+        if not active or active["kind"] != "modify" or active.get("phase") != "selected":
+            sys.exit(f"{spec_dir}: only a modify session before preparation can be canceled")
+        finish_session(spec_dir, active["owner"])
+
+
+def _prepare_owned_modify(spec_dir, active, request):
+    import modify_session
+    from meta_helper import save_modify_request
+
+    phase = active.get("phase")
+    if active["kind"] != "modify" or phase not in ("selected", "snapshot", "saving-request"):
+        sys.exit(f"{spec_dir}: cannot begin modify during {active['kind']} phase {phase}")
+    owner = active["owner"]
+    meta = load_meta(spec_dir)
+    if meta is None or type(meta.version) is not int or meta.version < 1:
+        sys.exit(f"{spec_dir}: expected metadata with a valid baseline version")
+    prompts = meta.prompts if isinstance(meta.prompts, list) else []
+    if phase == "selected":
+        active = update_session(spec_dir, owner, phase="snapshot", baseline_version=meta.version)
+    if phase == "saving-request":
+        saved = prompts[-1] if prompts else None
+        if (request is None or len(prompts) != active.get("request_count")
+                or not isinstance(saved, dict) or saved.get("text") != request):
+            sys.exit(f"{spec_dir}: request save is unverified; inspect the pre-action and metadata")
+    else:
+        modify_session.begin(spec_dir, baseline_version=active["baseline_version"])
+        if request is not None:
+            update_session(spec_dir, owner, phase="saving-request", request_count=len(prompts) + 1)
+            save_modify_request(spec_dir, request)
+    update_session(spec_dir, owner, phase="editing")
+
+
 def _do_modify_session(args):
     import modify_session
     from published_revision import guard_create, publication_lock
 
     try:
-        specs_dir = Path(get_spex_root(auto_init=False)) / "specs"
-        spec_dir = resolve_spec_dir(args.name, specs_dir=specs_dir)
-        with publication_lock(spec_dir):
+        spec_dir = _modify_spec_dir(args.name)
+        with publication_lock(spec_dir) as active:
             guard_create(spec_dir)
             if args.subcmd == "rollback-modify":
                 modify_session.rollback(spec_dir, _restore_branch_description)
+                if active:
+                    finish_session(spec_dir, active["owner"])
                 return
-            modify_session.begin(spec_dir)
-            if args.stdin_flag:
-                from meta_helper import save_modify_request
+            if active:
+                request = sys.stdin.read() if args.stdin_flag else None
+                _prepare_owned_modify(spec_dir, active, request)
+            else:
+                modify_session.begin(spec_dir)
+                if args.stdin_flag:
+                    from meta_helper import save_modify_request
 
-                save_modify_request(spec_dir)
+                    save_modify_request(spec_dir)
     except KeyboardInterrupt:
         if not args.stdin_flag:
             raise
@@ -860,7 +941,7 @@ def cli_post_action(argv=None):
     _do_post_action(args)
 
 
-def _commit_finalized_todo(spec_name, todo_path, backup_path, *, modify=False):
+def _commit_finalized_todo(spec_name, todo_path, backup_path, *, modify=False, session=None):
     """Commit the todo transaction with a commit-only recovery diagnostic."""
     import todo_helper
 
@@ -877,10 +958,17 @@ def _commit_finalized_todo(spec_name, todo_path, backup_path, *, modify=False):
                 continue
             if modify:
                 logger.error("Todo transaction backup: %s", backup_path)
-            logger.error(
-                "Recovery command: spex todo-helper transaction commit %s",
-                shlex.quote(spec_name),
-            )
+            if session:
+                logger.error(
+                    "Recovery command with the same SPEX_SPEC_SESSION: "
+                    "spex create-helper finalize-modify %s",
+                    shlex.quote(spec_name),
+                )
+            else:
+                logger.error(
+                    "Recovery command: spex todo-helper transaction commit %s",
+                    shlex.quote(spec_name),
+                )
             if modify:
                 sys.exit(3)
             raise
@@ -893,7 +981,14 @@ def _do_finalize(args, *, modify=False):
 
     spec_dir = resolve_spec_dir(args.name)
     try:
-        with published_revision.publication_lock(spec_dir):
+        with published_revision.publication_lock(spec_dir) as active:
+            if active:
+                phase = active.get("phase")
+                if (
+                    not modify or active["kind"] != "modify"
+                    or phase not in ("editing", "committing")
+                ):
+                    sys.exit(f"{spec_dir}: cannot finalize during {active['kind']} phase {phase}")
             try:
                 if modify:
                     published_revision.guard_create(spec_dir)
@@ -901,7 +996,7 @@ def _do_finalize(args, *, modify=False):
                     guard_modify(spec_dir)
             except ValueError as exc:
                 sys.exit(str(exc))
-            _finalize(args, spec_dir, modify=modify)
+            _finalize(spec_dir, args, modify=modify, session=active)
     except published_revision.PublicationBusyError as exc:
         sys.exit(str(exc))
     except (OSError, ValueError) as exc:
@@ -910,7 +1005,7 @@ def _do_finalize(args, *, modify=False):
         sys.exit(str(exc))
 
 
-def _finalize(args, spec_dir, *, modify):
+def _finalize(spec_dir, args, *, modify, session):
     import modify_session
     import published_revision
     from config import load_config
@@ -940,8 +1035,12 @@ def _finalize(args, spec_dir, *, modify):
             args, spec_dir=spec_dir, before_notify=before_notify,
             validate_references=not modify,
         )
+    if session and session["phase"] != "committing":
+        update_session(spec_dir, session["owner"], phase="committing")
     if has_transaction or pending.exists() or pending.is_symlink():
-        _commit_finalized_todo(args.name, todo_path, backup_path, modify=modify)
+        _commit_finalized_todo(args.name, todo_path, backup_path, modify=modify, session=session)
+    if session:
+        finish_session(spec_dir, session["owner"])
 
 
 def cli_finalize(argv=None):
@@ -1064,6 +1163,13 @@ def _build_parser():
     )
     rollback = subs.add_parser("rollback-modify", help="Restore an unpublished modification")
     rollback.add_argument("name", type=nonempty_spec_name, metavar="<spec-name>")
+    for action, help_text in (
+        ("start-modify", "Acquire ownership before reading a modification baseline"),
+        ("cancel-modify", "Release ownership before preparing a modification"),
+    ):
+        subs.add_parser(action, help=help_text).add_argument(
+            "name", type=nonempty_spec_name, metavar="<spec-name>",
+        )
 
     return parser
 
@@ -1098,3 +1204,7 @@ def main(argv=None, *, log_route=None):
         _do_finalize(args, modify=True)
     elif args.subcmd in ("begin-modify", "rollback-modify"):
         _do_modify_session(args)
+    elif args.subcmd == "start-modify":
+        _start_modify(args)
+    elif args.subcmd == "cancel-modify":
+        _cancel_modify(args)

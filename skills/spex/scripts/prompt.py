@@ -32,6 +32,7 @@ from common import (
 )
 from config import get_project_context
 from spec_artifacts import DEFAULT_MAIN, ArtifactError, read_main_artifact
+from spec_session import guard_spec_command
 from task_mode import GENERAL, SOFTWARE, TaskModeError, template_filename
 from template import TemplateError
 from template import render as render_template
@@ -807,11 +808,19 @@ def _build_metadata(template_name, spec_name=None):
 
     Different template names may produce different metadata.
     """
+    if template_name in ("modify-spec", "modify-todo") and spec_name:
+        spec_dir = resolve_spec_dir(spec_name)
+        with guard_spec_command(spec_dir):
+            return _build_spec_metadata(template_name, spec_name, spec_dir)
+    return _build_spec_metadata(template_name, spec_name)
+
+
+def _build_spec_metadata(template_name, spec_name, spec_dir=None):
     if template_name == "create-todo" and not spec_name:
         raise TemplateError("create-todo.md requires a spec name")
     metadata = {}
     if spec_name:
-        spec_dir = resolve_spec_dir(spec_name)
+        spec_dir = spec_dir if spec_dir is not None else resolve_spec_dir(spec_name)
         metadata["spec_name"] = spec_dir.name
         meta = load_meta(spec_dir)
         if meta:

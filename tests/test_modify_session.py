@@ -12,6 +12,7 @@ import modify_session
 import pytest
 import todo_helper
 from published_revision import fingerprint, install
+from spec_session import SESSION_ENV, guard_spec, read_session
 
 
 @pytest.fixture
@@ -318,3 +319,114 @@ def test_todo_edit_is_serialized_with_publication(publication, monkeypatch):
     _command("finalize-modify")
     assert json.loads(todo.read_text())[0]["name"] == "Updated"
     assert fingerprint(spec / "versions/2") == fingerprint(spec)
+
+
+@pytest.fixture
+def spec_dir(publication):
+    return publication[0]
+
+
+def _meta(spec_dir):
+    return json.loads((spec_dir / "meta.json").read_text())
+
+
+@pytest.fixture
+def owned_modify(spec_dir, monkeypatch, capsys):
+    monkeypatch.setattr(create_helper, "resolve_spec_dir", lambda *_args, **_kwargs: spec_dir)
+    create_helper.main(["start-modify", "example"])
+    return json.loads(capsys.readouterr().out)["owner"]
+
+
+def test_modify_gate_leaves_pending_review_available(spec_dir, monkeypatch):
+    monkeypatch.setattr(create_helper, "resolve_spec_dir", lambda *_args, **_kwargs: spec_dir)
+    todo = spec_dir / "todo.json"
+    todo.write_text(json.dumps([
+        {"name": "Completed", "commit_title": "ab: completed", "completed_at": "done"},
+        {"name": "Pending review", "commit_title": "cd: pending", "completed_at": ""},
+    ]), encoding="utf-8")
+    before = fingerprint(spec_dir)
+
+    with pytest.raises(SystemExit, match="step-2 is pending review.*apply-one-step example"):
+        create_helper.main(["start-modify", "example"])
+
+    assert fingerprint(spec_dir) == before
+    with guard_spec(spec_dir, write=True) as active:
+        assert active is None
+
+
+def test_owned_modify_blocks_other_commands_and_allows_early_cancel(
+    spec_dir, owned_modify, monkeypatch,
+):
+    import prompt
+
+    monkeypatch.setattr(prompt, "resolve_spec_dir", lambda _name: spec_dir)
+    with pytest.raises(SystemExit, match="occupied by modify session"):
+        prompt._build_metadata("modify-spec", "example")
+    with pytest.raises(SystemExit, match="occupied by modify session"):
+        create_helper.main(["begin-modify", "example"])
+    assert read_session(spec_dir)["phase"] == "selected"
+    monkeypatch.setenv(SESSION_ENV, owned_modify)
+    assert "# Original" in prompt._build_metadata("modify-spec", "example")["spec_content"]
+    create_helper.main(["cancel-modify", "example"])
+    assert read_session(spec_dir) is None
+    assert _meta(spec_dir) == {"custom": True, "version": 1}
+
+
+@pytest.mark.parametrize("interrupted", ["snapshot", "request"])
+def test_owned_modify_recovers_without_duplicate_snapshot_or_request(
+    spec_dir, owned_modify, monkeypatch, interrupted,
+):
+    import meta_helper
+
+    monkeypatch.setenv(SESSION_ENV, owned_modify)
+    calls = []
+    monkeypatch.setattr(hooks, "run_pre_action", lambda *args, **kwargs: calls.append(args))
+    module, name = (
+        (modify_session, "atomic_write_json")
+        if interrupted == "snapshot" else (meta_helper, "atomic_write_json")
+    )
+    original = getattr(module, name)
+
+    def terminate(*args):
+        original(*args)
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patch:
+        patch.setattr(module, name, terminate)
+        patch.setattr("sys.stdin", StringIO("Revise this"))
+        with pytest.raises(SystemExit, match="Check the spec state"):
+            create_helper.main(["begin-modify", "example", "--stdin"])
+    monkeypatch.setattr("sys.stdin", StringIO("Revise this"))
+    create_helper.main(["begin-modify", "example", "--stdin"])
+    assert read_session(spec_dir)["phase"] == "editing"
+    assert _meta(spec_dir)["version"] == 1
+    assert not (spec_dir / "versions/2").exists()
+    assert [entry["text"] for entry in _meta(spec_dir)["prompts"]] == ["Revise this"]
+    assert len(calls) == 1
+
+
+def test_owned_finalize_retries_commit_only_and_releases_session(
+    spec_dir, owned_modify, monkeypatch, caplog,
+):
+    monkeypatch.setenv(SESSION_ENV, owned_modify)
+    todo = spec_dir / "todo.json"
+    task = {"id": 1, "name": "Task", "details": "", "completed_at": "", "commit_title": ""}
+    todo.write_text(json.dumps([task]), encoding="utf-8")
+    create_helper.main(["begin-modify", "example"])
+    todo_helper.cmd_transaction(todo, "start")
+    calls = []
+    monkeypatch.setattr(hooks, "run_post_action", lambda *args, **kwargs: calls.append(args))
+    def fail(*_, **_kwargs):
+        raise SystemExit(1)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(todo_helper, "cmd_transaction", fail)
+        with pytest.raises(SystemExit) as error:
+            create_helper.main(["finalize-modify", "example"])
+    assert error.value.code == 3
+    assert "finalize-modify example" in caplog.text
+    assert read_session(spec_dir)["phase"] == "committing"
+    create_helper.main(["finalize-modify", "example"])
+    assert len(calls) == 1
+    assert read_session(spec_dir) is None
+    assert not (spec_dir / "todo.json.lock").exists()

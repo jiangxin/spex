@@ -179,7 +179,7 @@ def _run_pre_action(spec_dir, meta, event_type):
     )
 
 
-def save_modify_request(spec_dir):
+def save_modify_request(spec_dir, request=None):
     """Run the modify pre-action and atomically append the stdin request."""
     from spec_session import guard_spec_command
 
@@ -187,7 +187,9 @@ def save_modify_request(spec_dir):
         meta_path = spec_dir / "meta.json"
         meta = _read_meta(meta_path)
         _run_pre_action(spec_dir, meta, "modify")
-        _set_key(meta, "prompts", sys.stdin.read(), meta_path, display=False)
+        if request is None:
+            request = sys.stdin.read()
+        _set_key(meta, "prompts", request, meta_path, display=False)
 
 
 def main(argv=None):

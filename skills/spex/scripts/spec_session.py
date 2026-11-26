@@ -183,7 +183,7 @@ def guard_spec_command(spec_dir: Path, *, write: bool = False):
         raise SystemExit(str(exc)) from exc
 
 
-def start_session(spec_dir: Path, kind: str) -> dict:
+def start_session(spec_dir: Path, kind: str, *, phase: str | None = None) -> dict:
     """Record ownership across successive commands."""
     if kind not in _KINDS:
         raise SessionError(f"{spec_dir}: unknown specification session kind {kind!r}")
@@ -191,6 +191,8 @@ def start_session(spec_dir: Path, kind: str) -> dict:
         if active:
             raise SessionError(f"{spec_dir}: {active['kind']} session is already active")
         record = {"kind": kind, "owner": secrets.token_hex(16)}
+        if phase is not None:
+            record["phase"] = phase
         atomic_write_json(spec_dir / SESSION_FILE, record)
         return record
 
