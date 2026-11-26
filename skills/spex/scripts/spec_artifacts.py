@@ -13,8 +13,9 @@ TODO_LOCK = f"{TODO_FILE}.lock"
 MODIFY_PENDING = "modify-pending.json"
 VERSIONS_DIR = "versions"
 MODIFY_STAGE_PREFIX = ".modify-"
+SESSION_FILE = ".spex-session.json"
 RESERVED_ROOT_NAMES = frozenset({
-    META_FILE, TODO_FILE, TODO_LOCK, MODIFY_PENDING, VERSIONS_DIR, "assets", "logs",
+    META_FILE, TODO_FILE, TODO_LOCK, MODIFY_PENDING, VERSIONS_DIR, SESSION_FILE, "assets", "logs",
 })
 
 
