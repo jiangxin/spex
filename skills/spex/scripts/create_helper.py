@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import os
 import re
 import secrets
 import shlex
@@ -26,6 +25,7 @@ from common import (
     strip_date_prefix,
     wrap_text,
 )
+from repo_artifacts import bound_git_environment
 from spec_artifacts import DEFAULT_MAIN, ArtifactError, manifest_entries, read_main_artifact
 from task_mode import SOFTWARE, TASK_MODES, template_filename
 
@@ -607,20 +607,6 @@ def _git_diagnostic(exc):
     return str(exc)
 
 
-def _description_git_env() -> dict[str, str]:
-    # Match Git's repository-local environment, plus ref namespace and
-    # discovery controls. Keep ordinary environment and user Git config.
-    overrides = {
-        "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_CEILING_DIRECTORIES",
-        "GIT_COMMON_DIR", "GIT_CONFIG", "GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS",
-        "GIT_DIR", "GIT_DISCOVERY_ACROSS_FILESYSTEM", "GIT_GRAFT_FILE",
-        "GIT_IMPLICIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_NAMESPACE",
-        "GIT_NO_REPLACE_OBJECTS", "GIT_OBJECT_DIRECTORY", "GIT_PREFIX",
-        "GIT_REPLACE_REF_BASE", "GIT_SHALLOW_FILE", "GIT_WORK_TREE",
-    }
-    return {name: value for name, value in os.environ.items() if name not in overrides}
-
-
 def _description_worktree(meta: SpecMeta, env: dict[str, str]) -> Path:
     errors = []
     for recorded in dict.fromkeys((meta.main_worktree, meta.workdir)):
@@ -646,7 +632,7 @@ def _description_worktree(meta: SpecMeta, env: dict[str, str]) -> Path:
 def _restore_branch_description(worktree, branch, value):
     from branch import get_branch_description, set_branch_description, unset_branch_description
 
-    env = _description_git_env()
+    env = bound_git_environment()
     cwd = _description_worktree(SpecMeta(workdir=worktree), env)
     try:
         if get_branch_description(branch, cwd, env=env) != value:
@@ -669,7 +655,7 @@ def _sync_modified_description(
     )
 
     branch = meta.spex_branch
-    env = _description_git_env()
+    env = bound_git_environment()
     cwd = _description_worktree(meta, env) if branch else None
     changed_git = False
     try:
