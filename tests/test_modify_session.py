@@ -1,219 +1,187 @@
-"""Verify recoverable revision snapshots."""
+"""Verify modification through the normal publication and recovery commands."""
 
 import json
 from io import StringIO
 from pathlib import Path
+from unittest.mock import Mock
 
 import create_helper
 import hooks
-import meta_helper
-import modify_session as session
 import pytest
+import todo_helper
+from published_revision import fingerprint, install
 
 
 @pytest.fixture
-def spec_dir(tmp_path):
+def publication(tmp_path, monkeypatch):
     spec = tmp_path / "specs" / "example"
     spec.mkdir(parents=True)
-    (spec / "spec.md").write_bytes(b"# Original\r\n")
-    (spec / "todo.json").write_bytes(b"[]\n")
-    (spec / "meta.json").write_text('{"custom": true}', encoding="utf-8")
-    return spec
+    (spec / "spec.md").write_text("# Original\n")
+    (spec / "todo.json").write_text(json.dumps([
+        {"id": 1, "name": "Step", "details": "Work", "completed_at": "", "commit_title": ""},
+    ]))
+    (spec / "meta.json").write_text('{"version": 1, "custom": true}')
+    assets = spec / "assets"
+    assets.mkdir()
+    (assets / "original.txt").write_text("Original asset")
+    monkeypatch.setattr(create_helper, "get_spex_root", lambda **_: str(tmp_path))
+    monkeypatch.setattr(create_helper, "resolve_spec_dir", lambda _name, **_kwargs: spec)
+    monkeypatch.setattr(hooks, "run_pre_action", Mock())
+    notification = Mock()
+    monkeypatch.setattr(hooks, "run_post_action", notification)
+    install(spec, 1, fingerprint(spec))
+    return spec, notification
 
 
-def _meta(spec_dir):
-    return json.loads((spec_dir / "meta.json").read_text(encoding="utf-8"))
+def _command(command, *args):
+    create_helper.main([command, "example", *args])
 
 
-def _contents(directory):
-    return {
-        path.relative_to(directory): None if path.is_dir() else path.read_bytes()
-        for path in directory.rglob("*")
-    }
+def _change(spec):
+    todo_helper.cmd_transaction(spec / "todo.json", "start")
+    (spec / "spec.md").write_text("# Revised\n")
+    (spec / "assets" / "original.txt").unlink()
+    (spec / "assets" / "new.txt").write_text("New asset")
 
 
-def test_consecutive_revisions_preserve_legacy_snapshot(spec_dir):
-    for version in (1, 2):
-        before = {path: (spec_dir / path).read_bytes() for path in session.SNAPSHOT_FILES}
-        session.begin(spec_dir)
-        assert _meta(spec_dir) == {"version": version + 1, "custom": True}
-        assert _contents(spec_dir / "versions" / str(version)) == {
-            Path(name): data for name, data in before.items()
-        }
-        (spec_dir / "spec.md").write_bytes(b"# Revised\n")
-    assert (spec_dir / "versions/1/spec.md").read_bytes() == b"# Original\r\n"
+def _version(spec):
+    return json.loads((spec / "meta.json").read_text())["version"]
 
 
-@pytest.mark.parametrize("after_bump", [False, True])
-def test_recovers_process_interruption(spec_dir, monkeypatch, after_bump):
-    bump = session._bump
+def test_consecutive_modifications_preserve_published_versions(publication, monkeypatch):
+    spec, notification = publication
+    original = fingerprint(spec / "versions/1")
+    todo = spec / "todo.json"
+    data = json.loads(todo.read_text())
+    data[0]["completed_at"] = "2026-12-01"
+    todo.write_text(json.dumps(data))
+    monkeypatch.setattr("sys.stdin", StringIO("Revise the spec\n"))
+    _command("begin-modify", "--stdin")
+    assert _version(spec) == 1
+    assert json.loads((spec / "meta.json").read_text())["prompts"][0]["text"] == "Revise the spec\n"
+    assert not (spec / "versions/2").exists()
+    _change(spec)
+    _command("finalize-modify")
+    second = fingerprint(spec / "versions/2")
+    assert fingerprint(spec) == second
+    assert (spec / "versions/2/assets/new.txt").read_text() == "New asset"
+    assert not (spec / "versions/2/assets/original.txt").exists()
+    assert json.loads(todo.read_text())[0]["completed_at"] == "2026-12-01"
+    _command("begin-modify")
+    (spec / "spec.md").write_text("# Third\n")
+    (spec / "assets" / "new.txt").write_text("Updated asset")
+    _command("finalize-modify")
+    assert _version(spec) == 3
+    assert fingerprint(spec / "versions/1") == original
+    assert fingerprint(spec / "versions/2") == second
+    assert fingerprint(spec / "versions/3") == fingerprint(spec)
+    assert notification.call_count == 2
 
-    def interrupt(*args):
-        if after_bump:
-            bump(*args)
-        raise KeyboardInterrupt
 
-    with monkeypatch.context() as patch:
-        patch.setattr(session, "_bump", interrupt)
-        with pytest.raises(KeyboardInterrupt):
-            session.begin(spec_dir)
+@pytest.mark.parametrize("installed", [False, True])
+def test_recovers_both_sides_of_atomic_rename(publication, monkeypatch, installed):
+    spec, notification = publication
+    _command("begin-modify")
+    _change(spec)
+    target = spec / "versions/2"
+    rename = Path.rename
 
-    snapshot = spec_dir / "versions/1"
-    original = _contents(snapshot), snapshot.stat().st_ino
-    session.begin(spec_dir)
-    assert _meta(spec_dir)["version"] == (3 if after_bump else 2)
-    assert (_contents(snapshot), snapshot.stat().st_ino) == original
-    assert not (spec_dir / session.PENDING_NAME).exists()
-
-
-def test_recovers_when_unpublished_staging_was_removed(spec_dir, monkeypatch):
-    pending = spec_dir / session.PENDING_NAME
-
-    def interrupt(*_args):
-        assert pending.is_file()
+    def interrupt(source, destination):
+        if destination != target:
+            return rename(source, destination)
+        if installed:
+            rename(source, destination)
         raise KeyboardInterrupt
 
     with monkeypatch.context() as patch:
         patch.setattr(Path, "rename", interrupt)
         with pytest.raises(KeyboardInterrupt):
-            session.begin(spec_dir)
+            _command("finalize-modify")
+    assert target.exists() is installed
+    if installed:
+        assert fingerprint(target) == fingerprint(spec)
+        with pytest.raises(SystemExit, match="Revision is already installed"):
+            _command("rollback-modify")
 
-    assert not list((spec_dir / "versions").iterdir())
-    assert "version" not in _meta(spec_dir)
-    session.begin(spec_dir)
-    assert _meta(spec_dir)["version"] == 2
-    assert (spec_dir / "versions/1/spec.md").read_bytes() == b"# Original\r\n"
-    assert not pending.exists()
-
-
-@pytest.mark.parametrize("recovering", [False, True])
-def test_rejects_symlinked_versions(spec_dir, tmp_path, monkeypatch, recovering):
-    versions = spec_dir / "versions"
-    external = tmp_path / "external"
-    if recovering:
-        def interrupt(*_args):
-            raise KeyboardInterrupt
-
-        with monkeypatch.context() as patch:
-            patch.setattr(session, "_bump", interrupt)
-            with pytest.raises(KeyboardInterrupt):
-                session.begin(spec_dir)
-        versions.rename(external)
-    else:
-        external.mkdir()
-    versions.symlink_to(external, target_is_directory=True)
-    before = _contents(external)
-
-    with pytest.raises(ValueError, match="versions directory is a symlink"):
-        session.begin(spec_dir)
-    assert _contents(external) == before
-    assert "version" not in _meta(spec_dir)
+    todo_helper.cmd_transaction(spec / "todo.json", "commit")
+    assert fingerprint(target) == fingerprint(spec)
+    notification.assert_called_once()
+    assert not (spec / ".modify-baseline").exists()
 
 
-@pytest.mark.parametrize("version", [0, True, None, "1"])
-def test_rejects_invalid_versions(spec_dir, version):
-    (spec_dir / "meta.json").write_text(json.dumps({"version": version}))
-    with pytest.raises(ValueError, match="Invalid spec version"):
-        session.begin(spec_dir)
-    assert not (spec_dir / "versions").exists()
-
-
-@pytest.mark.parametrize("failure", ["copy", "write", "collision", "damaged"])
-def test_snapshot_failures(spec_dir, monkeypatch, failure):
-    snapshot = spec_dir / "versions/1"
-
-    def fail(*_args):
-        raise OSError("write error")
-
-    def interrupt(*_args):
-        raise KeyboardInterrupt
-
+def test_rollback_restores_live_state_and_reuses_version(publication, monkeypatch):
+    spec, notification = publication
+    original = fingerprint(spec / "versions/1")
+    todo = spec / "todo.json"
+    data = json.loads(todo.read_text())
+    data[0]["completed_at"] = "2026-12-01"
+    todo.write_text(json.dumps(data))
+    before = fingerprint(spec)
+    _command("begin-modify")
+    _change(spec)
     with monkeypatch.context() as patch:
-        if failure == "copy":
-            (spec_dir / "todo.json").unlink()
-        elif failure == "write":
-            patch.setattr(session, "_bump", fail)
-        elif failure == "collision":
-            snapshot.mkdir(parents=True)
-        else:
-            patch.setattr(session, "_bump", interrupt)
-            with pytest.raises(KeyboardInterrupt):
-                session.begin(spec_dir)
-            (snapshot / "todo.json").write_bytes(b"damaged")
-        with pytest.raises((OSError, ValueError)):
-            session.begin(spec_dir)
-    assert "version" not in _meta(spec_dir)
-    assert snapshot.exists() == (failure in {"collision", "damaged"})
-    assert (spec_dir / session.PENDING_NAME).exists() == (failure == "damaged")
+        patch.setattr(Path, "rename", Mock(side_effect=OSError("rename failed")))
+        with pytest.raises(SystemExit) as error:
+            _command("finalize-modify")
+        assert error.value.code == 3
+    assert not (spec / "versions/2").exists()
+    _command("rollback-modify")
+    assert fingerprint(spec) == before
+    assert fingerprint(spec / "versions/1") == original
+    assert not (spec / "todo.json.lock").exists()
+    _command("begin-modify")
+    _change(spec)
+    _command("finalize-modify")
+    assert fingerprint(spec / "versions/2") == fingerprint(spec)
+    assert notification.call_count == 2
 
 
-@pytest.mark.parametrize("args", [[], ["--name", "example"]])
-def test_begin_requires_positional_name(spec_dir, args, monkeypatch):
-    monkeypatch.setattr(create_helper, "get_spex_root", lambda **_: str(spec_dir.parent.parent))
-    with pytest.raises(SystemExit) as exc:
-        create_helper.main(["begin-modify", *args])
-    assert exc.value.code == 2
-    assert not (spec_dir / "versions").exists()
-    create_helper.main(["begin-modify", "example"])
-    assert _meta(spec_dir)["version"] == 2
-
-
-@pytest.fixture
-def begin_with_request(spec_dir, monkeypatch):
-    monkeypatch.setattr(create_helper, "get_spex_root", lambda **_: str(spec_dir.parent.parent))
-    monkeypatch.setattr("sys.stdin", StringIO("Revise the spec\n"))
-    return lambda: create_helper.main(["begin-modify", "example", "--stdin"])
-
-
-@pytest.mark.parametrize("rejected", [False, True])
-def test_begin_runs_pre_action_after_snapshot_before_append(
-    spec_dir, begin_with_request, monkeypatch, rejected,
-):
-    workdir = str(spec_dir.parent)
-    original = {"version": 1, "workdir": workdir, "spex_branch": "spex/example", "custom": True}
-    (spec_dir / "meta.json").write_text(json.dumps(original), encoding="utf-8")
-    calls = []
-
-    def pre_action(event, payload, **kwargs):
-        calls.append((event, payload, kwargs))
-        assert _meta(spec_dir) == {**original, "version": 2}
-        assert (spec_dir / "versions/1/spec.md").read_bytes() == b"# Original\r\n"
-        if rejected:
-            raise SystemExit(1)
-
-    monkeypatch.setattr(hooks, "run_pre_action", pre_action)
-    if rejected:
-        with pytest.raises(SystemExit) as exc:
-            begin_with_request()
-        assert exc.value.code == 1
-        assert "prompts" not in _meta(spec_dir)
+@pytest.mark.parametrize("interrupted", [False, True])
+def test_notification_does_not_control_publication(publication, interrupted):
+    spec, notification = publication
+    notification.side_effect = KeyboardInterrupt if interrupted else OSError("notification failed")
+    _command("begin-modify")
+    _change(spec)
+    if interrupted:
+        with pytest.raises(KeyboardInterrupt):
+            _command("finalize-modify")
+        _command("finalize-modify")
     else:
-        begin_with_request()
-        assert _meta(spec_dir)["prompts"][0]["text"] == "Revise the spec\n"
-    assert calls == [
-        ("modify", {"spex_branch": "spex/example"}, {"workdir": workdir, "spec_name": "example"})
-    ]
-    assert _meta(spec_dir)["custom"] is True
+        _command("finalize-modify")
+    assert fingerprint(spec / "versions/2") == fingerprint(spec)
+    notification.assert_called_once()
 
 
-@pytest.mark.parametrize("saved", [False, True])
-def test_begin_preserves_snapshot_when_request_save_fails(
-    spec_dir, begin_with_request, monkeypatch, saved,
-):
-    monkeypatch.setattr(hooks, "run_pre_action", lambda *_args, **_kwargs: None)
-    write = meta_helper.atomic_write_json
+def test_rejects_conflicting_new_revision(publication):
+    spec, notification = publication
+    _command("begin-modify")
+    _change(spec)
+    target = spec / "versions/2"
+    target.mkdir()
+    marker = target / "keep"
+    marker.touch()
+    with pytest.raises(SystemExit, match="Modify revision already exists"):
+        _command("finalize-modify")
+    assert marker.is_file()
+    notification.assert_not_called()
 
-    def fail(path, data):
-        if saved:
-            write(path, data)
-            raise KeyboardInterrupt
-        raise OSError("Cannot write request")
 
-    monkeypatch.setattr(meta_helper, "atomic_write_json", fail)
-    message = "Check the spec state" if saved else "Cannot write request"
-    with pytest.raises(SystemExit, match=message):
-        begin_with_request()
-    assert (spec_dir / "versions/1/spec.md").read_bytes() == b"# Original\r\n"
-    assert _meta(spec_dir)["version"] == 2
-    assert ("prompts" in _meta(spec_dir)) is saved
-    assert not (spec_dir / session.PENDING_NAME).exists()
+def test_todo_edit_is_serialized_with_publication(publication, monkeypatch):
+    spec, notification = publication
+    todo = spec / "todo.json"
+    _command("begin-modify")
+    _change(spec)
+
+    edit = todo_helper.cmd_edit
+
+    def finalize_during_edit(*args):
+        with pytest.raises(SystemExit, match="Another publication operation is active"):
+            _command("finalize-modify")
+        notification.assert_not_called()
+        return edit(*args)
+
+    monkeypatch.setattr(todo_helper, "cmd_edit", finalize_during_edit)
+    todo_helper.main(["edit", "--todo-file", str(todo), "--id", "1", "--step-name", "Updated"])
+    _command("finalize-modify")
+    assert json.loads(todo.read_text())[0]["name"] == "Updated"
+    assert fingerprint(spec / "versions/2") == fingerprint(spec)

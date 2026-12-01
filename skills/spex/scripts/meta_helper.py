@@ -195,11 +195,13 @@ def main(argv=None):
     if args.key is not None and (
         args.value is not None or args.stdin_flag or (args.key == "prompts" and args.add_images)
     ):
+        from modify_session import guard_modify
         from published_revision import guard_create, publication_lock
 
         try:
             with publication_lock(spec_dir):
                 guard_create(spec_dir)
+                guard_modify(spec_dir, editing_allowed=True)
                 _execute(args, spec_dir)
         except (OSError, ValueError) as exc:
             logger.error("%s", exc)

@@ -78,6 +78,15 @@ def _verify(directory, expected):
         raise ValueError(f"Revision files do not match publication: {directory}")
 
 
+def bundle_copy(source, destination, expected):
+    """Copy the managed files, preserving their paths."""
+    for name in expected:
+        path = destination / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source / name, path)
+    _verify(destination, expected)
+
+
 def install(spec_dir, version, expected):
     """Install a validated revision or verify a revision already installed."""
     _verify(spec_dir, expected)
@@ -94,11 +103,7 @@ def install(spec_dir, version, expected):
             return
         staged.mkdir()
         try:
-            for name in expected:
-                path = staged / name
-                path.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copyfile(spec_dir / name, path)
-            _verify(staged, expected)
+            bundle_copy(spec_dir, staged, expected)
             staged.rename(target)
         finally:
             if staged.exists():
@@ -108,12 +113,18 @@ def install(spec_dir, version, expected):
         os.close(directory_fd)
 
 
-def prepare_create(spec_dir, todo_data, has_transaction):
-    """Record the files to publish before attempting the create notification."""
+def publication_files(spec_dir, todo_data, has_transaction):
+    """Fingerprint the bytes expected after the todo transaction closes."""
     expected = fingerprint(spec_dir)
     if has_transaction:
         committed = json.dumps(todo_data, indent=2, ensure_ascii=False) + "\n"
         expected["todo.json"] = hashlib.sha256(committed.encode("utf-8")).hexdigest()
+    return expected
+
+
+def prepare_create(spec_dir, todo_data, has_transaction):
+    """Record the files to publish before attempting the create notification."""
+    expected = publication_files(spec_dir, todo_data, has_transaction)
     target = revision_path(spec_dir, 1)
     if target.exists() or target.is_symlink():
         _verify(target, expected)
