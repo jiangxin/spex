@@ -837,6 +837,7 @@ def _do_finalize(args, *, modify=False):
 def _finalize(args, spec_dir, *, modify):
     import modify_session
     import published_revision
+    from config import load_config
 
     todo_path = spec_dir / "todo.json"
     backup_path = todo_path.with_name(f"{todo_path.name}.lock")
@@ -852,9 +853,12 @@ def _finalize(args, spec_dir, *, modify):
     )
     if not recovering:
         prepare = modify_session.prepare if modify else published_revision.prepare_create
+        save_versions = load_config()["save_spec_versions"]
+        if type(save_versions) is not bool:
+            sys.exit("save_spec_versions must be a boolean.")
 
         def before_notify(data):
-            return prepare(spec_dir, data, has_transaction)
+            return prepare(spec_dir, data, has_transaction, save_versions=save_versions)
 
         _do_post_action(args, spec_dir=spec_dir, before_notify=before_notify)
     if has_transaction or pending.exists() or pending.is_symlink():

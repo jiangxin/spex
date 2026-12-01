@@ -186,6 +186,7 @@ Display Spex configuration, including Git info, paths, config files, and the sel
   main_branch_name  =
   submit_method     = merge
   step_review       = true
+  save_spec_versions = true
   use_git_worktree  = false
 
 ── Config Files ──────────────────────────────────
@@ -194,6 +195,13 @@ Display Spex configuration, including Git info, paths, config files, and the sel
 ```
 
 Config files are listed from highest to lowest priority. Spex uses one storage root for specs, custom templates, and hooks.
+
+Set `save_spec_versions = false` in the `[spex]` table of `.spex.toml`
+to skip saving numbered snapshots on create and modify. The default is
+`true`. Disabling snapshots leaves existing history intact and does not create
+a `versions/` directory. Version numbers continue to advance. Re-enabling
+saves subsequent releases at their actual version numbers. Recovery uses the
+setting recorded for the interrupted publication.
 
 ### spex list
 
@@ -318,8 +326,8 @@ commands such as `apply-helper precheck` and `complete-step` take
 short name. `begin-modify`, `finalize`, `finalize-modify`, and `rollback-modify` take an
 existing spec name as a positional argument.
 
-Create publishes `versions/1/`, and each successful modification publishes
-the next numbered revision. Each directory preserves the published
+With version saving enabled, create saves `versions/1/`, and each
+successful modification saves its numbered revision. Each directory preserves the published
 `spec.md`, `meta.json`, `todo.json`, and any files under `assets/`.
 Compare two revisions from the spec directory with
 `diff -ru versions/1 versions/2`. Subsequent task progress does not
@@ -330,6 +338,9 @@ atomically. Follow the reported commit-only recovery command if publication
 fails during finalization. To abandon a modification before its revision
 is installed, run `spex create-helper rollback-modify <spec-name>`.
 Once installed, recover the publication using the existing revision.
+With version saving disabled, rollback is available until Spex records
+that the live publication is committed. After that point, commit-only
+recovery finishes cleanup.
 Notification failures do not change the publication result.
 
 ### 2. Atomic Commits: Small Steps, Fast Progress

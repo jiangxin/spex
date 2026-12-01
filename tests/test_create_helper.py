@@ -1548,6 +1548,28 @@ class TestCliFinalize:
         assert all((snapshot / name).read_bytes() == (spec_dir / name).read_bytes()
                    for name in files)
 
+    @pytest.mark.parametrize("interrupt", [False, True])
+    def test_disabled_snapshots_do_not_create_history(self, tmp_path, monkeypatch, interrupt):
+        import todo_helper
+
+        spec_dir = self._setup_finalize(tmp_path, "disabled-snapshots")
+        self._patch_spec_resolution(monkeypatch, spec_dir)
+        settings = {"save_spec_versions": False}
+        monkeypatch.setattr("config.load_config", lambda: settings)
+        effect = KeyboardInterrupt if interrupt else None
+        with patch("hooks.run_post_action", side_effect=effect) as hook:
+            if interrupt:
+                with pytest.raises(KeyboardInterrupt):
+                    create_helper.cli_finalize(["disabled-snapshots"])
+                settings["save_spec_versions"] = True
+                todo_helper.cmd_transaction(spec_dir / "todo.json", "commit")
+            else:
+                create_helper.cli_finalize(["disabled-snapshots"])
+            hook.assert_called_once()
+        assert not (spec_dir / "versions").exists()
+        assert not (spec_dir / "todo.json.lock").exists()
+        assert not (spec_dir / "create-pending.json").exists()
+
     @pytest.mark.parametrize("installed", [False, True])
     def test_commit_only_recovers_snapshot_installation(
         self, tmp_path, monkeypatch, installed,
@@ -1556,6 +1578,8 @@ class TestCliFinalize:
 
         spec_dir = self._setup_finalize(tmp_path, "recover-install")
         self._patch_spec_resolution(monkeypatch, spec_dir)
+        settings = {"save_spec_versions": True}
+        monkeypatch.setattr("config.load_config", lambda: settings)
         snapshot = spec_dir / "versions" / "1"
         rename = Path.rename
 
@@ -1584,6 +1608,7 @@ class TestCliFinalize:
             with pytest.raises(SystemExit):
                 todo_helper.main(["remove-undone", "recover-install"])
             assert todo_path.read_bytes() == todo_before
+            settings["save_spec_versions"] = False
             todo_helper.cmd_transaction(spec_dir / "todo.json", "commit")
             hook.assert_called_once()
         assert list(snapshot.parent.iterdir()) == [snapshot]

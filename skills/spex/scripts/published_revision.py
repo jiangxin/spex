@@ -122,14 +122,17 @@ def publication_files(spec_dir, todo_data, has_transaction):
     return expected
 
 
-def prepare_create(spec_dir, todo_data, has_transaction):
+def prepare_create(spec_dir, todo_data, has_transaction, *, save_versions):
     """Record the files to publish before attempting the create notification."""
     expected = publication_files(spec_dir, todo_data, has_transaction)
-    target = revision_path(spec_dir, 1)
-    if target.exists() or target.is_symlink():
-        _verify(target, expected)
-        return False
-    atomic_write_json(spec_dir / CREATE_PENDING, expected)
+    if save_versions:
+        target = revision_path(spec_dir, 1)
+        if target.exists() or target.is_symlink():
+            _verify(target, expected)
+            return False
+    atomic_write_json(spec_dir / CREATE_PENDING, {
+        "files": expected, "save_spec_versions": save_versions,
+    })
     return True
 
 
@@ -138,8 +141,16 @@ def finish_create(spec_dir):
     pending = spec_dir / CREATE_PENDING
     if pending.is_symlink():
         raise ValueError(f"Publication record is a symlink: {pending}")
-    expected = json.loads(pending.read_text(encoding="utf-8"))
-    if not isinstance(expected, dict):
+    record = json.loads(pending.read_text(encoding="utf-8"))
+    if not isinstance(record, dict):
         raise ValueError(f"Invalid publication record: {pending}")
-    install(spec_dir, 1, expected)
+    finish_publication(spec_dir, 1, record.get("files", record), record)
     pending.unlink()
+
+
+def finish_publication(spec_dir, version, expected, record):
+    """Complete publication using the recorded snapshot policy."""
+    if record.get("save_spec_versions", True):
+        install(spec_dir, version, expected)
+    else:
+        _verify(spec_dir, expected)

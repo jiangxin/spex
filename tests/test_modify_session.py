@@ -1,12 +1,14 @@
 """Verify modification through the normal publication and recovery commands."""
 
 import json
+import shutil
 from io import StringIO
 from pathlib import Path
 from unittest.mock import Mock
 
 import create_helper
 import hooks
+import modify_session
 import pytest
 import todo_helper
 from published_revision import fingerprint, install
@@ -164,6 +166,115 @@ def test_rejects_conflicting_new_revision(publication):
         _command("finalize-modify")
     assert marker.is_file()
     notification.assert_not_called()
+
+
+@pytest.mark.parametrize("has_history", [False, True])
+def test_disabled_snapshots_leave_history_alone(publication, monkeypatch, has_history):
+    spec, notification = publication
+    versions = spec / "versions"
+    original = fingerprint(versions / "1")
+    if not has_history:
+        shutil.rmtree(versions)
+    settings = {"save_spec_versions": False}
+    monkeypatch.setattr("config.load_config", lambda: settings)
+
+    _command("begin-modify")
+    _change(spec)
+    _command("finalize-modify")
+    assert _version(spec) == 2
+    if has_history:
+        assert list(versions.iterdir()) == [versions / "1"]
+        assert fingerprint(versions / "1") == original
+    else:
+        assert not versions.exists()
+
+    settings["save_spec_versions"] = True
+    _command("begin-modify")
+    _command("finalize-modify")
+    assert _version(spec) == 3
+    assert not (versions / "2").exists()
+    assert fingerprint(versions / "3") == fingerprint(spec)
+    assert notification.call_count == 2
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+def test_recovery_uses_recorded_snapshot_setting(publication, monkeypatch, enabled):
+    spec, notification = publication
+    settings = {"save_spec_versions": enabled}
+    monkeypatch.setattr("config.load_config", lambda: settings)
+    notification.side_effect = KeyboardInterrupt
+    _command("begin-modify")
+    _change(spec)
+    with pytest.raises(KeyboardInterrupt):
+        _command("finalize-modify")
+    settings["save_spec_versions"] = not enabled
+    todo_helper.cmd_transaction(spec / "todo.json", "commit")
+    assert _version(spec) == 2
+    assert (spec / "versions/2").exists() is enabled
+    notification.assert_called_once()
+
+
+def test_rollback_without_snapshot_directory(publication, monkeypatch):
+    spec, notification = publication
+    shutil.rmtree(spec / "versions")
+    monkeypatch.setattr("config.load_config", lambda: {"save_spec_versions": False})
+    notification.side_effect = KeyboardInterrupt
+    original = fingerprint(spec)
+    _command("begin-modify")
+    _change(spec)
+    with pytest.raises(KeyboardInterrupt):
+        _command("finalize-modify")
+    _command("rollback-modify")
+    assert fingerprint(spec) == original
+    assert not (spec / "versions").exists()
+    assert not (spec / "todo.json.lock").exists()
+
+
+@pytest.mark.parametrize("committed", [False, True])
+def test_disabled_snapshot_commit_boundary(publication, monkeypatch, committed):
+    spec, notification = publication
+    shutil.rmtree(spec / "versions")
+    monkeypatch.setattr("config.load_config", lambda: {"save_spec_versions": False})
+    original = fingerprint(spec)
+    _command("begin-modify")
+    _change(spec)
+    pending = spec / modify_session.PENDING_NAME
+    baseline = spec / modify_session.BASELINE
+
+    def interrupt_before_commit(path, data):
+        if data.get("committed"):
+            raise KeyboardInterrupt
+        return write_record(path, data)
+
+    def interrupt_cleanup(path):
+        assert path == baseline
+        (baseline / "spec.md").unlink()
+        raise KeyboardInterrupt
+
+    write_record = modify_session.atomic_write_json
+    with monkeypatch.context() as patch:
+        if committed:
+            patch.setattr(modify_session, "_remove_tree", interrupt_cleanup)
+        else:
+            patch.setattr(modify_session, "atomic_write_json", interrupt_before_commit)
+        with pytest.raises(KeyboardInterrupt):
+            _command("finalize-modify")
+
+    assert bool(json.loads(pending.read_text()).get("committed")) is committed
+    assert not (spec / "todo.json.lock").exists()
+    if committed:
+        with pytest.raises(SystemExit, match="Modification is already committed"):
+            _command("rollback-modify")
+        todo_helper.cmd_transaction(spec / "todo.json", "commit")
+        assert _version(spec) == 2
+    else:
+        assert fingerprint(baseline) == original
+        _command("rollback-modify")
+        assert fingerprint(spec) == original
+    assert not baseline.exists()
+    assert not pending.exists()
+    assert not (spec / "versions").exists()
+    notification.assert_called_once()
 
 
 def test_todo_edit_is_serialized_with_publication(publication, monkeypatch):

@@ -62,9 +62,11 @@ Shared PLAN-only rules for `/spex create` and `/spex modify`.
 
 ## Publication and recovery
 
-- Finalization publishes `versions/1/` for create or the next revision
-  for modify. It commits any open todo transaction and verifies a complete,
-  atomically installed snapshot before returning success. A post-action
+- Finalization commits any open todo transaction and verifies the resulting
+  files. With `save_spec_versions` enabled (the default), it verifies the
+  atomically installed snapshot before returning success. The snapshot is
+  stored at `versions/1/` for create or the new version number for modify.
+  Recovery uses the recorded setting. A post-action
   hook is notification only. Report its warnings without blocking
   publication. Recovery skips notification.
 - If finalization reports a commit-only recovery command, stop before
@@ -92,12 +94,15 @@ Shared PLAN-only rules for `/spex create` and `/spex modify`.
   the existing todo transaction if open. When the edits are ready, run
   `spex create-helper finalize-modify <spec-name>`. A todo commit alone
   cannot publish from this state.
-- To abandon a pending modify before its target revision exists, use
+- To abandon a pending modify before its target revision exists and before its
+  record has `"committed": true`, use
   `spex create-helper rollback-modify <spec-name>`. It restores the
   frozen live files and task progress, restores any changed branch
   description, and clears the temporary state. Rollback refuses to remove
-  an installed revision. Use commit-only recovery if the target exists
-  and publication is pending.
+  an installed revision. With snapshots disabled, Spex records
+  `"committed": true` after verifying the live files and before removing
+  the rollback baseline. Use commit-only recovery if the target exists
+  or the record marks the modification committed.
 
 ## Todo transaction failure handling
 

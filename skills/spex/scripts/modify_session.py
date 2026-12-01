@@ -7,7 +7,13 @@ import shutil
 from tempfile import NamedTemporaryFile
 
 from common import atomic_write_json
-from published_revision import bundle_copy, fingerprint, install, publication_files, revision_path
+from published_revision import (
+    bundle_copy,
+    fingerprint,
+    finish_publication,
+    publication_files,
+    revision_path,
+)
 
 PENDING_NAME = "modify-pending.json"
 BASELINE = ".modify-baseline"
@@ -39,11 +45,11 @@ def _remove_tree(path):
         shutil.rmtree(path)
 
 
-def _target(spec_dir, record):
+def _next_version(spec_dir, record):
     version = record.get("version")
     if type(version) is not int or version < 1:
         raise ValueError(f"Invalid modify version: {_pending(spec_dir)}")
-    return revision_path(spec_dir, version + 1)
+    return version + 1
 
 
 def begin(spec_dir):
@@ -61,9 +67,6 @@ def begin(spec_dir):
     version = meta.get("version", 1)
     if type(version) is not int or version < 1:
         raise ValueError(f"Invalid spec version in {spec_dir / 'meta.json'}")
-    target = revision_path(spec_dir, version + 1)
-    if _present(target):
-        raise ValueError(f"Modify revision already exists: {target}")
     baseline = _baseline(spec_dir)
     _remove_tree(baseline)
     expected = fingerprint(spec_dir)
@@ -86,18 +89,22 @@ def guard_modify(spec_dir, *, editing_allowed=False):
         )
 
 
-def prepare(spec_dir, todo_data, has_transaction):
+def prepare(spec_dir, todo_data, has_transaction, *, save_versions):
     """Record the final bytes before attempting a notification or installation."""
     pending = _pending(spec_dir)
     record = _read(pending)
-    target = _target(spec_dir, record)
-    if _present(target):
-        raise ValueError(f"Modify revision already exists: {target}")
+    version = _next_version(spec_dir, record)
+    if save_versions:
+        target = revision_path(spec_dir, version)
+        if _present(target):
+            raise ValueError(f"Modify revision already exists: {target}")
     meta_path = spec_dir / "meta.json"
     meta = _read(meta_path)
-    atomic_write_json(meta_path, {**meta, "version": record["version"] + 1})
+    atomic_write_json(meta_path, {**meta, "version": version})
     expected = publication_files(spec_dir, todo_data, has_transaction)
-    atomic_write_json(pending, {**record, "publication": expected})
+    atomic_write_json(pending, {
+        **record, "publication": expected, "save_spec_versions": save_versions,
+    })
     return True
 
 
@@ -113,22 +120,31 @@ def remember_branch_description(spec_dir, worktree, branch, value):
 
 
 def finish(spec_dir):
-    """Verify or install the numbered revision, then clear recovery state."""
+    """Commit the verified publication, then clear recovery state."""
     pending = _pending(spec_dir)
     record = _read(pending)
-    target = _target(spec_dir, record)
-    install(spec_dir, int(target.name), record["publication"])
+    if not record.get("committed"):
+        finish_publication(
+            spec_dir, _next_version(spec_dir, record), record["publication"], record,
+        )
+        if not record.get("save_spec_versions", True):
+            atomic_write_json(pending, {**record, "committed": True})
     _remove_tree(_baseline(spec_dir))
     pending.unlink()
 
 
 def rollback(spec_dir, restore_branch_description):
-    """Restore the frozen live state before the new revision is installed."""
+    """Restore the frozen live state before publication commits."""
     pending = _pending(spec_dir)
     record = _read(pending)
-    target = _target(spec_dir, record)
-    if _present(target):
-        raise ValueError(f"Revision is already installed; resume publication: {target}")
+    if record.get("committed"):
+        raise ValueError(f"Modification is already committed; resume publication: {pending}")
+    target = None
+    version = _next_version(spec_dir, record)
+    if "publication" in record and record.get("save_spec_versions", True):
+        target = revision_path(spec_dir, version)
+        if _present(target):
+            raise ValueError(f"Revision is already installed; resume publication: {target}")
     baseline = _baseline(spec_dir)
     expected = record.get("baseline")
     if fingerprint(baseline) != expected:
@@ -154,6 +170,7 @@ def rollback(spec_dir, restore_branch_description):
         backup.rmdir()
     else:
         backup.unlink(missing_ok=True)
-    _remove_tree(target.with_name(f".publish-{target.name}"))
+    if target is not None:
+        _remove_tree(target.with_name(f".publish-{target.name}"))
     pending.unlink()
     _remove_tree(baseline)

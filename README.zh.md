@@ -185,6 +185,7 @@ Skill 安装完毕后，在 Coding Agent 中执行 `/spex init` 即可完成配�
   main_branch_name  =
   submit_method     = merge
   step_review       = true
+  save_spec_versions = true
   use_git_worktree  = false
 
 ── Config Files ──────────────────────────────────
@@ -193,6 +194,11 @@ Skill 安装完毕后，在 Coding Agent 中执行 `/spex init` 即可完成配�
 ```
 
 配置文件按优先级从高到低排列。Spex 只使用一个存储目录来存放规格、自定义模板和 hooks。
+
+在 `.spex.toml` 的 `[spex]` 表中设置 `save_spec_versions = false`，
+可关闭创建和修改时的编号快照。默认值为 `true`。关闭后保留已有历史，
+也不会创建 `versions/` 目录。规格版本号继续递增，重新开启后按实际
+版本号保存后续发布。恢复时沿用中断的发布所记录的设置。
 
 ### spex list
 
@@ -310,7 +316,7 @@ DETAILS
 spec。`create-helper prepare-spec` 的 `--name` 是新 spec 的短名。
 `begin-modify`、`finalize`、`finalize-modify` 和 `rollback-modify` 以位置参数接收已有 spec 的名称。
 
-创建成功时发布 `versions/1/`，以后每次修改成功都发布下一个编号版本。
+开启版本保存时，创建成功保存 `versions/1/`，以后每次修改成功都保存对应的编号版本。
 各目录保存发布时的 `spec.md`、`meta.json`、`todo.json` 及
 `assets/` 下的文件。在 spec 目录内运行 `diff -ru versions/1 versions/2`
 即可比较两版。之后的任务进度不会改变已发布版本。
@@ -318,7 +324,8 @@ spec。`create-helper prepare-spec` 的 `--name` 是新 spec 的短名。
 Spex 在临时目录校验版本，再原子安装。如果最终发布失败，按提示执行
 仅提交恢复命令。如要在版本安装前放弃修改，运行
 `spex create-helper rollback-modify <spec-name>`。版本安装后，
-恢复流程会沿用已有版本。通知失败不影响发布结果。
+恢复流程会沿用已有版本。关闭版本保存时，可在 Spex 记录当前发布已提交前
+回滚，之后使用仅提交恢复命令完成清理。通知失败不影响发布结果。
 
 ### 2. 原子化提交：小步快跑
 
