@@ -308,7 +308,17 @@ DETAILS
 定位方式，可以使用 spec 名称或 `--todo-file <path>`。
 `apply-helper precheck` 和 `complete-step` 等实施命令用 `--name` 选择
 spec。`create-helper prepare-spec` 的 `--name` 是新 spec 的短名。
-`begin-modify`、`finalize` 和 `finalize-modify` 以位置参数接收已有 spec 的名称。
+`begin-modify`、`finalize`、`finalize-modify` 和 `rollback-modify` 以位置参数接收已有 spec 的名称。
+
+创建成功时发布 `versions/1/`，以后每次修改成功都发布下一个编号版本。
+各目录保存发布时的 `spec.md`、`meta.json`、`todo.json` 及
+`assets/` 下的文件。在 spec 目录内运行 `diff -ru versions/1 versions/2`
+即可比较两版。之后的任务进度不会改变已发布版本。
+
+Spex 在临时目录校验版本，再原子安装。如果最终发布失败，按提示执行
+仅提交恢复命令。如要在版本安装前放弃修改，运行
+`spex create-helper rollback-modify <spec-name>`。版本安装后，
+恢复流程会沿用已有版本。通知失败不影响发布结果。
 
 ### 2. 原子化提交：小步快跑
 

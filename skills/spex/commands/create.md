@@ -150,12 +150,10 @@ original sources.
 $spex_skill_dir/scripts/spex create-helper finalize "$spec_name"
 ```
 
-The helper validates todo, syncs the description, automatically writes
-the anchor to `debug.log` if enabled, and runs the post-action hook. It commits
-the todo transaction when `todo.json.lock` exists. If the backup is
-missing, it warns and skips the commit.
-On failure follow the shared
-create recovery rules and stop before output.
+The helper validates todo, syncs the description, and automatically writes
+the anchor to `debug.log` if enabled. Follow
+[Publication and recovery](../references/plan-command-common.md#publication-and-recovery)
+for the publication result and recovery rules. On failure stop before output.
 
 ### Phase 8: Output
 

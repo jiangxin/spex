@@ -315,8 +315,22 @@ optional spec name after the hook name. `todo-helper` accepts exactly one
 locator, either a spec name or `--todo-file <path>`. Apply lifecycle
 commands such as `apply-helper precheck` and `complete-step` take
 `--name`. For `create-helper prepare-spec`, `--name` is the new spec's
-short name. `begin-modify`, `finalize`, and `finalize-modify` take an
+short name. `begin-modify`, `finalize`, `finalize-modify`, and `rollback-modify` take an
 existing spec name as a positional argument.
+
+Create publishes `versions/1/`, and each successful modification publishes
+the next numbered revision. Each directory preserves the published
+`spec.md`, `meta.json`, `todo.json`, and any files under `assets/`.
+Compare two revisions from the spec directory with
+`diff -ru versions/1 versions/2`. Subsequent task progress does not
+change the published revisions.
+
+Spex validates each revision in a temporary directory before installing it
+atomically. Follow the reported commit-only recovery command if publication
+fails during finalization. To abandon a modification before its revision
+is installed, run `spex create-helper rollback-modify <spec-name>`.
+Once installed, recover the publication using the existing revision.
+Notification failures do not change the publication result.
 
 ### 2. Atomic Commits: Small Steps, Fast Progress
 
