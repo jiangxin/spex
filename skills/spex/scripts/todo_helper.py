@@ -11,6 +11,7 @@ import sys
 import tempfile
 import textwrap
 from argparse import ArgumentTypeError
+from contextlib import nullcontext
 from pathlib import Path
 
 from acceptance import validate_acceptance_evidence
@@ -397,26 +398,53 @@ def _start_transaction(todo_path, backup_path):
             raise
 
 
-def cmd_transaction(todo_path, action):
+def _commit_transaction(todo_path, backup_path):
+    import modify_session
+    import published_revision
+
+    pending = todo_path.parent / published_revision.CREATE_PENDING
+    create_pending = todo_path.name == "todo.json" and (pending.exists() or pending.is_symlink())
+    modify_pending = todo_path.name == "todo.json" and modify_session.publication_pending(
+        todo_path.parent,
+    )
+    if not (create_pending or modify_pending) or backup_path.exists() or backup_path.is_symlink():
+        backup_stat = backup_path.lstat()
+        if todo_path.exists():
+            atomic_write_json(todo_path, validate_todo(todo_path))
+        if stat.S_ISDIR(backup_stat.st_mode):
+            backup_path.rmdir()
+        else:
+            backup_path.unlink()
+    if create_pending:
+        published_revision.finish_create(todo_path.parent)
+    if modify_pending:
+        modify_session.finish(todo_path.parent)
+
+
+def cmd_transaction(todo_path, action, *, publication_locked=False):
     """Start, commit, or roll back a todo file transaction."""
+    import published_revision
+    from modify_session import guard_modify
+
     backup_path = _backup_path(todo_path)
     try:
-        if action == "start":
-            _start_transaction(todo_path, backup_path)
-        elif action == "commit":
-            backup_stat = backup_path.lstat()
-            if todo_path.exists():
-                atomic_write_json(todo_path, validate_todo(todo_path))
-            if stat.S_ISDIR(backup_stat.st_mode):
-                backup_path.rmdir()
+        lock = nullcontext()
+        if todo_path.name == "todo.json" and not publication_locked:
+            lock = published_revision.publication_lock(todo_path.parent)
+        with lock:
+            if action != "commit" and todo_path.name == "todo.json":
+                published_revision.guard_create(todo_path.parent)
+                guard_modify(todo_path.parent, editing_allowed=True)
+            if action == "start":
+                _start_transaction(todo_path, backup_path)
+            elif action == "commit":
+                _commit_transaction(todo_path, backup_path)
+            elif backup_path.stat().st_size:
+                backup_path.replace(todo_path)
             else:
+                todo_path.unlink(missing_ok=True)
                 backup_path.unlink()
-        elif backup_path.stat().st_size:
-            backup_path.replace(todo_path)
-        else:
-            todo_path.unlink(missing_ok=True)
-            backup_path.unlink()
-    except OSError as exc:
+    except (OSError, ValueError) as exc:
         logger.error(
             "Error: cannot %s todo transaction using '%s': %s",
             action, backup_path, exc,
@@ -994,6 +1022,25 @@ def main(argv=None):
 
     todo_path = _resolve_todo_path(args)
 
+    if todo_path.name == "todo.json" and args.subcmd not in (
+        "validate", "show", "list", "transaction",
+    ):
+        from modify_session import guard_modify
+        from published_revision import guard_create, publication_lock
+
+        try:
+            with publication_lock(todo_path.parent):
+                guard_create(todo_path.parent)
+                guard_modify(todo_path.parent, editing_allowed=True)
+                _dispatch(todo_path, args)
+        except (OSError, ValueError) as exc:
+            logger.error("%s", exc)
+            sys.exit(1)
+        return
+    _dispatch(todo_path, args)
+
+
+def _dispatch(todo_path, args):
     if args.subcmd == "validate":
         cmd_validate(todo_path)
     elif args.subcmd == "append":

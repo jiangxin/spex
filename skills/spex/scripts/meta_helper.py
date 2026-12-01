@@ -192,6 +192,25 @@ def main(argv=None):
     args = parser.parse(argv)
 
     spec_dir = resolve_spec_dir(args.spec_name)
+    if args.key is not None and (
+        args.value is not None or args.stdin_flag or (args.key == "prompts" and args.add_images)
+    ):
+        from modify_session import guard_modify
+        from published_revision import guard_create, publication_lock
+
+        try:
+            with publication_lock(spec_dir):
+                guard_create(spec_dir)
+                guard_modify(spec_dir, editing_allowed=True)
+                _execute(args, spec_dir)
+        except (OSError, ValueError) as exc:
+            logger.error("%s", exc)
+            sys.exit(1)
+        return
+    _execute(args, spec_dir)
+
+
+def _execute(args, spec_dir):
     meta_path = spec_dir / "meta.json"
     meta = _read_meta(meta_path)
     key = args.key

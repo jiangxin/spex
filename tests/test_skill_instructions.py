@@ -490,15 +490,13 @@ class TestCreatePlanOnlySop:
         )
         assert _index(phase6, "transaction start") < _index(phase6, "todo-helper-cookbook")
         phase7 = _h3_section(text, "Phase 7: Post-Action")
-        _index(phase7, "create-helper finalize")
-        _index(phase7, "missing, it warns and skips the commit")
-        _index(phase7, "todo.json.lock")
-        shared = _h2_section(_read(PLAN_COMMAND_COMMON), "Todo transaction failure handling")
-        _index(shared, "create-helper finalize")
-        _index(shared, "run only")
-        _index(shared, "todo-helper transaction commit")
-        _index(" ".join(shared.split()), "Do not rerun finalize")
-        _index(shared, "Phase 8 of modify")
+        assert phase7.count('create-helper finalize "$spec_name"') == 1
+        _index(phase7, "plan-command-common.md#publication-and-recovery")
+        shared = _h2_section(_read(PLAN_COMMAND_COMMON), "Publication and recovery")
+        _index(shared, "atomically installed snapshot before returning success")
+        _index(shared, "Recovery skips notification")
+        _index(" ".join(shared.split()), "Use only `spex todo-helper transaction commit")
+        _index(shared, "when `todo.json.lock` no longer exists")
 
     def test_create_reads_named_sources_before_preparation(self):
         text = _read(CREATE_MD)
@@ -689,11 +687,11 @@ class TestModifyPlanOnlySop:
             phase7, "For a rebuild only"
         ) < _index(phase7, "todo-helper remove-undone")
         phase8 = _h3_section(text, "Phase 8: Post-Action")
-        _index(phase8, 'create-helper finalize-modify "$spec_name"')
-        _index(phase8, 'If `todo.json.lock` exists')
+        assert phase8.count('create-helper finalize-modify "$spec_name"') == 1
+        _index(phase8, "plan-command-common.md#publication-and-recovery")
         assert "--transaction" not in phase8
-        assert _index(phase8, "retries the commit once") < _index(
-            phase8, "Exit `3`"
+        assert _index(phase8, "Exit `3`") < _index(
+            phase8, "once and both attempts failed"
         ) < _index(phase8, "then STOP before output")
         assert "todo-helper transaction commit" not in phase8
         _index(phase8, "report unknown state")
@@ -749,7 +747,7 @@ class TestModifyPlanOnlySop:
         section = _h2_section(_read(MODIFY_MD), "Failure Handling")
         _index(section, "plan-command-common.md")
         _index(section, "immediate STOP")
-        _index(section, "Rollback restores the original todo list only")
+        _index(section, "publication rules linked in Phase 8")
         assert "git restore" not in section
         shared = _read(PLAN_COMMAND_COMMON)
         recovery = _h2_section(shared, "Todo transaction failure handling")
@@ -759,6 +757,17 @@ class TestModifyPlanOnlySop:
         _index(recovery, "After a successful start, roll back")
         _index(recovery, "todo-helper transaction rollback")
         _index(recovery, "backup left in place")
+        recovery = " ".join(_h3_section(shared, "Interrupted modify").split())
+        recorded = recovery[_index(recovery, "contains `publication`"):]
+        recorded, editing = recorded.split("lacks `publication`", 1)
+        _index(recorded, "spex todo-helper transaction commit <spec-name>")
+        _index(recorded, "the target revision exists and `todo.json.lock` is absent")
+        _index(editing, "spex create-helper finalize-modify <spec-name>")
+        _index(editing, "A todo commit alone cannot publish")
+        _index(recovery, "spex create-helper rollback-modify <spec-name>")
+        _index(recovery, "Rollback refuses to remove an installed revision")
+        phase8 = _h3_section(_read(MODIFY_MD), "Phase 8: Post-Action")
+        _index(phase8, "plan-command-common.md#interrupted-modify")
         _index(shared, "`$spec_path`")
 
 

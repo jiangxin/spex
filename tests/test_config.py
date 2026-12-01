@@ -366,7 +366,17 @@ class TestBranchConfig:
         assert result["debug"] is False
         assert result["trace_file"] == ""
         assert result["step_review"] is True
+        assert result["save_spec_versions"] is True
         assert result["use_git_worktree"] is False
+
+    @pytest.mark.parametrize("enabled", [True, False])
+    def test_load_save_spec_versions(self, tmp_path, monkeypatch, enabled):
+        monkeypatch.setattr("config.Path.home", lambda: tmp_path / "fakehome")
+        monkeypatch.setattr("config._get_main_worktree", lambda w=None: tmp_path)
+        (tmp_path / ".spex.toml").write_text(
+            f"[spex]\nsave_spec_versions = {str(enabled).lower()}\n", encoding="utf-8",
+        )
+        assert load_config()["save_spec_versions"] is enabled
 
     def test_load_debug_config(self, tmp_path, monkeypatch):
         monkeypatch.setattr("config.Path.home", lambda: tmp_path / "fakehome")
@@ -979,6 +989,7 @@ class TestGenerateDefaultToml:
             "submit_method",
             "debug",
             "step_review",
+            "save_spec_versions",
             "use_git_worktree",
             "inherit_config",
         ):
@@ -989,6 +1000,7 @@ class TestGenerateDefaultToml:
         result = generate_default_toml()
         assert "# branch_management = true" in result
         assert "# step_review = true" in result
+        assert "# save_spec_versions = true" in result
         assert "# use_git_worktree = false" in result
         assert "# inherit_config = true" in result
         assert "True" not in result

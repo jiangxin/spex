@@ -7,9 +7,9 @@ Shared PLAN-only rules for `/spex create` and `/spex modify`.
 - Spec writes are limited to `$spec_path` (`spec.md`, `todo.json`,
   `meta.json`, the `todo.json.lock` backup and its temporary file
   managed by todo-helper, optional `assets/`).
-- The modify helper also manages `versions/`,
-  and `modify-pending.json` under `$spec_path`, including temporary
-  files used for atomic writes.
+- The publication helpers also manage `versions/`, `create-pending.json`,
+  `modify-pending.json`, and `.modify-baseline/` under `$spec_path`,
+  including temporary files used for atomic writes.
 - The modify post-action helper may update or restore
   `branch.<spex_branch>.description` in the spec's bound repository's local
   Git configuration. This is the only permitted Git configuration write.
@@ -60,14 +60,51 @@ Shared PLAN-only rules for `/spex create` and `/spex modify`.
   roll back those out-of-scope
   changes if possible; do **not** continue later phases
 
-## Todo transaction failure handling
+## Publication and recovery
 
-- For create, `create-helper finalize` owns post-action and commit.
-  Correct recoverable failures before the hook and retry finalize.
-  If finalize reports a commit failure, keep the backup and run only
-  `spex todo-helper transaction commit <spec-name>`. Do not rerun
-  finalize. For modify, follow the exit-code branches in
-  [Phase 8 of modify](../commands/modify.md#phase-8-post-action).
+- Finalization commits any open todo transaction and verifies the resulting
+  files. With `save_spec_versions` enabled (the default), it verifies the
+  atomically installed snapshot before returning success. The snapshot is
+  stored at `versions/1/` for create or the new version number for modify.
+  Recovery uses the recorded setting. A post-action
+  hook is notification only. Report its warnings without blocking
+  publication. Recovery skips notification.
+- If finalization reports a commit-only recovery command, stop before
+  output and preserve any backup. Use only
+  `spex todo-helper transaction commit <spec-name>` as directed, even
+  when `todo.json.lock` no longer exists. The pending publication record
+  retains the recovery state. If installation already succeeded, the
+  helper verifies and reuses that revision.
+- For other create failures before `create-pending.json` exists, correct
+  the error and retry `create-helper finalize`. On interruption, stop
+  and inspect the pending record and backup. If the pending record exists,
+  use commit-only recovery.
+
+### Interrupted modify
+
+- Inspect `modify-pending.json` before starting another modify. An existing
+  record blocks `begin-modify`.
+- If the record contains `publication`, run
+  `spex todo-helper transaction commit <spec-name>` to finish the recorded
+  publication. Use this command even if the target revision exists and
+  `todo.json.lock` is absent. Follow any recovery error and preserve the
+  record.
+- If the record lacks `publication`, check the saved request and edited
+  files. To keep the changes, resume the interrupted planning phase using
+  the existing todo transaction if open. When the edits are ready, run
+  `spex create-helper finalize-modify <spec-name>`. A todo commit alone
+  cannot publish from this state.
+- To abandon a pending modify before its target revision exists and before its
+  record has `"committed": true`, use
+  `spex create-helper rollback-modify <spec-name>`. It restores the
+  frozen live files and task progress, restores any changed branch
+  description, and clears the temporary state. Rollback refuses to remove
+  an installed revision. With snapshots disabled, Spex records
+  `"committed": true` after verifying the live files and before removing
+  the rollback baseline. Use commit-only recovery if the target exists
+  or the record marks the modification committed.
+
+## Todo transaction failure handling
 
 - Existing backup at entry: report its path and both recovery commands,
   then stop. Only the transaction owner chooses and runs a recovery command.
@@ -92,8 +129,9 @@ $spex_skill_dir/scripts/spex todo-helper transaction rollback "$spec_name"
 
 - Commit or rollback failure: report stderr, the backup path, and the
   failed command for retry. Stop with the backup left in place.
-- The transaction covers only `todo.json`. Other spec files and
-  post-action side effects are outside its scope.
+- Ordinary todo rollback restores only `todo.json`. For an abandoned
+  modification, use the full rollback under
+  [Publication and recovery](#publication-and-recovery).
 
 ## Output format
 

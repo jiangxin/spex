@@ -1351,6 +1351,7 @@ class TestCliFinalize:
             "workdir": str(tmp_path),
             "description": "Before",
         }), encoding="utf-8")
+        (spec_dir / "spec.md").write_text("# Spec\n", encoding="utf-8")
         return spec_dir
 
     def _patch_spec_resolution(self, monkeypatch, spec_dir):
@@ -1453,9 +1454,9 @@ class TestCliFinalize:
         def record_hook(*args):
             events.append("hook")
 
-        def record_transaction(path, action):
+        def record_transaction(path, action, **kwargs):
             events.append("commit")
-            return original_transaction(path, action)
+            return original_transaction(path, action, **kwargs)
 
         monkeypatch.setattr(todo_helper, "validate_todo", record_validate)
         monkeypatch.setattr(create_helper, "atomic_write_json", record_metadata_write)
@@ -1527,6 +1528,149 @@ class TestCliFinalize:
 
         assert "exited with code 1" in caplog.text
         assert not (spec_dir / "todo.json.lock").exists()
+        assert (spec_dir / "versions/1/spec.md").is_file()
+
+    def test_finalize_saves_complete_publication(self, tmp_path, monkeypatch):
+        spec_dir = self._setup_finalize(tmp_path, "snapshot")
+        self._patch_spec_resolution(monkeypatch, spec_dir)
+        asset = spec_dir / "assets" / "images" / "diagram.png"
+        asset.parent.mkdir(parents=True)
+        asset.write_bytes(b"diagram")
+        (spec_dir / "debug.log").touch()
+
+        with patch("hooks.run_post_action"):
+            create_helper.cli_finalize(["snapshot"])
+
+        snapshot = spec_dir / "versions" / "1"
+        files = sorted(path.relative_to(snapshot).as_posix()
+                       for path in snapshot.rglob("*") if path.is_file())
+        assert files == ["assets/images/diagram.png", "meta.json", "spec.md", "todo.json"]
+        assert all((snapshot / name).read_bytes() == (spec_dir / name).read_bytes()
+                   for name in files)
+
+    @pytest.mark.parametrize("interrupt", [False, True])
+    def test_disabled_snapshots_do_not_create_history(self, tmp_path, monkeypatch, interrupt):
+        import todo_helper
+
+        spec_dir = self._setup_finalize(tmp_path, "disabled-snapshots")
+        self._patch_spec_resolution(monkeypatch, spec_dir)
+        settings = {"save_spec_versions": False}
+        monkeypatch.setattr("config.load_config", lambda: settings)
+        effect = KeyboardInterrupt if interrupt else None
+        with patch("hooks.run_post_action", side_effect=effect) as hook:
+            if interrupt:
+                with pytest.raises(KeyboardInterrupt):
+                    create_helper.cli_finalize(["disabled-snapshots"])
+                settings["save_spec_versions"] = True
+                todo_helper.cmd_transaction(spec_dir / "todo.json", "commit")
+            else:
+                create_helper.cli_finalize(["disabled-snapshots"])
+            hook.assert_called_once()
+        assert not (spec_dir / "versions").exists()
+        assert not (spec_dir / "todo.json.lock").exists()
+        assert not (spec_dir / "create-pending.json").exists()
+
+    @pytest.mark.parametrize("installed", [False, True])
+    def test_commit_only_recovers_snapshot_installation(
+        self, tmp_path, monkeypatch, installed,
+    ):
+        import todo_helper
+
+        spec_dir = self._setup_finalize(tmp_path, "recover-install")
+        self._patch_spec_resolution(monkeypatch, spec_dir)
+        settings = {"save_spec_versions": True}
+        monkeypatch.setattr("config.load_config", lambda: settings)
+        snapshot = spec_dir / "versions" / "1"
+        rename = Path.rename
+
+        def interrupted(source, destination):
+            if installed:
+                rename(source, destination)
+            raise KeyboardInterrupt
+
+        with patch("hooks.run_post_action") as hook:
+            with patch.object(Path, "rename", interrupted), pytest.raises(KeyboardInterrupt):
+                create_helper.cli_finalize(["recover-install"])
+            assert not (spec_dir / "todo.json.lock").exists()
+            assert snapshot.exists() == installed
+            if installed:
+                assert sorted(path.name for path in snapshot.iterdir()) == [
+                    "meta.json", "spec.md", "todo.json",
+                ]
+            staged = snapshot.parent / ".publish-1"
+            staged.mkdir()
+            (staged / "spec.md").write_text("Abandoned copy", encoding="utf-8")
+            todo_path = spec_dir / "todo.json"
+            todo_before = todo_path.read_bytes()
+            with pytest.raises(SystemExit):
+                todo_helper.cmd_transaction(todo_path, "start")
+            monkeypatch.setattr(todo_helper, "_resolve_todo_path", lambda args: todo_path)
+            with pytest.raises(SystemExit):
+                todo_helper.main(["remove-undone", "recover-install"])
+            assert todo_path.read_bytes() == todo_before
+            settings["save_spec_versions"] = False
+            todo_helper.cmd_transaction(spec_dir / "todo.json", "commit")
+            hook.assert_called_once()
+        assert list(snapshot.parent.iterdir()) == [snapshot]
+        assert (snapshot / "todo.json").read_bytes() == (spec_dir / "todo.json").read_bytes()
+
+    def test_interrupted_hook_does_not_block_commit_recovery(self, tmp_path, monkeypatch):
+        import meta_helper
+        import todo_helper
+
+        spec_dir = self._setup_finalize(tmp_path, "unknown-notification")
+        self._patch_spec_resolution(monkeypatch, spec_dir)
+        with patch("hooks.run_post_action", side_effect=KeyboardInterrupt) as hook:
+            with pytest.raises(KeyboardInterrupt):
+                create_helper.cli_finalize(["unknown-notification"])
+            monkeypatch.setattr(meta_helper, "resolve_spec_dir", lambda name: spec_dir)
+            meta_helper.main(["unknown-notification", "description"])
+            with patch("hooks.run_pre_action") as pre_action:
+                with pytest.raises(SystemExit):
+                    meta_helper.main([
+                        "unknown-notification", "description", "other", "--pre-action", "modify",
+                    ])
+                with pytest.raises(SystemExit):
+                    meta_helper.main(["unknown-notification", "prompts", "--add-images", "other"])
+                pre_action.assert_not_called()
+            todo_helper.cmd_transaction(spec_dir / "todo.json", "commit")
+            hook.assert_called_once()
+        assert (spec_dir / "versions/1/todo.json").is_file()
+
+    def test_finalize_excludes_competing_finalize_and_recovery(self, tmp_path, monkeypatch):
+        import todo_helper
+
+        spec_dir = self._setup_finalize(tmp_path, "competing-finalize")
+        self._patch_spec_resolution(monkeypatch, spec_dir)
+        todo_path = spec_dir / "todo.json"
+
+        def notify(*_args):
+            with pytest.raises(SystemExit, match="Another publication operation"):
+                create_helper.cli_finalize(["competing-finalize"])
+            with pytest.raises(SystemExit):
+                todo_helper.cmd_transaction(todo_path, "commit")
+            assert (spec_dir / "todo.json.lock").is_file()
+            raise KeyboardInterrupt
+
+        with patch("hooks.run_post_action", side_effect=notify) as hook:
+            with pytest.raises(KeyboardInterrupt):
+                create_helper.cli_finalize(["competing-finalize"])
+            todo_helper.cmd_transaction(todo_path, "commit")
+            hook.assert_called_once()
+        assert list((spec_dir / "versions").iterdir()) == [spec_dir / "versions/1"]
+
+    def test_existing_snapshot_conflict_is_preserved(self, tmp_path, monkeypatch):
+        spec_dir = self._setup_finalize(tmp_path, "conflicting-snapshot")
+        self._patch_spec_resolution(monkeypatch, spec_dir)
+        snapshot = spec_dir / "versions" / "1"
+        snapshot.mkdir(parents=True)
+        for name in ("meta.json", "spec.md", "todo.json"):
+            (snapshot / name).write_text("previous", encoding="utf-8")
+
+        with patch("hooks.run_post_action") as hook, pytest.raises(ValueError, match="match"):
+            create_helper.cli_finalize(["conflicting-snapshot"])
+        hook.assert_not_called()
+        assert (snapshot / "spec.md").read_text(encoding="utf-8") == "previous"
 
 
 class TestCliCreateValidate:

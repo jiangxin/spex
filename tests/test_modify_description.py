@@ -2,9 +2,11 @@
 
 import json
 import subprocess
+from pathlib import Path
 from unittest.mock import Mock
 
 import create_helper
+import modify_session
 import pytest
 import todo_helper
 from branch import get_branch_description
@@ -38,7 +40,8 @@ def run_modify(tmp_path, monkeypatch):
     }]))
     meta_path = spec / "meta.json"
     hook = Mock()
-    monkeypatch.setattr(create_helper, "resolve_spec_dir", lambda _name: spec)
+    monkeypatch.setattr(create_helper, "resolve_spec_dir", lambda _name, **_kwargs: spec)
+    monkeypatch.setattr(create_helper, "get_spex_root", lambda **_kwargs: str(tmp_path))
     monkeypatch.setattr("hooks.run_post_action", hook)
 
     def run(*, finalize=False):
@@ -160,6 +163,7 @@ def test_invalid_meta_does_not_replace_repository_binding(run_modify):
 def test_finalize_updates_description_and_finishes_transaction(tmp_path, run_modify, transaction):
     run, meta_path, hook = run_modify
     _write_meta(meta_path, tmp_path / "missing", spex_branch="")
+    modify_session.begin(meta_path.parent)
     if transaction == "open":
         todo_helper.cmd_transaction(meta_path.parent / "todo.json", "start")
     run(finalize=True)
@@ -172,6 +176,7 @@ def test_finalize_updates_description_and_finishes_transaction(tmp_path, run_mod
 def test_finalize_commits_with_non_file_backup(tmp_path, run_modify, backup_kind):
     run, meta_path, hook = run_modify
     _write_meta(meta_path, tmp_path / "missing", spex_branch="")
+    modify_session.begin(meta_path.parent)
     backup = meta_path.parent / "todo.json.lock"
     if backup_kind == "empty-directory":
         backup.mkdir()
@@ -203,6 +208,7 @@ def test_finalize_retries_commit_without_replaying_hook(
 ):
     run, meta_path, hook = run_modify
     _write_meta(meta_path, tmp_path / "missing", spex_branch="")
+    modify_session.begin(meta_path.parent)
     todo = meta_path.parent / "todo.json"
     backup = todo.with_suffix(".json.lock")
     todo_helper.cmd_transaction(todo, "start")
@@ -277,3 +283,24 @@ def test_git_error_keeps_metadata(tmp_path, run_modify, failure):
     assert meta_path.read_bytes() == before
     assert get_branch_description(BRANCH, repo) == "Original Git value"
     hook.assert_not_called()
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("previous", [None, "Existing Git description"])
+def test_rollback_restores_branch_description(tmp_path, run_modify, monkeypatch, previous):
+    run, meta_path, _hook = run_modify
+    repo = _repo(tmp_path / "bound")
+    _write_meta(meta_path, repo)
+    if previous is not None:
+        _git(repo, "config", "--local", KEY, previous)
+    before = meta_path.read_bytes()
+    create_helper.main(["begin-modify", "example"])
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "rename", Mock(side_effect=OSError("installation failed")))
+        with pytest.raises(SystemExit) as error:
+            run(finalize=True)
+        assert error.value.code == 3
+    assert get_branch_description(BRANCH, repo) == NEW_DESCRIPTION
+    create_helper.main(["rollback-modify", "example"])
+    assert get_branch_description(BRANCH, repo) == previous
+    assert meta_path.read_bytes() == before

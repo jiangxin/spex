@@ -31,6 +31,7 @@ class SpexConfig(TypedDict, total=False):
     debug: bool
     trace_file: str
     step_review: bool
+    save_spec_versions: bool
     use_git_worktree: bool
     inherit_config: bool
 
@@ -42,6 +43,7 @@ _CONFIG_SCHEMA: list[tuple[str, str | bool, str]] = [
     ("debug", False, "Append script traces to <spec_dir>/logs/debug.log"),
     ("trace_file", "", "JSONL CLI span path (relative to SPEX_LOG_DIR or spex_root)"),
     ("step_review", True, "Review each apply step commit before marking it done"),
+    ("save_spec_versions", True, "Save numbered snapshots of published specs"),
     ("use_git_worktree", False, "Create a linked git worktree per spec for apply"),
     ("inherit_config", True, "Inherit settings from ancestor config files"),
 ]

@@ -37,15 +37,21 @@ MAX_SPEC_NAME_BYTES = 64
 
 def _do_modify_session(args):
     import modify_session
+    from published_revision import guard_create, publication_lock
 
     try:
         specs_dir = Path(get_spex_root(auto_init=False)) / "specs"
         spec_dir = resolve_spec_dir(args.name, specs_dir=specs_dir)
-        modify_session.begin(spec_dir)
-        if args.stdin_flag:
-            from meta_helper import save_modify_request
+        with publication_lock(spec_dir):
+            guard_create(spec_dir)
+            if args.subcmd == "rollback-modify":
+                modify_session.rollback(spec_dir, _restore_branch_description)
+                return
+            modify_session.begin(spec_dir)
+            if args.stdin_flag:
+                from meta_helper import save_modify_request
 
-            save_modify_request(spec_dir)
+                save_modify_request(spec_dir)
     except KeyboardInterrupt:
         if not args.stdin_flag:
             raise
@@ -625,7 +631,24 @@ def _description_worktree(meta: SpecMeta, env: dict[str, str]) -> Path:
     raise ValueError(f"Spec repository is unavailable: {details}")
 
 
-def _sync_modified_description(meta_path: Path, meta: SpecMeta, description: str) -> None:
+def _restore_branch_description(worktree, branch, value):
+    from branch import get_branch_description, set_branch_description, unset_branch_description
+
+    env = _description_git_env()
+    cwd = _description_worktree(SpecMeta(workdir=worktree), env)
+    try:
+        if get_branch_description(branch, cwd, env=env) != value:
+            if value is None:
+                unset_branch_description(branch, cwd, env=env)
+            else:
+                set_branch_description(branch, value, cwd, env=env)
+    except (OSError, subprocess.CalledProcessError) as exc:
+        raise ValueError(f"{cwd}: branch.{branch}.description: {_git_diagnostic(exc)}") from exc
+
+
+def _sync_modified_description(
+    meta_path: Path, meta: SpecMeta, description: str, *, publishing=False,
+) -> None:
     from branch import (
         get_branch_description,
         has_local_branch,
@@ -641,6 +664,10 @@ def _sync_modified_description(meta_path: Path, meta: SpecMeta, description: str
         if cwd is not None and has_local_branch(branch, cwd, env=env):
             previous = get_branch_description(branch, cwd, env=env)
             if previous != description:
+                if publishing:
+                    from modify_session import remember_branch_description
+
+                    remember_branch_description(meta_path.parent, cwd, branch, previous)
                 set_branch_description(branch, description, cwd, env=env)
                 changed_git = True
     except (OSError, ValueError, subprocess.CalledProcessError) as exc:
@@ -666,7 +693,7 @@ def _sync_modified_description(meta_path: Path, meta: SpecMeta, description: str
         raise
 
 
-def _do_post_action(args, *, spec_dir=None):
+def _do_post_action(args, *, spec_dir=None, before_notify=None):
     """Validate todo.json and trigger post-action hook."""
     from common import (
         SpecMeta,
@@ -699,7 +726,9 @@ def _do_post_action(args, *, spec_dir=None):
                 if meta_data is None:
                     sys.exit(f"Could not read spec metadata: {meta_path}")
                 try:
-                    _sync_modified_description(meta_path, meta_data, description)
+                    _sync_modified_description(
+                        meta_path, meta_data, description, publishing=before_notify is not None,
+                    )
                 except (OSError, ValueError, subprocess.CalledProcessError) as exc:
                     sys.exit(f"Could not synchronize the spec description: {_git_diagnostic(exc)}")
             else:
@@ -733,12 +762,19 @@ def _do_post_action(args, *, spec_dir=None):
             f"steps={len(data)} =====",
         )
 
-    hooks.run_post_action(
-        args.event_type,
-        {"spex_branch": spex_branch, "done": done, "undone": undone},
-        workdir or None,
-        spec_name,
-    )
+    if before_notify is not None and not before_notify(data):
+        return
+    try:
+        hooks.run_post_action(
+            args.event_type,
+            {"spex_branch": spex_branch, "done": done, "undone": undone},
+            workdir or None,
+            spec_name,
+        )
+    except Exception as exc:
+        if before_notify is None:
+            raise
+        logger.warning("Could not send %s post-action notification: %s", args.event_type, exc)
 
 
 def cli_post_action(argv=None):
@@ -755,7 +791,7 @@ def _commit_finalized_todo(spec_name, todo_path, backup_path, *, modify=False):
     attempts = 2 if modify else 1
     for attempt in range(attempts):
         try:
-            todo_helper.cmd_transaction(todo_path, "commit")
+            todo_helper.cmd_transaction(todo_path, "commit", publication_locked=True)
             return
         except (SystemExit, UnicodeError) as exc:
             if isinstance(exc, UnicodeError):
@@ -776,7 +812,33 @@ def _commit_finalized_todo(spec_name, todo_path, backup_path, *, modify=False):
 
 def _do_finalize(args, *, modify=False):
     """Run post-action work and commit any open todo transaction."""
+    import published_revision
+    from modify_session import guard_modify
+
     spec_dir = resolve_spec_dir(args.name)
+    try:
+        with published_revision.publication_lock(spec_dir):
+            try:
+                if modify:
+                    published_revision.guard_create(spec_dir)
+                else:
+                    guard_modify(spec_dir)
+            except ValueError as exc:
+                sys.exit(str(exc))
+            _finalize(args, spec_dir, modify=modify)
+    except published_revision.PublicationBusyError as exc:
+        sys.exit(str(exc))
+    except (OSError, ValueError) as exc:
+        if not modify:
+            raise
+        sys.exit(str(exc))
+
+
+def _finalize(args, spec_dir, *, modify):
+    import modify_session
+    import published_revision
+    from config import load_config
+
     todo_path = spec_dir / "todo.json"
     backup_path = todo_path.with_name(f"{todo_path.name}.lock")
     has_transaction = backup_path.exists() or backup_path.is_symlink()
@@ -784,8 +846,22 @@ def _do_finalize(args, *, modify=False):
         logger.warning("Todo transaction backup '%s' not found; skipping commit.", backup_path)
 
     args.event_type = "modify" if modify else "create"
-    _do_post_action(args, spec_dir=spec_dir)
-    if has_transaction:
+    pending_name = modify_session.PENDING_NAME if modify else published_revision.CREATE_PENDING
+    pending = spec_dir / pending_name
+    recovering = modify_session.publication_pending(spec_dir) if modify else (
+        pending.exists() or pending.is_symlink()
+    )
+    if not recovering:
+        prepare = modify_session.prepare if modify else published_revision.prepare_create
+        save_versions = load_config()["save_spec_versions"]
+        if type(save_versions) is not bool:
+            sys.exit("save_spec_versions must be a boolean.")
+
+        def before_notify(data):
+            return prepare(spec_dir, data, has_transaction, save_versions=save_versions)
+
+        _do_post_action(args, spec_dir=spec_dir, before_notify=before_notify)
+    if has_transaction or pending.exists() or pending.is_symlink():
         _commit_finalized_todo(args.name, todo_path, backup_path, modify=modify)
 
 
@@ -894,12 +970,14 @@ def _build_parser():
     )
     p_finalize_modify.add_argument("name", type=nonempty_spec_name, metavar="<spec-name>")
 
-    snapshot = subs.add_parser("begin-modify", help="Snapshot and increment the spec version")
+    snapshot = subs.add_parser("begin-modify", help="Freeze the live spec before editing")
     snapshot.add_argument("name", type=nonempty_spec_name, metavar="<spec-name>")
     snapshot.add_argument(
         "--stdin", action="store_true", dest="stdin_flag",
         help="Run pre-action and save the modification request from stdin",
     )
+    rollback = subs.add_parser("rollback-modify", help="Restore an unpublished modification")
+    rollback.add_argument("name", type=nonempty_spec_name, metavar="<spec-name>")
 
     return parser
 
@@ -930,5 +1008,5 @@ def main(argv=None, *, log_route=None):
         _do_finalize(args)
     elif args.subcmd == "finalize-modify":
         _do_finalize(args, modify=True)
-    elif args.subcmd == "begin-modify":
+    elif args.subcmd in ("begin-modify", "rollback-modify"):
         _do_modify_session(args)

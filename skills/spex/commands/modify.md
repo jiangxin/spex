@@ -49,8 +49,8 @@ $spex_skill_dir/scripts/spex list --read-only --json -- "<probe>"
 
 ### Phase 3: Save Request
 
-- Redact secrets in `$request`. The helper snapshots the spec and todo,
-  advances the version, runs pre-action when configured, then atomically
+- Redact secrets in `$request`. The helper freezes the live spec and todo
+  for rollback, runs pre-action when configured, then atomically
   records the request in `meta.json`.
 
 ```bash
@@ -61,7 +61,8 @@ EOF
 
 - On failure or interruption, report stderr or the unknown save state
   and STOP before asset registration. Do not automatically rerun the
-  command. Inspect the current request record if the response was lost.
+  command. If a pending record exists, follow
+  [Interrupted modify](../references/plan-command-common.md#interrupted-modify).
 - For pasted or referenced images, load and follow
   `references/spec-assets.md` (modify timing). Copy into `assets/`,
   register with `meta-helper --add-images`, and link them in Phase 5.
@@ -161,26 +162,27 @@ $spex_skill_dir/scripts/spex todo-helper remove-undone "$spec_name"
 
 ### Phase 8: Post-Action
 
-- Run finalization (validates todo, syncs the description including
-  the bound branch when present, runs post-action, commits an open
-  todo transaction):
+- Run finalization. It validates todo, syncs the description including
+  the bound branch when present, and publishes the next version. Follow
+  [Publication and recovery](../references/plan-command-common.md#publication-and-recovery).
 
 ```bash
 $spex_skill_dir/scripts/spex create-helper finalize-modify "$spec_name"
 ```
 
-- If `todo.json.lock` exists, the helper commits after post-action.
-  On commit failure it retries the commit once.
 - Exit `0` -> proceed to Phase 9.
 - Exit `1` -> report the pre-commit failure. Correct recoverable
   errors and retry finalize-modify. Apply any todo fixes under Phase 7
-  using the existing transaction if open. On abandonment, roll back
-  a transaction opened in this run.
-- Exit `3` -> both commit attempts failed. Follow the shared commit
-  failure rule: report stderr, the backup path, and the recovery
+  using the existing transaction if open and publication has not started.
+  On abandonment, follow the shared modify rollback rule.
+- Exit `3` -> the helper retried the commit or snapshot installation
+  once and both attempts failed.
+  Report stderr, the backup path if present, and the commit-only recovery
   command, then STOP before output.
 - Other exit or process interruption -> report unknown state, preserve
-  any backup for inspection, and STOP before output.
+  any backup for inspection, and STOP before output. Follow
+  [Interrupted modify](../references/plan-command-common.md#interrupted-modify)
+  to choose the recovery command.
 
 ### Phase 9: Output
 
@@ -202,5 +204,6 @@ $spex_skill_dir/scripts/spex create-helper finalize-modify "$spec_name"
 - Follow `references/cli-contract.md` for diagnostics.
 - Out-of-scope write -> immediate STOP and rollback when possible
   per `references/plan-command-common.md`.
-- Follow the shared todo transaction failure rules for recovery.
-  Rollback restores the original todo list only.
+- Follow the shared todo transaction failure rules for todo batch edits.
+  For publication recovery or abandonment, follow the shared
+  publication rules linked in Phase 8.
