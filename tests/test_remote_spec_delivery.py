@@ -33,8 +33,12 @@ def _files(bundle):
 
 
 @pytest.mark.slow
-@pytest.mark.parametrize("template", ["software", "general", "custom"])
-def test_create_and_modify_deliver_a_plan_without_original_sources(tmp_path, monkeypatch, template):
+@pytest.mark.parametrize(("template", "save_versions"), [
+    ("software", True), ("software", False), ("general", True), ("custom", True),
+])
+def test_create_and_modify_deliver_a_plan_without_original_sources(
+    tmp_path, monkeypatch, template, save_versions,
+):
     repo = tmp_path / "author"
     repo.mkdir()
     _git(repo, "init")
@@ -60,7 +64,8 @@ def test_create_and_modify_deliver_a_plan_without_original_sources(tmp_path, mon
     storage = tmp_path / "author-storage"
     config = tmp_path / "author.toml"
     config.write_text(
-        f'[spex]\nspex_root = "{storage}"\nbranch_management = false\nmulti_spec = true\n',
+        f'[spex]\nspex_root = "{storage}"\nbranch_management = false\nmulti_spec = true\n'
+        f"save_spec_versions = {str(save_versions).lower()}\n",
     )
     monkeypatch.setenv("SPEX_CONFIG_FILE", str(config))
     if template == "custom":
@@ -128,6 +133,13 @@ def test_create_and_modify_deliver_a_plan_without_original_sources(tmp_path, mon
         "[Backfill](design/data.md#backfill). Verify replay preserves completed rows.",
     )
     run("create-helper", "finalize", name)
+    history = live / "versions"
+    initial = _files(history / "1")
+    if save_versions:
+        assert initial[Path("design/data.md")] == baseline.encode()
+        assert initial[Path("assets/flow.png")] == IMAGE
+    else:
+        assert not history.exists()
 
     request = original.read_text() + f"\nUse [private draft]({untracked}) for failure recovery."
     owner = json.loads(run("create-helper", "start-modify", name).stdout)["owner"]
@@ -156,6 +168,14 @@ def test_create_and_modify_deliver_a_plan_without_original_sources(tmp_path, mon
     )
     run("create-helper", "finalize-modify", name)
     monkeypatch.delenv(SESSION_ENV)
+    if save_versions:
+        assert _files(history / "1") == initial
+        current = _files(history / "2")
+        assert set(current) == set(initial)
+        assert all((live / path).read_bytes() == content for path, content in current.items())
+        assert current[Path("design/data.md")] != initial[Path("design/data.md")]
+    else:
+        assert not history.exists()
 
     original.unlink()
     untracked.unlink()

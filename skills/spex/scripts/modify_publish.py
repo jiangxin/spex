@@ -82,10 +82,16 @@ def _verify_new_paths(spec_dir, added):
         path = spec_dir
         for index, part in enumerate(parts):
             path /= part
-            if path.is_symlink() or (
-                path.exists() and (index == len(parts) - 1 or not path.is_dir())
-            ):
+            if path.is_symlink():
                 raise ValueError(f"{name}: new artifact conflicts with live path {path}")
+            if path.exists() and (
+                index == len(parts) - 1 or not path.is_dir()
+                or not any(entry.name == part for entry in path.parent.iterdir())
+            ):
+                raise ValueError(
+                    f"{name}: new artifact conflicts with live path {path}; "
+                    "use a distinct destination spelling",
+                )
 
 
 def _publication_metadata(baseline, candidate):

@@ -285,6 +285,56 @@ def _open_modify(live, monkeypatch, capsys):
     return live / path
 
 
+@pytest.mark.parametrize("target_name", ["docs/Design.md", "Docs/revised.md"])
+def test_case_alias_does_not_modify_live_bundle(draft, monkeypatch, capsys, target_name):
+    import create_helper
+    from published_revision import install
+
+    live, _ = draft
+    old_name = "docs/design.md"
+    source = live / old_name
+    source.parent.mkdir()
+    (live / "spec.md").rename(source)
+
+    def manifest(directory, name):
+        meta_path = directory / "meta.json"
+        metadata = json.loads(meta_path.read_text())
+        metadata["artifacts"] = [{**asdict(DEFAULT_MAIN), "path": name}]
+        meta_path.write_text(json.dumps(metadata))
+
+    manifest(live, old_name)
+    before = fingerprint(live, bundle_files(live))
+    install(live, 1, before)
+    candidate = _open_modify(live, monkeypatch, capsys)
+    (candidate / old_name).unlink()
+    (candidate / old_name).parent.rmdir()
+    target = candidate / target_name
+    target.parent.mkdir()
+    target.write_text("# Original", encoding="utf-8")
+    manifest(candidate, target_name)
+    finalize = ["finalize-modify", live.name]
+    alias = (live / ("Docs" if target_name.startswith("Docs/") else target_name)).exists()
+
+    if alias:
+        with pytest.raises(SystemExit, match="use a distinct destination spelling"):
+            create_helper.main(finalize)
+        assert fingerprint(live, bundle_files(live)) == before
+        assert fingerprint(live / "versions/1", before) == before
+        assert not (live / "versions/2").exists()
+        assert read_session(live)["phase"] == "editing"
+        target_name = "separate/revised.md"
+        replacement = candidate / target_name
+        replacement.parent.mkdir()
+        target.rename(replacement)
+        manifest(candidate, target_name)
+
+    create_helper.main(finalize)
+    assert (live / target_name).read_text() == "# Original"
+    assert (live / "versions/2" / target_name).read_text() == "# Original"
+    assert fingerprint(live / "versions/1", before) == before
+    assert read_session(live) is None
+
+
 @pytest.mark.parametrize("change", ["anchor", "move"])
 def test_pending_review_design_gate_releases_modify_and_preserves_history(
     draft, monkeypatch, capsys, change,

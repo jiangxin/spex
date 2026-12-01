@@ -1715,7 +1715,7 @@ class TestCliFinalize:
         spec_dir = self._setup_finalize(tmp_path, "disabled-snapshots")
         self._patch_spec_resolution(monkeypatch, spec_dir)
         settings = {"save_spec_versions": False}
-        monkeypatch.setattr("config.load_config", lambda: settings)
+        monkeypatch.setattr("config.load_config", lambda *_: settings)
         effect = KeyboardInterrupt if interrupt else None
         with patch("hooks.run_post_action", side_effect=effect) as hook:
             if interrupt:
@@ -1739,7 +1739,7 @@ class TestCliFinalize:
         spec_dir = self._setup_finalize(tmp_path, "recover-install")
         self._patch_spec_resolution(monkeypatch, spec_dir)
         settings = {"save_spec_versions": True}
-        monkeypatch.setattr("config.load_config", lambda: settings)
+        monkeypatch.setattr("config.load_config", lambda *_: settings)
         snapshot = spec_dir / "versions" / "1"
         rename = Path.rename
 

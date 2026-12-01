@@ -1047,16 +1047,16 @@ def main(argv=None):
             if todo_path.name != TODO_FILE:
                 sys.exit(f"{directory}: staged modification requires {TODO_FILE}")
             todo_path = staged_todo_path(candidate)
-        try:
-            if candidate == spec_dir and todo_path.name == TODO_FILE and (
-                write and args.subcmd != "transaction"
-            ):
+        if candidate == spec_dir and todo_path.name == TODO_FILE and (
+            write and args.subcmd != "transaction"
+        ):
+            try:
                 guard_create(spec_dir)
                 guard_modify(spec_dir, editing_allowed=True)
-            _run_subcommand(todo_path, args)
-        except (OSError, ValueError) as exc:
-            logger.error("%s", exc)
-            sys.exit(1)
+            except (OSError, ValueError) as exc:
+                logger.error("%s", exc)
+                sys.exit(1)
+        _run_subcommand(todo_path, args)
 
 
 def _run_subcommand(todo_path, args):
