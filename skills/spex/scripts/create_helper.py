@@ -37,10 +37,12 @@ MAX_SPEC_NAME_BYTES = 64
 
 def _do_modify_session(args):
     import modify_session
+    from published_revision import guard_create
 
     try:
         specs_dir = Path(get_spex_root(auto_init=False)) / "specs"
         spec_dir = resolve_spec_dir(args.name, specs_dir=specs_dir)
+        guard_create(spec_dir)
         modify_session.begin(spec_dir)
         if args.stdin_flag:
             from meta_helper import save_modify_request
@@ -666,7 +668,7 @@ def _sync_modified_description(meta_path: Path, meta: SpecMeta, description: str
         raise
 
 
-def _do_post_action(args, *, spec_dir=None):
+def _do_post_action(args, *, spec_dir=None, before_notify=None):
     """Validate todo.json and trigger post-action hook."""
     from common import (
         SpecMeta,
@@ -733,12 +735,19 @@ def _do_post_action(args, *, spec_dir=None):
             f"steps={len(data)} =====",
         )
 
-    hooks.run_post_action(
-        args.event_type,
-        {"spex_branch": spex_branch, "done": done, "undone": undone},
-        workdir or None,
-        spec_name,
-    )
+    if before_notify is not None and not before_notify(data):
+        return
+    try:
+        hooks.run_post_action(
+            args.event_type,
+            {"spex_branch": spex_branch, "done": done, "undone": undone},
+            workdir or None,
+            spec_name,
+        )
+    except Exception as exc:
+        if before_notify is None:
+            raise
+        logger.warning("Could not send create post-action notification: %s", exc)
 
 
 def cli_post_action(argv=None):
@@ -755,7 +764,10 @@ def _commit_finalized_todo(spec_name, todo_path, backup_path, *, modify=False):
     attempts = 2 if modify else 1
     for attempt in range(attempts):
         try:
-            todo_helper.cmd_transaction(todo_path, "commit")
+            if modify:
+                todo_helper.cmd_transaction(todo_path, "commit")
+            else:
+                todo_helper.cmd_transaction(todo_path, "commit", publication_locked=True)
             return
         except (SystemExit, UnicodeError) as exc:
             if isinstance(exc, UnicodeError):
@@ -776,7 +788,26 @@ def _commit_finalized_todo(spec_name, todo_path, backup_path, *, modify=False):
 
 def _do_finalize(args, *, modify=False):
     """Run post-action work and commit any open todo transaction."""
+    import published_revision
+
     spec_dir = resolve_spec_dir(args.name)
+    if not modify:
+        try:
+            with published_revision.publication_lock(spec_dir):
+                _finalize(args, spec_dir, modify=False)
+        except published_revision.PublicationBusyError as exc:
+            sys.exit(str(exc))
+        return
+    try:
+        published_revision.guard_create(spec_dir)
+    except ValueError as exc:
+        sys.exit(str(exc))
+    _finalize(args, spec_dir, modify=True)
+
+
+def _finalize(args, spec_dir, *, modify):
+    import published_revision
+
     todo_path = spec_dir / "todo.json"
     backup_path = todo_path.with_name(f"{todo_path.name}.lock")
     has_transaction = backup_path.exists() or backup_path.is_symlink()
@@ -784,8 +815,15 @@ def _do_finalize(args, *, modify=False):
         logger.warning("Todo transaction backup '%s' not found; skipping commit.", backup_path)
 
     args.event_type = "modify" if modify else "create"
-    _do_post_action(args, spec_dir=spec_dir)
-    if has_transaction:
+    pending = spec_dir / published_revision.CREATE_PENDING
+    if modify or not (pending.exists() or pending.is_symlink()):
+        before_notify = None
+        if not modify:
+            def before_notify(data):
+                return published_revision.prepare_create(spec_dir, data, has_transaction)
+
+        _do_post_action(args, spec_dir=spec_dir, before_notify=before_notify)
+    if has_transaction or (not modify and (pending.exists() or pending.is_symlink())):
         _commit_finalized_todo(args.name, todo_path, backup_path, modify=modify)
 
 

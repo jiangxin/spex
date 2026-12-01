@@ -476,9 +476,14 @@ def _do_precheck(args):
     import common
     import config as cfg
     import hooks
+    from published_revision import guard_create
 
     ctx = cfg.get_project_context()
     spec_dir = common.resolve_spec_dir(args.name)
+    try:
+        guard_create(spec_dir)
+    except ValueError as exc:
+        sys.exit(str(exc))
     # Branch/worktree ops use main top_workdir; coding cwd may differ.
     validate_apply_branch(ctx.config, spec_dir, cwd=ctx.top_workdir)
 
