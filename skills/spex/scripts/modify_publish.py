@@ -44,7 +44,7 @@ from spec_session import finish_session, read_session, update_session
 from todo_helper import validate_todo
 
 _BOUND_METADATA = (
-    "name", "workdir", "main_worktree", "remote_url", "branch", "spex_branch",
+    "name", "project_name", "workdir", "main_worktree", "remote_url", "branch", "spex_branch",
     "spex_worktree", "task_mode", "multi_spec", "use_git_worktree", "created_at",
     "format",
 )

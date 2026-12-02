@@ -1152,6 +1152,14 @@ class TestNormalizePromptEntry:
 
 
 class TestSpecMeta:
+    def test_project_name_round_trips_independently_of_spec_name(self):
+        legacy = SpecMeta.from_dict({"name": "my-spec"})
+        assert legacy.project_name == ""
+        assert "project_name" not in legacy.to_dict()
+        current = SpecMeta.from_dict({"name": "my-spec", "project_name": "org/project"})
+        assert current.to_dict()["name"] == "my-spec"
+        assert current.to_dict()["project_name"] == "org/project"
+
     def test_spec_meta_defaults(self):
         m = SpecMeta()
         assert m.name == ""

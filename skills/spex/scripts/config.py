@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TypedDict
+from urllib.parse import urlsplit
 
 import git_config
 
@@ -136,6 +138,7 @@ class ProjectContext(_ProjectLocation):
     config: dict = field(default_factory=dict)
     spex_root: str = ""
     spex_roots: list[str] = field(default_factory=list)
+    project_name: str = ""
 
 
 _SENTINEL = object()
@@ -475,6 +478,47 @@ def _get_remote_url(cwd: str | Path | None = None) -> str:
     return ""
 
 
+def remote_identity(url: str) -> tuple[str, str] | None:
+    """Return a network Git remote's host and complete repository path."""
+    if "://" not in url:
+        match = re.fullmatch(r"(?:[^@/:]+@)?(\[[^\]]+\]|[^/:]+):(.+)", url)
+        if match is None:
+            return None
+        host, path = match.groups()
+        host = host.strip("[]")
+    else:
+        try:
+            parsed = urlsplit(url)
+            host, path = parsed.hostname, parsed.path
+        except ValueError:
+            return None
+    repository = path.strip("/").removesuffix(".git")
+    return (host.lower(), repository) if host and repository else None
+
+
+def _get_remote_repository_path(url: str) -> str:
+    identity = remote_identity(url)
+    if identity is not None:
+        return identity[1]
+    if url.startswith("file:///"):
+        url = urlsplit(url).path
+    elif "://" in url:
+        return ""
+    return url.strip("/").removesuffix(".git")
+
+
+def _get_project_name(storage: ProjectStorage, remote_url: str) -> str:
+    """Resolve the configured, remote-derived, or local project name."""
+    if storage.in_git_workdir():
+        configured = _git_field(["git", "config", "--local", "project.name"], cwd=storage.cwd)
+        if configured:
+            return configured
+        parts = _get_remote_repository_path(remote_url).rsplit("/", 2)[-2:]
+        if len(parts) == 2 and parts[0] not in {"", ".", ".."}:
+            return "/".join(parts)
+    return (storage.main_worktree or storage.top_workdir or storage.cwd).name
+
+
 def _get_git_identity(workdir: Path) -> tuple[str, str]:
     """Return configured user name and email with the metadata defaults."""
     try:
@@ -542,6 +586,7 @@ def get_project_context(workdir: str | Path | None = None) -> ProjectContext:
         config=storage.config,
         spex_root=storage.spex_root,
         spex_roots=storage.spex_roots,
+        project_name=_get_project_name(storage, remote_url),
     )
     _project_context_cache[cache_key] = ctx
     return ctx

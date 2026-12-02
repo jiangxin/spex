@@ -97,6 +97,17 @@ def test_staged_finalize_publishes_move_addition_and_todo(owned_draft, monkeypat
     )
 
 
+def test_publication_rejects_project_name_changes(draft):
+    live, stage = draft
+    metadata = {"project_name": "org/repo", "version": 1}
+    (live / "meta.json").write_text(json.dumps(metadata), encoding="utf-8")
+    candidate, active = stage()
+    proposed = {**metadata, "project_name": "another/repo", "version": 2}
+    (candidate / "meta.json").write_text(json.dumps(proposed), encoding="utf-8")
+    with pytest.raises(ValueError, match="protected metadata field 'project_name'"):
+        prepare_publication(live, active)
+
+
 @pytest.mark.parametrize("failure", ["install", "hook", "unknown-hook", "todo"])
 def test_publication_retains_progress_without_repeating_hook(owned_draft, monkeypatch, failure):
     live, candidate, finalize = owned_draft

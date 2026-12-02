@@ -49,6 +49,7 @@ def _mock_ctx(
     user_name="",
     user_email="",
     config=None,
+    project_name="",
 ):
     """Build a ProjectContext for _write_meta tests."""
     return ProjectContext(
@@ -60,6 +61,7 @@ def _mock_ctx(
         user_name=user_name,
         user_email=user_email,
         config=config if config is not None else {},
+        project_name=project_name,
     )
 
 
@@ -376,6 +378,7 @@ class TestWriteMeta:
             top_workdir=Path("/home/user/project"),
             main_worktree=Path("/home/user/project"),
             remote_url="git@github.com:user/project.git",
+            project_name="user/project",
             branch="main",
             user_name="Alice",
             user_email="alice@example.com",
@@ -388,6 +391,8 @@ class TestWriteMeta:
         meta_path = spec_dir / "meta.json"
         assert meta_path.exists()
         meta = json.loads(meta_path.read_text())
+        assert meta["name"] == "topic"
+        assert meta["project_name"] == "user/project"
         assert meta["workdir"] == "/home/user/project"
         assert meta["main_worktree"] == "/home/user/project"
         assert meta["remote_url"] == "git@github.com:user/project.git"

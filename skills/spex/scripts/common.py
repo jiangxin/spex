@@ -51,7 +51,7 @@ ICON_ARCHIVED = "\U0001f4e6"
 
 # Field names for SpecMeta serialization order.
 _SPEC_META_FIELD_ORDER = [
-    "name", "workdir", "main_worktree", "remote_url", "branch",
+    "name", "project_name", "workdir", "main_worktree", "remote_url", "branch",
     "user_name", "user_email", "created_at", "prompts", "description",
     "spex_branch", "use_git_worktree", "spex_worktree", "task_mode", "version", "artifacts",
     "multi_spec", "format",
@@ -81,6 +81,7 @@ class SpecMeta:
     artifacts: list = field(default_factory=list)
     multi_spec: bool | None = None
     format: int | None = None
+    project_name: str = ""
 
     def __post_init__(self):
         validate_task_mode(self.task_mode)
@@ -108,7 +109,7 @@ class SpecMeta:
         result: dict = {}
         for key in _SPEC_META_FIELD_ORDER:
             value = getattr(self, key)
-            if key in ("description", "spex_branch", "spex_worktree") and not value:
+            if key in ("description", "project_name", "spex_branch", "spex_worktree") and not value:
                 continue
             if key == "artifacts" and value == []:
                 continue

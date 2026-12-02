@@ -505,6 +505,7 @@ def _write_meta(spec_dir, ctx, prompt, timestamp, description="", *, task_mode=S
     main_worktree = str(ctx.main_worktree) if ctx.main_worktree else workdir
     meta = SpecMeta(
         name=strip_date_prefix(Path(spec_dir).name),
+        project_name=ctx.project_name,
         workdir=workdir,
         main_worktree=main_worktree,
         remote_url=ctx.remote_url,

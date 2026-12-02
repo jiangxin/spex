@@ -11,6 +11,7 @@ from config import (
     _deep_merge,
     _find_spex_tomls,
     _get_main_worktree,
+    _get_project_name,
     _get_top_workdir,
     _load_toml_config,
     _merge_configs,
@@ -21,6 +22,7 @@ from config import (
     get_effective_user_config,
     get_project_context,
     load_config,
+    remote_identity,
     resolve_spex_root_and_roots,
     safe_update_toml,
     set_spex_config_file,
@@ -32,6 +34,41 @@ def _clear_cache():
     clear_config_cache()
     yield
     clear_config_cache()
+
+
+@pytest.mark.parametrize("url", [
+    "https://EXAMPLE.com/org/group/Repo.git",
+    "ssh://git@example.com:2222/org/group/Repo.git/",
+    "git@Example.com:org/group/Repo.git",
+])
+def test_remote_identity_keeps_full_repository_path(url):
+    assert remote_identity(url) == ("example.com", "org/group/Repo")
+
+
+@pytest.mark.parametrize("url", ["", "../org/repo.git", "file:///org/repo.git"])
+def test_remote_identity_rejects_local_paths(url):
+    assert remote_identity(url) is None
+
+
+@pytest.mark.parametrize("remote", [
+    "git@example.com:org/group/Repo.git",
+    "../org/group/Repo.git",
+    "file:///org/group/Repo.git",
+])
+def test_project_name_precedence(monkeypatch, tmp_path, remote):
+    from config import ProjectStorage
+
+    main = tmp_path / "main-checkout"
+    linked = tmp_path / "linked-checkout"
+    storage = ProjectStorage(linked, linked, main, [], {}, "", [])
+    with patch("config._git_field", return_value="configured") as git_field:
+        assert _get_project_name(storage, remote) == "configured"
+        git_field.assert_called_once_with(["git", "config", "--local", "project.name"], cwd=linked)
+    monkeypatch.setattr("config._git_field", lambda *args, **kwargs: "")
+    assert _get_project_name(storage, remote) == "group/Repo"
+    assert _get_project_name(storage, "") == "main-checkout"
+    plain = ProjectStorage(tmp_path, None, None, [], {}, "", [])
+    assert _get_project_name(plain, "") == tmp_path.name
 
 
 # ===================== _load_toml_config =====================
@@ -1342,6 +1379,7 @@ class TestGetProjectContext:
         ctx = get_project_context(str(repo))
 
         assert ctx.remote_url == "https://github.com/upstream/repo.git"
+        assert ctx.project_name == "upstream/repo"
 
     @pytest.mark.slow
     def test_remote_url_prefers_origin(self, tmp_path):
@@ -1377,6 +1415,7 @@ class TestGetProjectContext:
         ctx = get_project_context(str(repo))
 
         assert ctx.remote_url == "https://github.com/origin/repo.git"
+        assert ctx.project_name == "origin/repo"
 
     @pytest.mark.slow
     def test_remote_url_no_remotes(self, tmp_path):
@@ -1402,6 +1441,7 @@ class TestGetProjectContext:
         ctx = get_project_context(str(repo))
 
         assert ctx.remote_url == ""
+        assert ctx.project_name == "repo"
 
 
 # ===================== is_related_to =====================
