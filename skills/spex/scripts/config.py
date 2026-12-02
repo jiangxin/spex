@@ -496,6 +496,25 @@ def remote_identity(url: str) -> tuple[str, str] | None:
     return (host.lower(), repository) if host and repository else None
 
 
+def remote_matches(url: str, candidate: str) -> bool:
+    """Compare network identities or use exact equality for local remotes."""
+    identity = remote_identity(url)
+    return identity == remote_identity(candidate) if identity else url == candidate
+
+
+def project_remote_urls(ctx: ProjectContext) -> list[str]:
+    """Return fetch URLs for every remote in the current repository."""
+    urls = [ctx.remote_url] if ctx.remote_url else []
+    if ctx.in_git_workdir():
+        names = _git_field(["git", "remote"], cwd=ctx.cwd).splitlines()
+        for name in names:
+            urls.extend(
+                _git_field(["git", "remote", "get-url", "--all", "--", name], cwd=ctx.cwd)
+                .splitlines()
+            )
+    return list(dict.fromkeys(urls))
+
+
 def _get_remote_repository_path(url: str) -> str:
     identity = remote_identity(url)
     if identity is not None:

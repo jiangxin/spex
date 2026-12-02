@@ -476,7 +476,6 @@ def _do_precheck(args):
     """Perform branch setup for applying a spec."""
     import common
     import config as cfg
-    from spec_session import update_session
 
     ctx = cfg.get_project_context()
     spec_dir = common.resolve_spec_dir(args.name)
@@ -484,8 +483,58 @@ def _do_precheck(args):
         if active:
             if active.get("phase") not in ("selected", "precheck-validating"):
                 sys.exit(f"{spec_dir}: branch setup cannot start in phase {active.get('phase')}")
-            update_session(spec_dir, active["owner"], phase="precheck-validating")
         _precheck(spec_dir, ctx, args, active=active)
+
+
+def has_execution_evidence(spec_dir, meta):
+    """Recognize executed legacy specs independently of their creation paths."""
+    from common import load_todo
+
+    return bool(meta.spex_branch or meta.spex_worktree or any(
+        item.get("completed_at") or item.get("commit_title")
+        for item in load_todo(spec_dir) or []
+        if isinstance(item, dict)
+    ))
+
+
+def _display_remote(url):
+    from config import remote_identity
+
+    identity = remote_identity(url)
+    return "/".join(identity) if identity else ("<local or unparsed>" if url else "<none>")
+
+
+def _confirm_project_identity(spec_dir, meta, ctx, *, confirmed):
+    from config import project_remote_urls, remote_matches
+
+    if has_execution_evidence(spec_dir, meta):
+        return
+    names_differ = bool(meta.project_name and meta.project_name != ctx.project_name)
+    legacy_path_differs = (
+        not meta.project_name and not meta.remote_url and meta.workdir
+        and not ctx.is_related_to(meta)
+    )
+    inspect_remotes = meta.remote_url or names_differ or legacy_path_differs
+    urls = project_remote_urls(ctx) if inspect_remotes else []
+    remotes_differ = bool(meta.remote_url and not any(
+        remote_matches(meta.remote_url, candidate) for candidate in urls
+    ))
+    if not (names_differ or remotes_differ or legacy_path_differs):
+        return
+    logger.warning(
+        "Project identity mismatch for %s. Expected project %r and remote %s; "
+        "current workspace %s has project %r and remotes %s.",
+        spec_dir.name, meta.project_name, _display_remote(meta.remote_url),
+        ctx.top_workdir or ctx.cwd, ctx.project_name,
+        ", ".join(_display_remote(url) for url in urls) or "<none>",
+    )
+    if confirmed:
+        return
+    if sys.stdin.isatty():
+        logger.warning("Continue in this workspace? [y/N]")
+        if sys.stdin.readline().strip().lower() in {"y", "yes"}:
+            return
+    sys.exit("Apply stopped before Git setup: project identity was not confirmed.")
 
 
 def _precheck(spec_dir, ctx, args, *, active=None):
@@ -501,6 +550,11 @@ def _precheck(spec_dir, ctx, args, *, active=None):
         guard_modify(spec_dir)
     except ValueError as exc:
         sys.exit(str(exc))
+
+    meta = common.load_meta(spec_dir) or SpecMeta()
+    _confirm_project_identity(spec_dir, meta, ctx, confirmed=args.confirm_project_mismatch)
+    if active:
+        update_session(spec_dir, active["owner"], phase="precheck-validating")
 
     # Branch/worktree ops use main top_workdir; coding cwd may differ.
     validate_apply_branch(ctx.config, spec_dir, cwd=ctx.top_workdir)
@@ -1024,6 +1078,10 @@ def _build_parser():
         "--name", required=True, help="Spec name",
     )
     p_precheck.add_argument("--json", action="store_true", help="Report apply paths as JSON")
+    p_precheck.add_argument(
+        "--confirm-project-mismatch", action="store_true",
+        help="Continue after explicitly confirming the project identity mismatch",
+    )
 
     p_ensure = subs.add_parser(
         "ensure-branch",
