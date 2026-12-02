@@ -578,7 +578,8 @@ def _prepare_workspace(spec_dir, meta, ctx, args):
     if intent is None:
         _confirm_project_identity(spec_dir, meta, ctx, confirmed=args.confirm_project_mismatch)
         intent = plan_workspace(ctx, spec_dir, _branch_candidates(spec_dir, meta),
-                                meta.branch or ctx.branch, use_worktree=args.worktree)
+                                meta.branch or ctx.branch,
+                                use_worktree=args.worktree or args.worktree_if_unbound)
         meta.extras[PENDING_BINDING] = intent
         atomic_write_json(spec_dir / "meta.json", meta.to_dict())
     finish_workspace(intent, meta, use_worktree=args.worktree)
@@ -1137,7 +1138,12 @@ def _build_parser():
         "--name", required=True, help="Spec name",
     )
     p_precheck.add_argument("--json", action="store_true", help="Report apply paths as JSON")
-    p_precheck.add_argument("--worktree", action="store_true", help="Bind a dedicated Git worktree")
+    workspace = p_precheck.add_mutually_exclusive_group()
+    workspace.add_argument("--worktree", action="store_true", help="Bind a dedicated Git worktree")
+    workspace.add_argument(
+        "--worktree-if-unbound", action="store_true",
+        help="Bind a dedicated Git worktree only when no execution or binding is recorded",
+    )
     p_precheck.add_argument(
         "--confirm-project-mismatch", action="store_true",
         help="Continue after explicitly confirming the project identity mismatch",

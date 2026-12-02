@@ -134,7 +134,9 @@ def test_binding_retries_in_original_workspace(repo, tmp_path, monkeypatch):
     path = spec / "meta.json"
     atomic_write_json(path, SpecMeta(name="example", branch="main").to_dict())
     ctx = get_project_context(repo)
-    args = SimpleNamespace(worktree=False, confirm_project_mismatch=False)
+    args = SimpleNamespace(
+        worktree=False, worktree_if_unbound=False, confirm_project_mismatch=False,
+    )
 
     def interrupt(*args, **kwargs):
         raise KeyboardInterrupt
@@ -152,6 +154,7 @@ def test_binding_retries_in_original_workspace(repo, tmp_path, monkeypatch):
     with pytest.raises(BindingError, match="pending in-place"):
         _prepare_workspace(spec, saved, other, args)
     args.worktree = False
+    args.worktree_if_unbound = True
     _prepare_workspace(spec, saved, other, args)
     saved = load_meta(spec)
     assert saved.workdir == saved.main_worktree == str(repo)
@@ -185,12 +188,15 @@ def test_bound_branch_mode_ignores_caller_config(repo, tmp_path, managed):
     atomic_write_json(path, SpecMeta(name="example", branch="main").to_dict())
     ctx = get_project_context(repo)
     ctx.config["branch_management"] = managed
-    args = SimpleNamespace(worktree=False, confirm_project_mismatch=False)
+    args = SimpleNamespace(
+        worktree=False, worktree_if_unbound=False, confirm_project_mismatch=False,
+    )
     _prepare_workspace(spec, load_meta(spec), ctx, args)
     original_metadata = path.read_bytes()
     branch = "spex/example" if managed else "main"
 
     caller = SimpleNamespace(top_workdir=tmp_path, config={"branch_management": not managed})
+    args.worktree_if_unbound = True
     for reapply in (_prepare_workspace, _ensure_branch):
         git(repo, "switch", "main")
         if reapply is _prepare_workspace:
@@ -199,6 +205,21 @@ def test_bound_branch_mode_ignores_caller_config(repo, tmp_path, managed):
             reapply(spec, caller)
         assert git(repo, "branch", "--show-current") == branch
         assert path.read_bytes() == original_metadata
+
+
+def test_batch_worktree_option_binds_an_unbound_spec(repo, tmp_path, monkeypatch):
+    from config import get_project_context
+
+    monkeypatch.setattr("worktree.worktree_root", lambda: tmp_path / "worktrees")
+    spec = tmp_path / "new-spec"
+    spec.mkdir()
+    atomic_write_json(spec / "meta.json", SpecMeta(name="example", branch="main").to_dict())
+    args = SimpleNamespace(worktree=False, worktree_if_unbound=True, confirm_project_mismatch=False)
+    _prepare_workspace(spec, load_meta(spec), get_project_context(repo), args)
+    meta = load_meta(spec)
+    assert meta.spex_worktree
+    assert git(meta.spex_worktree, "branch", "--show-current") == meta.spex_branch
+    assert git(repo, "branch", "--show-current") == "main"
 
 
 def test_missing_base_is_rejected_before_git_changes(repo):

@@ -1485,6 +1485,20 @@ class TestSharedSopReferences:
                 "for --must-done before empty-name STOP"
             )
 
+    def test_apply_routes_explicit_workspace_options_before_lookup(self):
+        for path in (APPLY_MD, APPLY_ONE_STEP_MD):
+            text = _read(path)
+            _index(_h2_section(text, "Preconditions"), "Bind and remove `--worktree`")
+            phase1 = _h3_section(text, "Phase 1: Resolve Spec")
+            _index(phase1, '--must-undone --prefer-exact -- "<probe>"')
+            _index(phase1, '--prefer-exact --must-done "$spec_name"')
+        phase2 = _h2_section(_read(APPLY_TASK_PHASES), "Phase 2: Validate Branch")
+        _index(phase2, "`--worktree-if-unbound`")
+        assert _index(phase2, "On explicit approval") < _index(
+            phase2, "`--confirm-project-mismatch`",
+        )
+        _index(phase2, "Confirm separately for each mismatching spec in batch mode")
+
     def test_apply_task_phases_exists_with_core_anchors(self):
         assert APPLY_TASK_PHASES.is_file()
         text = _read(APPLY_TASK_PHASES)
@@ -1626,7 +1640,7 @@ class TestApplyOneStepCompletedSpecAndDedupe:
             _index(phase1, "**STOP**")
             # Full empty-[] rule body appears exactly once per command
             assert text.count("**Empty `[]` handling:**") == 1
-            assert text.count("list --json --must-done") == 1
+            assert text.count("list --json --prefer-exact --must-done") == 1
             # Named recovery must not leave empty-name [] without STOP
             assert phase1.index("empty / missing `$spec_name`") > phase1.index(
                 "--must-done"

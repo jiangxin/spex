@@ -31,7 +31,18 @@ $spex_skill_dir/scripts/spex apply-helper start-session --name "$spec_name"
 $spex_skill_dir/scripts/spex apply-helper precheck --name "$spec_name" --json
 ```
 
-- IF non-zero exit -> STOP (cli-contract)
+- For a named or single-step apply with `--worktree`, include
+  `--worktree` in precheck. For batch apply with `--worktree`, use
+  `--worktree-if-unbound` to keep any existing or pending bindings.
+  Without a worktree option, default to in-place on first apply and
+  reuse the existing mode on subsequent calls.
+- If precheck stops because the project identity was not confirmed,
+  show the diagnostic and ask whether to execute the selected spec in
+  the reported workspace. On explicit approval, repeat precheck in
+  the same directory with the same owner and options, adding
+  `--confirm-project-mismatch`. Stop on refusal or absent approval.
+  Confirm separately for each mismatching spec in batch mode.
+- On any other non-zero exit -> STOP (cli-contract).
 - On success, bind `$spex_root` from JSON `spex_root`. This is the
   absolute path from the caller's configuration after branch setup
   and pre-action, equivalent to the former config Paths output.
