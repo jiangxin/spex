@@ -60,14 +60,24 @@ def bound_git_environment() -> dict[str, str]:
     return {name: value for name, value in os.environ.items() if name not in overrides}
 
 
-def bound_repository_worktree(meta: dict, project) -> Path | None:
+def bound_repository_worktree(meta: dict, project, spec_dir: Path | None = None) -> Path | None:
     """Select the recorded checkout or the invoking checkout for an unbound spec."""
     location = meta.get("spex_worktree") or meta.get("workdir")
     if not project.is_related_to(meta):
         return None
     if not location and not meta.get("workspace_bound") and meta.get("project_name"):
         return project.top_workdir
-    if not isinstance(location, str) or not location:
+    if not location:
+        if any(meta.get(key) for key in (
+            "main_worktree", "remote_url", "workspace_bound", "pending_workspace_binding",
+        )):
+            return None
+        if spec_dir is not None and project.top_workdir is not None:
+            root = project.top_workdir.resolve()
+            if spec_dir.resolve().is_relative_to(root):
+                return root
+        return None
+    if not isinstance(location, str):
         return None
     path = Path(location)
     return path.resolve() if path.is_absolute() else None
@@ -110,7 +120,11 @@ def resolve_repo_reference(
     path, fragment = parse_repo_reference(reference)
     revision = commit_oid if commit_oid is not None else "HEAD"
     if not worktree:
-        raise ArtifactError(f"{reference}: no bound Git checkout")
+        raise ArtifactError(
+            f"{reference}: no bound Git checkout. For a legacy spec in shared or external "
+            "storage without project identity, verify its repository and add project_name "
+            "to meta.json. Include remote_url if available."
+        )
     if commit_oid is not None and not _OID.fullmatch(commit_oid):
         raise ArtifactError(f"{reference}: expected a full Git commit OID, got {commit_oid!r}")
     try:

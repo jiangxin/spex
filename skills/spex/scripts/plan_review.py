@@ -32,7 +32,7 @@ from todo_helper import validate_todo_fields
 
 
 def _validate_plan_references(spec_dir, metadata, artifacts, todos):
-    worktree = bound_repository_worktree(metadata, get_project_context())
+    worktree = bound_repository_worktree(metadata, get_project_context(), spec_dir)
     validate_document_links(spec_dir, artifacts, worktree=worktree)
     validate_task_references(spec_dir, metadata.get("artifacts", []), todos, skip_completed=True)
 

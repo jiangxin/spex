@@ -1051,7 +1051,9 @@ def _post_action(
 
                 artifacts = resolve_artifacts(spec_dir, meta_data.artifacts)
                 validate_artifact_layout(spec_dir, artifacts, meta_data.format)
-                worktree = bound_repository_worktree(meta_data.to_dict(), get_project_context())
+                worktree = bound_repository_worktree(
+                    meta_data.to_dict(), get_project_context(), spec_dir,
+                )
                 validate_document_links(spec_dir, artifacts, worktree=worktree)
         spec_content = read_main_artifact(spec_dir, meta_data.artifacts if meta_data else [])
     except ArtifactError as exc:

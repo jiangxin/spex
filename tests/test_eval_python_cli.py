@@ -107,6 +107,48 @@ def test_unbound_fixture_can_resolve_repository_reference(tmp_path):
 
 
 @pytest.mark.slow
+@pytest.mark.parametrize("case_id, filename", [
+    ("modify", "greet.py"),
+    ("modify-targeted", "test_greet.py"),
+])
+def test_legacy_fixture_publishes_repository_reference(tmp_path, case_id, filename):
+    case, = select_cases(EVAL / "suites", suite="python-cli", case_id=case_id)
+    trial = prepare_trial(REPO, case, parent=tmp_path / "case")
+    spec_dir = trial.repo / ".spex/specs/2000-01-01-00-00-greeting-format"
+    meta_path = spec_dir / "meta.json"
+    meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    for key in ("project_name", "remote_url"):
+        meta.pop(key, None)
+    meta["use_git_worktree"] = False
+    meta_path.write_text(json.dumps(meta), encoding="utf-8")
+    env = dict(trial.env)
+
+    def spex(*args, stdin=""):
+        result = subprocess.run(
+            [str(REPO / "skills/spex/scripts/spex"), *args],
+            input=stdin, cwd=trial.repo, env=env, capture_output=True, text=True, timeout=30,
+        )
+        assert result.returncode == 0, result.stderr
+        return result.stdout
+
+    name = spec_dir.name
+    env["SPEX_SPEC_SESSION"] = json.loads(spex("create-helper", "start-modify", name))["owner"]
+    draft = json.loads(spex(
+        "create-helper", "begin-modify", name, "--staged", "--stdin", stdin="Add a source link.",
+    ))
+    (trial.repo / filename).unlink()
+    with (Path(draft["staging_path"]) / draft["main_path"]).open("a", encoding="utf-8") as spec:
+        spec.write(f"\nSee [{filename}](spex-repo:/{filename}).\n")
+    spex("create-helper", "finalize-modify", name)
+    del env["SPEX_SPEC_SESSION"]
+    spex("prompt", "review-plan", "--stdin", "--", str(spec_dir))
+    published = json.loads(meta_path.read_text(encoding="utf-8"))
+    assert not published.get("workspace_bound")
+    assert not published.get("workdir")
+    assert not published.get("main_worktree")
+
+
+@pytest.mark.slow
 @pytest.mark.parametrize(("case_id", "before", "after"), [
     ("modify-rebuild", ["--prefix", "--suffix", "--separator"],
      ["--repeat", "--line-number"]),

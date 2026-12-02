@@ -1,10 +1,15 @@
 """Verify portable repository references across distinct checkouts and revisions."""
 
 import subprocess
+from types import SimpleNamespace
 
 import pytest
 from archive import move_spec
-from repo_artifacts import parse_repo_reference, resolve_repo_reference
+from repo_artifacts import (
+    bound_repository_worktree,
+    parse_repo_reference,
+    resolve_repo_reference,
+)
 from spec_artifacts import ArtifactError
 
 
@@ -53,6 +58,37 @@ def test_missing_checkout_is_explicit():
         resolve_repo_reference("spex-repo:/file.md", None)
 
 
+def test_legacy_reference_fallback_requires_local_storage(tmp_path):
+    root = tmp_path / "repo"
+    root.mkdir()
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    linked = root / "linked"
+    linked.symlink_to(shared, target_is_directory=True)
+    project = SimpleNamespace(
+        top_workdir=root, is_related_to=lambda meta: not meta.get("project_name"),
+    )
+    local = root / ".spex/specs/legacy"
+    assert bound_repository_worktree({"name": "legacy"}, project, local) == root.resolve()
+    for external in (shared / "legacy", linked / "legacy"):
+        assert bound_repository_worktree({}, project, external) is None
+    missing_checkout = tmp_path / "removed-checkout"
+    assert bound_repository_worktree(
+        {"workdir": str(missing_checkout)}, project, local,
+    ) == missing_checkout.resolve()
+    for meta in (
+        {"main_worktree": str(root)},
+        {"workdir": "invalid-relative-path"},
+        {"remote_url": "https://example.invalid/team/repo"},
+        {"project_name": "other"},
+        {"workspace_bound": True},
+        {"pending_workspace_binding": {"workdir": str(root)}},
+    ):
+        assert bound_repository_worktree(meta, project, local) is None
+    project.top_workdir = None
+    assert bound_repository_worktree({}, project, local) is None
+
+
 @pytest.mark.slow
 def test_reference_ignores_inherited_git_location(tmp_path, repo, monkeypatch):
     other = tmp_path / "other"
@@ -99,8 +135,12 @@ def test_reference_reads_pinned_objects_and_rejects_non_files(repo):
     for path in ("shortcut.md", "docs"):
         with pytest.raises(ArtifactError, match="not a regular file"):
             resolve_repo_reference(f"spex-repo:/{path}", repo)
+    legacy_checkout = bound_repository_worktree(
+        {}, SimpleNamespace(top_workdir=repo, is_related_to=lambda _meta: True),
+        repo / ".spex/specs/legacy",
+    )
     with pytest.raises(ArtifactError, match="uncommitted.md.*missing from commit"):
-        resolve_repo_reference("spex-repo:/uncommitted.md", repo)
+        resolve_repo_reference("spex-repo:/uncommitted.md", legacy_checkout)
     with pytest.raises(ArtifactError, match=f"{'a' * 40}"):
         resolve_repo_reference(uri, repo, commit_oid="a" * 40)
     with pytest.raises(ArtifactError, match="not a Git worktree root"):
