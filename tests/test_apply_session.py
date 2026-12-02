@@ -272,8 +272,8 @@ def test_apply_records_intent_before_git_and_retries_unchanged_head(
     head = _git(repo, "rev-parse", "HEAD")
     assert result["commit_oid"] == head
     assert _git(repo, "rev-parse", "HEAD^") == base
-    assert before["commit_intent"]["marker"] in _git(repo, "log", "-1", "--format=%B")
-    assert before["owner"] not in _git(repo, "log", "-1", "--format=%B")
+    assert _git(repo, "log", "-1", "--format=%B") == "feat: apply changes"
+    assert before["commit_intent"]["reflog_action"] in _git(repo, "reflog", "-1", "--format=%gs")
     assert read_session(bundle)["commit_intent"]["committed_head"] == head
     assert _git(repo, "log", "-1", "--format=%an <%ae>") == "Apply Test <test@example.invalid>"
 
@@ -391,6 +391,11 @@ def test_resume_recovers_commit_and_never_creates_a_second_one(
 @pytest.mark.slow
 def test_resume_rejects_commit_not_matched_to_intent(bundle, monkeypatch, owned_checkout):
     repo = owned_checkout
+    active = read_session(bundle)
+    update_session(bundle, active["owner"], commit_intent={
+        "tree": _git(repo, "write-tree"),
+        "reflog_action": f"spex apply {active['session_id']}/1",
+    })
     _git(repo, "commit", "-m", "unrelated commit")
     before = read_session(bundle)
     monkeypatch.delenv(SESSION_ENV)
@@ -398,6 +403,21 @@ def test_resume_rejects_commit_not_matched_to_intent(bundle, monkeypatch, owned_
         apply_helper.main(["resume", "example", "--confirm-stopped"])
     assert read_session(bundle) == before
     assert not json.loads((bundle / "todo.json").read_text())[0]["commit_title"]
+
+
+@pytest.mark.slow
+def test_resume_accepts_legacy_commit_trailer(bundle, capsys, monkeypatch, owned_checkout):
+    repo = owned_checkout
+    active = read_session(bundle)
+    marker = f"Spex-Apply-Task: {active['session_id']}/1"
+    update_session(bundle, active["owner"], commit_intent={
+        "tree": _git(repo, "write-tree"),
+        "marker": marker,
+    })
+    _git(repo, "commit", "-m", "feat: complete legacy task", "-m", marker)
+    monkeypatch.delenv(SESSION_ENV)
+    apply_helper.main(["resume", "example", "--confirm-stopped"])
+    assert json.loads(capsys.readouterr().out)["resume_phase"] == "review"
 
 
 @pytest.fixture

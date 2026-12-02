@@ -13,11 +13,17 @@ from repo_artifacts import bound_git_environment
 from spec_session import update_session
 
 TRAILER = "Spex-Apply-Task: "
+REFLOG_ACTION = "spex apply "
 
 
-def _git(cwd, *args, message=None):
+def _git(cwd, *args, message=None, reflog_action=None):
+    command = ["git", "--no-replace-objects"]
+    env = bound_git_environment()
+    if reflog_action is not None:
+        command.extend(["-c", "core.logAllRefUpdates=true"])
+        env["GIT_REFLOG_ACTION"] = reflog_action
     result = subprocess.run(
-        ["git", "--no-replace-objects", *args], cwd=cwd, env=bound_git_environment(),
+        [*command, *args], cwd=cwd, env=env,
         input=message, text=True, capture_output=True,
     )
     if result.returncode:
@@ -104,13 +110,25 @@ def verify_committed_intent(cwd, active, head):
     intent = active.get("commit_intent") or {}
     parts = _git(cwd, "show", "-s", "--format=%H%x00%P%x00%T%x00%h: %s%x00%B", head).split("\0")
     oid, parents, tree, title, message = parts
-    marker = intent.get("marker")
-    expected = f"{TRAILER}{active.get('session_id')}/{active.get('task_id')}"
     if (oid != (intent.get("committed_head") or head) or parents != active["git"]["base_head"]
-            or tree != intent.get("tree") or marker != expected
-            or message.splitlines().count(marker) != 1):
+            or tree != intent.get("tree") or not _matches_commit_record(cwd, active, oid, message)):
         raise ValueError(f"cannot verify apply commit {head} against durable intent")
     return title
+
+
+def _matches_commit_record(cwd, active, oid, message):
+    intent = active["commit_intent"]
+    task = f"{active['session_id']}/{active['task_id']}"
+    if "marker" in intent:
+        marker = f"{TRAILER}{task}"
+        return intent["marker"] == marker and message.splitlines().count(marker) == 1
+    action = f"{REFLOG_ACTION}{task}"
+    if intent.get("reflog_action") != action:
+        return False
+    if intent.get("committed_head") == oid:
+        return True
+    reflog = _git(cwd, "reflog", "show", "--format=%H%x09%gs", "HEAD")
+    return any(line.startswith(f"{oid}\t{action}: ") for line in reflog.splitlines())
 
 
 def commit_task(spec_dir, active, task_id, message):
@@ -134,14 +152,16 @@ def commit_task(spec_dir, active, task_id, message):
     session_id = active.get("session_id")
     if not session_id:
         raise ValueError("apply session lacks a public commit identifier")
-    marker = f"{TRAILER}{session_id}/{task_id}"
-    intent = {"marker": marker, "tree": _git(cwd, "write-tree"), "head_history": history}
+    action = f"{REFLOG_ACTION}{session_id}/{task_id}"
+    intent = {"reflog_action": action, "tree": _git(cwd, "write-tree"), "head_history": history}
     active = update_session(spec_dir, active["owner"], commit_intent=intent)
     meta = load_meta(spec_dir)
     identity = []
     if meta and meta.user_name and meta.user_email:
         identity = ["-c", f"user.name={meta.user_name}", "-c", f"user.email={meta.user_email}"]
-    output = _git(cwd, *identity, "commit", "-F-", message=f"{message.rstrip()}\n\n{marker}\n")
+    output = _git(
+        cwd, *identity, "commit", "-F-", message=f"{message.rstrip()}\n", reflog_action=action,
+    )
     if output:
         print(output, file=sys.stderr)
     _, head = verify_checkout(spec_dir, active)
