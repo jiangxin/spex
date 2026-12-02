@@ -54,7 +54,7 @@ _SPEC_META_FIELD_ORDER = [
     "name", "workdir", "main_worktree", "remote_url", "branch",
     "user_name", "user_email", "created_at", "prompts", "description",
     "spex_branch", "use_git_worktree", "spex_worktree", "task_mode", "version", "artifacts",
-    "multi_spec",
+    "multi_spec", "format",
 ]
 
 
@@ -80,6 +80,7 @@ class SpecMeta:
     version: int = 1
     artifacts: list = field(default_factory=list)
     multi_spec: bool | None = None
+    format: int | None = None
 
     def __post_init__(self):
         validate_task_mode(self.task_mode)
@@ -111,7 +112,7 @@ class SpecMeta:
                 continue
             if key == "artifacts" and value == []:
                 continue
-            if key == "multi_spec" and value is None:
+            if key in ("multi_spec", "format") and value is None:
                 continue
             result[key] = value
         result.update(self.extras)

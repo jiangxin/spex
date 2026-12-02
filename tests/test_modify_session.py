@@ -661,7 +661,7 @@ def test_stage_prepare_rejects_symlinked_assets(spec_dir, owned_modify, monkeypa
     assets = spec_dir / "assets"
     assets.mkdir(exist_ok=True)
     (assets / "alias.png").symlink_to(spec_dir / "spec.md")
-    with pytest.raises(SystemExit, match="invalid asset file"):
+    with pytest.raises(SystemExit, match="expected a regular file or directory"):
         create_helper.main(["begin-modify", "example", "--staged"])
     active = read_session(spec_dir)
     assert not modify_stage.stage_root(spec_dir, active).exists()

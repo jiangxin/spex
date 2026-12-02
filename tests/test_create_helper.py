@@ -734,6 +734,7 @@ def test_prepare_binds_mode_before_artifact_registration(
     original = path.read_bytes()
     meta = json.loads(original)
     assert result["multi_spec"] is meta["multi_spec"] is bool(configured)
+    assert meta.get("format") == (1 if configured else None)
     default = asdict(DEFAULT_MAIN)
     assert meta["artifacts"] == [default]
     assert create_helper.is_incomplete_spec_stub(spec)
@@ -758,8 +759,21 @@ def test_prepare_binds_mode_before_artifact_registration(
         (spec / "spec.md").write_text("[Guide](design/guide.md#start)", encoding="utf-8")
         register([default, supporting])
         assert json.loads(path.read_text()) == {**meta, "artifacts": [default, supporting]}
-        register([alternative])
-        assert json.loads(path.read_text()) == {**meta, "artifacts": [alternative]}
+        registered = path.read_bytes()
+        with pytest.raises(SystemExit, match="Main artifact must be spec.md"):
+            register([alternative])
+        outside = {**supporting, "path": "outside.md"}
+        (spec / "outside.md").write_text("# Outside", encoding="utf-8")
+        with pytest.raises(SystemExit, match="Supporting artifact must be under design/"):
+            register([default, supporting, outside])
+        with pytest.raises(SystemExit, match="unregistered design files: design/guide.md"):
+            register([default])
+        with pytest.raises(SystemExit, match="design/missing.md"):
+            register([default, supporting, {**supporting, "path": "design/missing.md"}])
+        (spec / "design/attachment.txt").write_text("Attachment", encoding="utf-8")
+        with pytest.raises(SystemExit, match="only Markdown belongs in design/"):
+            register([default, supporting])
+        assert path.read_bytes() == registered
     else:
         with pytest.raises(SystemExit, match="multi_spec=false"):
             register([alternative])

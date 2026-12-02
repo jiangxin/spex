@@ -16,9 +16,11 @@ from spec_artifacts import (
     MODIFY_STAGE_PREFIX,
     TODO_FILE,
     TODO_LOCK,
+    bundle_directory_files,
     is_reserved_bundle_path,
     locate_bundle_file,
     resolve_artifacts,
+    validate_artifact_layout,
 )
 from spec_session import SessionError
 
@@ -33,31 +35,26 @@ def stage_root(spec_dir: Path, active: dict) -> Path:
     return root
 
 
-def _asset_names(spec_dir):
-    assets = spec_dir / ASSETS_DIR
-    if not (assets.exists() or assets.is_symlink()):
-        return ()
-    if assets.is_symlink() or not assets.is_dir():
-        raise ValueError(f"expected a regular assets directory: {assets}")
-    result = []
-    for path in sorted(assets.rglob("*")):
-        if path.is_symlink() or not (path.is_file() or path.is_dir()):
-            raise ValueError(f"invalid asset file: {path}")
-        if path.is_file():
-            name = path.relative_to(spec_dir).as_posix()
-            name.encode("utf-8")
-            if is_reserved_bundle_path(PurePosixPath(name), allow_assets=True):
-                raise ValueError(f"reserved asset path: {path}")
-            result.append(name)
-    return tuple(result)
+def _asset_names(spec_dir, *, allow_reserved):
+    for path in sorted(bundle_directory_files(spec_dir / ASSETS_DIR)):
+        name = path.relative_to(spec_dir).as_posix()
+        name.encode("utf-8")
+        if not allow_reserved and is_reserved_bundle_path(PurePosixPath(name), allow_assets=True):
+            raise ValueError(f"reserved asset path: {path}")
+        yield name
 
 
-def bundle_files(spec_dir: Path) -> tuple[str, ...]:
+def bundle_files(spec_dir: Path, *, allow_legacy_reserved_assets=False) -> tuple[str, ...]:
     """List managed regular files after checking document and asset paths."""
     meta = read_bundle_metadata(spec_dir)
     artifacts = resolve_artifacts(spec_dir, meta.get("artifacts", []))
+    format_version = meta.get("format")
+    validate_artifact_layout(spec_dir, artifacts, format_version)
     locate_bundle_file(spec_dir, PurePosixPath(TODO_FILE))
-    return META_FILE, TODO_FILE, *(item.path for item in artifacts), *_asset_names(spec_dir)
+    assets = _asset_names(
+        spec_dir, allow_reserved=allow_legacy_reserved_assets and format_version is None,
+    )
+    return META_FILE, TODO_FILE, *(item.path for item in artifacts), *assets
 
 
 def read_bundle_metadata(spec_dir):
@@ -136,6 +133,7 @@ def replace_manifest(candidate: Path, manifest: list) -> None:
 
     artifacts = resolve_artifacts(candidate, manifest)
     meta = read_bundle_metadata(candidate)
+    validate_artifact_layout(candidate, artifacts, meta.get("format"))
     meta["artifacts"] = [asdict(item) for item in artifacts]
     atomic_write_json(candidate / META_FILE, meta)
 

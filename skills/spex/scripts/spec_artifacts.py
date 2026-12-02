@@ -11,6 +11,8 @@ META_FILE = "meta.json"
 CREATE_PENDING = "create-pending.json"
 EXECUTIONS_DIR = ".executions"
 ASSETS_DIR = "assets"
+DESIGN_DIR = "design"
+DESIGN_FORMAT = 1
 TODO_FILE = "todo.json"
 TODO_LOCK = f"{TODO_FILE}.lock"
 MODIFY_PENDING = "modify-pending.json"
@@ -161,3 +163,58 @@ def read_main_artifact(spec_dir: Path, manifest: list) -> str | None:
         if manifest == [] and isinstance(exc.__cause__, FileNotFoundError):
             return None
         raise
+
+
+def bundle_directory_files(directory: Path):
+    """Enumerate regular files without skipping unreadable directories or symlinks."""
+    try:
+        info = directory.lstat()
+    except FileNotFoundError:
+        return
+    if not stat.S_ISDIR(info.st_mode):
+        raise ArtifactError(f"{directory}: expected a regular directory")
+    pending = [directory]
+    while pending:
+        for path in sorted(pending.pop().iterdir()):
+            mode = path.lstat().st_mode
+            if stat.S_ISDIR(mode):
+                pending.append(path)
+            elif stat.S_ISREG(mode):
+                yield path
+            else:
+                raise ArtifactError(f"{path}: expected a regular file or directory")
+
+
+def validate_artifact_layout(
+    spec_dir: Path, artifacts: tuple[Artifact, ...], format_version,
+) -> None:
+    """Require every file in the fixed design directory to be registered."""
+    if format_version is None:
+        return
+    if type(format_version) is not int or format_version != DESIGN_FORMAT:
+        raise ArtifactError(f"Unsupported spec format: {format_version!r}")
+    if artifacts[0].path != DEFAULT_MAIN.path:
+        raise ArtifactError(
+            f"Main artifact must be {DEFAULT_MAIN.path} for format {format_version}"
+        )
+    registered = {item.path for item in artifacts[1:]}
+    for name in sorted(registered):
+        if not name.startswith(f"{DESIGN_DIR}/"):
+            raise ArtifactError(f"Supporting artifact must be under {DESIGN_DIR}/: {name}")
+    actual = set()
+    for path in bundle_directory_files(spec_dir / DESIGN_DIR):
+        name = path.relative_to(spec_dir).as_posix()
+        if path.suffix != ".md":
+            raise ArtifactError(
+                f"{name}: only Markdown belongs in {DESIGN_DIR}/. "
+                f"Use {ASSETS_DIR}/ for attachments."
+            )
+        actual.add(name)
+    if actual != registered:
+        issues = (
+            ("unregistered design files", actual - registered),
+            ("missing registered design files", registered - actual),
+        )
+        raise ArtifactError(". ".join(
+            f"{label}: {', '.join(sorted(paths))}" for label, paths in issues if paths
+        ))

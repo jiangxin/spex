@@ -83,8 +83,8 @@ def _add_images_only(meta, images, meta_path):
 
 def _set_key(meta, key, value, meta_path, images=None, *, display=True):
     """Set a key in SpecMeta and write back."""
-    if key == "multi_spec":
-        raise ValueError("multi_spec is fixed when the specification is created")
+    if key in ("multi_spec", "format"):
+        raise ValueError(f"{key} is fixed when the specification is created")
     if key == "prompts":
         from common import local_iso_timestamp
         if not isinstance(meta.prompts, list):

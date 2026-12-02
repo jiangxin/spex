@@ -73,6 +73,14 @@ Creation saves the effective `multi_spec` value in `meta.json`. Use the
 specification's registered artifacts for subsequent operations. Changes
 to `.spex.toml` affect new specifications only.
 
+New specifications created with `multi_spec=true` record
+`"format": 1` in their metadata. Keep the main document at `spec.md`,
+place supporting Markdown under `design/`, and place attachments under
+`assets/`. Both directories may contain subdirectories. Register every
+file under `design/`. Registration and publication enforce this layout
+even when version saving is disabled. Specs without a format version
+continue to use their registered paths.
+
 Put a stable explicit ID before each referenced heading, for example
 `<a id="backfill"></a>`. Use lowercase ASCII IDs with an initial letter
 and optional subsequent digits and hyphens. Link from one document to
@@ -111,6 +119,10 @@ and links before handing off the plan.
   files. With `save_spec_versions` enabled (the default), it verifies the
   atomically installed snapshot before returning success. The snapshot is
   stored at `versions/1/` for create or the new version number for modify.
+  The snapshot keeps the original paths of the metadata, tasks, registered
+  Markdown, and every regular file under `assets/`, including unlinked
+  attachments. The publication helper verifies paths and contents before
+  installing the numbered directory.
   Recovery uses the recorded setting. A post-action
   hook is notification only. Report its warnings without blocking
   publication. Recovery skips notification.

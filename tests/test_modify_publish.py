@@ -12,7 +12,7 @@ from common import SpecMeta
 from config import ProjectContext
 from modify_publish import prepare_publication
 from modify_stage import bundle_files, fingerprint, materialize
-from spec_artifacts import DEFAULT_MAIN, ArtifactError
+from spec_artifacts import DEFAULT_MAIN, DESIGN_FORMAT, ArtifactError
 from spec_session import SESSION_ENV, read_session, start_session, update_session
 
 
@@ -270,6 +270,50 @@ def test_recover_after_publication_boundary(owned_draft, monkeypatch, save_versi
     settings["save_spec_versions"] = not save_versions
     create_helper.main(["resume-modify", live.name])
     assert target.exists() is save_versions
+    assert read_session(live) is None
+
+
+@pytest.mark.parametrize("failure", ["omitted", "corrupted"])
+def test_resume_publication_after_invalid_snapshot_copy(draft, monkeypatch, failure):
+    import create_helper
+    import published_revision
+
+    live, stage = draft
+    meta_path = live / "meta.json"
+    metadata = json.loads(meta_path.read_text())
+    metadata["format"] = DESIGN_FORMAT
+    meta_path.write_text(json.dumps(metadata))
+    attachment = live / "assets/nested/input.bin"
+    attachment.parent.mkdir(parents=True)
+    attachment.write_bytes(b"unlinked attachment")
+    _, record = stage()
+    owner = record["owner"]
+    update_session(
+        live, owner, staged=True, baseline_files=record["baseline_files"], pre_action="not_needed",
+    )
+    monkeypatch.setenv(SESSION_ENV, owner)
+    monkeypatch.setattr(create_helper, "_modify_spec_dir", lambda _name: live)
+    monkeypatch.setattr(create_helper, "resolve_spec_dir", lambda _name, **_: live)
+    monkeypatch.setattr(modify_publish, "load_config", lambda: {"save_spec_versions": True})
+    copyfile = published_revision.shutil.copyfile
+    staged_attachment = live / "versions/.publish-2" / attachment.relative_to(live)
+
+    def bad_copy(source, destination, *args, **kwargs):
+        if source == attachment and destination == staged_attachment:
+            if failure == "corrupted":
+                destination.write_bytes(b"corrupted attachment")
+            return destination
+        return copyfile(source, destination, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(published_revision.shutil, "copyfile", bad_copy)
+        with pytest.raises(SystemExit, match="input.bin|Revision files do not match"):
+            create_helper.main(["finalize-modify", live.name])
+    revision = live / "versions/2"
+    assert not revision.exists()
+    assert read_session(live)["phase"] == "publish-commit"
+    create_helper.main(["resume-modify", live.name])
+    assert (revision / attachment.relative_to(live)).read_bytes() == b"unlinked attachment"
     assert read_session(live) is None
 
 

@@ -107,13 +107,16 @@ def test_create_and_modify_deliver_a_plan_without_original_sources(
 
     (live / "assets").mkdir()
     (live / "assets/flow.png").write_bytes(IMAGE)
+    unlinked = Path("assets/archive/input.bin")
+    (live / unlinked).parent.mkdir()
+    (live / unlinked).write_bytes(b"original input")
     main = live / "spec.md"
-    document = "design/data.md" if multi_spec else "spec.md"
+    document = "design/data/migration.md" if multi_spec else "spec.md"
     design = live / document
-    image = "../assets/flow.png" if multi_spec else "assets/flow.png"
+    image = "../../assets/flow.png" if multi_spec else "assets/flow.png"
     if multi_spec:
-        design.parent.mkdir()
-        main.write_text("# Portable backfill\n[Design](design/data.md#backfill).\n")
+        design.parent.mkdir(parents=True)
+        main.write_text(f"# Portable backfill\n[Design]({document}#backfill).\n")
     baseline = (
         ("" if multi_spec else "# Portable backfill\n\n") +
         '<a id="backfill"></a>\n## Backfill\n'
@@ -147,12 +150,23 @@ def test_create_and_modify_deliver_a_plan_without_original_sources(
         "todo-helper", "append", name, "--step-name", "Backfill a batch", "--details",
         f"[Backfill]({document}#backfill). Verify replay preserves completed rows.",
     )
-    run("create-helper", "finalize", name)
     history = live / "versions"
+    if multi_spec:
+        late_file = live / "design/unregistered.md"
+        late_file.write_text("# Unregistered draft")
+        failed = run("create-helper", "finalize", name, check=False)
+        assert failed.returncode == 1 and "unregistered design files" in failed.stderr
+        assert (live / "todo.json.lock").exists() and not history.exists()
+        late_file.unlink()
+    run("create-helper", "finalize", name)
     initial = _files(history / "1")
     if save_versions:
+        expected_paths = {Path(path) for path in ("meta.json", "todo.json", "spec.md", document)}
+        assert set(initial) == expected_paths | {Path("assets/flow.png"), unlinked}
+        assert all((live / path).read_bytes() == content for path, content in initial.items())
         assert initial[Path(document)] == baseline.encode()
         assert initial[Path("assets/flow.png")] == IMAGE
+        assert initial[unlinked] == b"original input"
     else:
         assert not history.exists()
 
@@ -189,10 +203,25 @@ def test_create_and_modify_deliver_a_plan_without_original_sources(
         "todo-helper", "edit", name, "--id", "1", "--details",
         f"[Backfill]({document}#backfill). Verify failure and checkpoint recovery.",
     )
+    (candidate / unlinked).write_bytes(b"updated input")
+    if multi_spec:
+        late_file = candidate / "design/unregistered.md"
+        late_file.write_text("# Unregistered draft")
+        failed = run(
+            "create-helper", "stage-artifacts", name, "--stdin",
+            text=json.dumps(manifest), check=False,
+        )
+        assert failed.returncode == 1 and "unregistered design files" in failed.stderr
+        failed = run("create-helper", "finalize-modify", name, check=False)
+        assert failed.returncode == 1 and "unregistered design files" in failed.stderr
+        assert (live / unlinked).read_bytes() == b"original input"
+        assert not (history / "2").exists()
+        late_file.unlink()
     run("create-helper", "finalize-modify", name)
     monkeypatch.delenv(SESSION_ENV)
     published = json.loads((live / "meta.json").read_text())
     assert published["multi_spec"] is multi_spec
+    assert published.get("format") == (1 if multi_spec else None)
     assert published["artifacts"] == manifest["artifacts"]
     if save_versions:
         assert _files(history / "1") == initial
@@ -200,6 +229,7 @@ def test_create_and_modify_deliver_a_plan_without_original_sources(
         assert set(current) == set(initial)
         assert all((live / path).read_bytes() == content for path, content in current.items())
         assert current[Path(document)] != initial[Path(document)]
+        assert current[unlinked] == b"updated input"
     else:
         assert not history.exists()
 

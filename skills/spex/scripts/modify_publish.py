@@ -48,7 +48,7 @@ from todo_helper import validate_todo
 _BOUND_METADATA = (
     "name", "workdir", "main_worktree", "remote_url", "branch", "spex_branch",
     "spex_worktree", "task_mode", "multi_spec", "use_git_worktree", "created_at",
-    "execution_bindings",
+    "execution_bindings", "format",
 )
 
 

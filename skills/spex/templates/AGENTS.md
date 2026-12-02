@@ -140,6 +140,13 @@ point. Edit the copy in `templates/` to activate the override. Spex skips
 syncing built-in examples. Existing custom `spec-template.md` files
 continue to serve as software skeletons.
 
+For spec format 1, choose supporting Markdown filenames within
+`design/` and register every file written there. Use `assets/` for local
+attachments. See the shared [specification coverage rules][coverage]
+for when this layout applies.
+
+[coverage]: ../references/plan-command-common.md#specification-coverage
+
 For `create-todo`, `spec_content` contains the registered main document.
 Use the optional `artifact_index` and `artifact_context` variables for
 supporting paths and content. The renderer appends that data when a

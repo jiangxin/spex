@@ -29,6 +29,7 @@ from common import (
 from repo_artifacts import bound_git_environment, bound_repository_worktree, pin_repository_head
 from spec_artifacts import (
     DEFAULT_MAIN,
+    DESIGN_FORMAT,
     META_FILE,
     TODO_FILE,
     TODO_LOCK,
@@ -36,6 +37,7 @@ from spec_artifacts import (
     manifest_entries,
     read_main_artifact,
     resolve_artifacts,
+    validate_artifact_layout,
 )
 from spec_session import (
     finish_session,
@@ -521,6 +523,7 @@ def _write_meta(spec_dir, ctx, prompt, timestamp, description="", *, task_mode=S
         task_mode=task_mode,
         artifacts=[asdict(DEFAULT_MAIN)],
         multi_spec=multi_spec,
+        format=DESIGN_FORMAT if multi_spec else None,
     )
     meta_path = Path(spec_dir) / "meta.json"
     atomic_write_json(meta_path, meta.to_dict())
@@ -932,6 +935,7 @@ def _register_artifacts(spec_dir):
         artifacts = resolve_artifacts(spec_dir, _read_manifest())
         if not multi_spec and artifacts != (DEFAULT_MAIN,):
             raise ValueError("multi_spec=false allows only the default spec.md main document")
+        validate_artifact_layout(spec_dir, artifacts, data.get("format"))
         worktree = ctx.top_workdir if data.get("workdir") else None
         validate_document_links(spec_dir, artifacts, worktree=worktree)
         atomic_write_json(meta_path, {**data, "artifacts": [asdict(item) for item in artifacts]})
@@ -972,6 +976,13 @@ def _post_action(
             from artifact_context import validate_task_references
 
             validate_task_references(spec_dir, meta_data.artifacts if meta_data else [], data)
+            if meta_data and meta_data.format is not None:
+                from artifact_links import validate_document_links
+
+                artifacts = resolve_artifacts(spec_dir, meta_data.artifacts)
+                validate_artifact_layout(spec_dir, artifacts, meta_data.format)
+                worktree = bound_repository_worktree(meta_data.to_dict(), get_project_context())
+                validate_document_links(spec_dir, artifacts, worktree=worktree)
         spec_content = read_main_artifact(spec_dir, meta_data.artifacts if meta_data else [])
     except ArtifactError as exc:
         sys.exit(str(exc))

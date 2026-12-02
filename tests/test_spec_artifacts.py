@@ -9,7 +9,13 @@ import pytest
 from archive import move_spec
 from common import Spec, get_spec_description, load_meta
 from create_helper import cli_post_action, is_incomplete_spec_dir
-from spec_artifacts import DEFAULT_MAIN, ArtifactError, resolve_artifacts
+from spec_artifacts import DEFAULT_MAIN, ArtifactError, resolve_artifacts, validate_artifact_layout
+
+
+@pytest.mark.parametrize("format_version", [0, 2, True, 1.0, "1"])
+def test_rejects_unsupported_spec_formats(tmp_path, format_version):
+    with pytest.raises(ArtifactError, match="Unsupported spec format"):
+        validate_artifact_layout(tmp_path, (DEFAULT_MAIN,), format_version)
 
 
 @pytest.mark.parametrize("legacy", [{}, {"artifacts": []}, {
