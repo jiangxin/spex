@@ -1498,6 +1498,33 @@ class TestIsRelatedTo:
         topic_dict = {"workdir": "", "main_worktree": ""}
         assert ctx.is_related_to(topic_dict) is True
 
+    def test_unbound_project_name_and_remote(self, tmp_path, monkeypatch):
+        ctx = self._make_ctx(top_workdir=tmp_path, main_worktree=tmp_path)
+        ctx.project_name = "team/repo"
+        calls = []
+
+        def get_urls(context):
+            calls.append(context)
+            return ["https://host/fork/team/repo.git", "git@host:upstream/team/repo.git"]
+
+        monkeypatch.setattr("config.project_remote_urls", get_urls)
+        meta = {"project_name": "team/repo", "remote_url": "https://host/upstream/team/repo"}
+        assert ctx.is_related_to({"project_name": "team/repo", "remote_url": ""})
+        assert not calls
+        assert ctx.is_related_to(meta)
+        assert not ctx.is_related_to({**meta, "remote_url": "https://host/other/team/repo"})
+        assert not ctx.is_related_to({**meta, "project_name": "other/repo"})
+        assert ctx.is_related_to({"name": "legacy-spec", "remote_url": meta["remote_url"]})
+        assert calls == [ctx]
+
+    def test_bound_workspace_takes_precedence_over_identity(self, tmp_path):
+        ctx = self._make_ctx(top_workdir=tmp_path, main_worktree=tmp_path)
+        ctx.project_name = "team/repo"
+        assert ctx.is_related_to({"project_name": "old/name", "workdir": str(tmp_path)})
+        assert not ctx.is_related_to({
+            "project_name": "team/repo", "workdir": str(tmp_path / "other"),
+        })
+
     def test_accepts_dict(self, tmp_path):
         """Accepts a dict (like load_meta().to_dict() result)."""
         ctx = self._make_ctx(top_workdir=tmp_path, main_worktree=tmp_path)

@@ -7,6 +7,7 @@ import os
 import re
 import subprocess
 from dataclasses import dataclass, field
+from functools import cached_property
 from pathlib import Path
 from typing import TypedDict
 from urllib.parse import urlsplit
@@ -80,40 +81,29 @@ class _ProjectLocation:
         if self.top_workdir is None and self.main_worktree is None:
             return True
 
-        # Extract workdir and main_worktree from the spec parameter
         if isinstance(spec, Path):
-            meta = load_meta(spec)
-            if meta is None:
+            spec = load_meta(spec)
+            if spec is None:
                 return True
-            spec_workdir = meta.workdir
-            spec_main_worktree = meta.main_worktree
         elif hasattr(spec, "meta"):
-            # Spec instance with .meta attribute
-            spec_workdir = spec.meta.workdir
-            spec_main_worktree = spec.meta.main_worktree
-        elif isinstance(spec, dict):
-            spec_workdir = spec.get("workdir", "")
-            spec_main_worktree = spec.get("main_worktree", "")
-        else:
-            # Assume object with .workdir and .main_worktree attributes
-            spec_workdir = getattr(spec, "workdir", "")
-            spec_main_worktree = getattr(spec, "main_worktree", "")
+            spec = spec.meta
 
-        # No workdir record means matches any project
-        if not spec_workdir:
+        def field_value(key):
+            return spec.get(key, "") if isinstance(spec, dict) else getattr(spec, key, "")
+
+        workdir, main = field_value("workdir"), field_value("main_worktree")
+        if workdir or main:
+            return bool(
+                (workdir and self.top_workdir and same_path(self.top_workdir, workdir))
+                or (main and self.main_worktree and same_path(self.main_worktree, main))
+            )
+        name, remote = field_value("project_name"), field_value("remote_url")
+        if not (name or remote):
             return True
-
-        # Compare top_workdir
-        if self.top_workdir is not None and spec_workdir:
-            if same_path(str(self.top_workdir), spec_workdir):
-                return True
-
-        # Compare main_worktree
-        if self.main_worktree is not None and spec_main_worktree:
-            if same_path(str(self.main_worktree), spec_main_worktree):
-                return True
-
-        return False
+        ctx = self if isinstance(self, ProjectContext) else get_project_context(self.cwd)
+        return (not name or name == ctx.project_name) and (
+            not remote or any(remote_matches(remote, url) for url in ctx.discovery_remote_urls)
+        )
 
 
 @dataclass
@@ -139,6 +129,11 @@ class ProjectContext(_ProjectLocation):
     spex_root: str = ""
     spex_roots: list[str] = field(default_factory=list)
     project_name: str = ""
+
+    @cached_property
+    def discovery_remote_urls(self) -> tuple[str, ...]:
+        """Reuse the remote query across project-scoped spec lookups."""
+        return tuple(project_remote_urls(self))
 
 
 _SENTINEL = object()
