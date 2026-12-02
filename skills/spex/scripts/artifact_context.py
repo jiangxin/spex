@@ -80,26 +80,13 @@ def _reference_content(spec_dir, artifacts, references, source):
             raise ArtifactError(f"{source}: {reference!r}: {exc}") from exc
 
 
-def task_design_sections(spec_dir, artifacts, details, *, source):
-    """Return the original paths and bodies in the task's reference scope."""
-    references = task_artifact_references(spec_dir, artifacts, details, source=source)
-    if not references:
-        return tuple((item.path, "", read_artifact(spec_dir, item)) for item in artifacts)
-    return tuple(
-        (path, fragment, body)
-        for (path, fragment, _), (_, body) in zip(
-            references, _reference_content(spec_dir, artifacts, references, source),
-        )
-    )
-
-
 def validate_task_references(
-    spec_dir: Path, manifest: list, tasks: list[dict], *, current_only: bool = False,
+    spec_dir: Path, manifest: list, tasks: list[dict], *, skip_completed: bool = False,
 ) -> None:
     """Verify every referenced section before a task plan is persisted."""
     artifacts = manifest_entries(manifest)
     for index, task in enumerate(tasks, 1):
-        if current_only and (task.get("completed_at") or task.get("commit_title")):
+        if skip_completed and task.get("completed_at"):
             continue
         source = f"step-{index}/{len(tasks)}"
         validate_task_reference(spec_dir, artifacts, task, source=source)
@@ -162,12 +149,6 @@ def _context_blocks(content):
         yield label, (len(full.encode("utf-8")), full), (len(omission.encode("utf-8")), omission)
 
 
-def _repository_target(reference, worktree, oid, require_pin):
-    if require_pin and not oid:
-        raise ArtifactError(f"{reference}: historical snapshot has no pinned Git commit")
-    return resolve_repo_reference(reference, worktree, commit_oid=oid)
-
-
 def _repository_text(target, reference):
     try:
         text = target.content.decode("utf-8")
@@ -184,11 +165,11 @@ def _repository_text(target, reference):
 
 
 def read_artifact_source(
-    spec_dir, manifest, reference, *, worktree=None, commit_oid=None, require_pin=False, raw=False,
+    spec_dir, manifest, reference, *, worktree=None, commit_oid=None, raw=False,
 ):
     """Read an exact registered document section or a file from the bound Git tree."""
     if reference.lower().startswith("spex-repo:"):
-        target = _repository_target(reference, worktree, commit_oid, require_pin)
+        target = resolve_repo_reference(reference, worktree, commit_oid=commit_oid)
         if raw and not target.fragment:
             return target.content
         if not raw:
@@ -207,7 +188,7 @@ def read_artifact_source(
     ))[1]
 
 
-def _repository_context(sections, worktree, oid, require_pin):
+def _repository_context(sections, worktree, oid):
     references = sorted({
         link.destination
         for body, definitions in sections
@@ -215,7 +196,7 @@ def _repository_context(sections, worktree, oid, require_pin):
         if not link.image and link.destination.lower().startswith("spex-repo:")
     })
     for reference in references:
-        target = _repository_target(reference, worktree, oid, require_pin)
+        target = resolve_repo_reference(reference, worktree, commit_oid=oid)
         oid = target.commit_oid
         yield reference, _repository_text(target, reference)
 
@@ -236,7 +217,6 @@ def build_artifact_context(
     spec_dir: Path, manifest: list, *, details: str | None = None,
     source: str = "task details", max_bytes: int = DEFAULT_ARTIFACT_CONTEXT_BYTES,
     repository: tuple[Path | None, str | None] | None = None,
-    require_repository_pin: bool = False,
 ) -> ArtifactContext:
     """Render index and bounded design excerpts, or supporting documents during planning."""
     artifacts = manifest_entries(manifest)
@@ -256,7 +236,7 @@ def build_artifact_context(
     content = list(_reference_content(spec_dir, artifacts, references, source))
     if repository is not None:
         selected = _selected_sections(spec_dir, manifest, artifacts, references, content)
-        content.extend(_repository_context(selected, *repository, require_repository_pin))
+        content.extend(_repository_context(selected, *repository))
     blocks = list(_context_blocks(content))
     context, omitted = _fit_context(blocks, budget, source)
     binary = tuple(label for label, body in content if body is None)

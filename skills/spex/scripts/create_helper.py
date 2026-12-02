@@ -26,7 +26,7 @@ from common import (
     strip_date_prefix,
     wrap_text,
 )
-from repo_artifacts import bound_git_environment, bound_repository_worktree, pin_repository_head
+from repo_artifacts import bound_git_environment, bound_repository_worktree
 from spec_artifacts import (
     DEFAULT_MAIN,
     DESIGN_FORMAT,
@@ -147,19 +147,12 @@ def _do_modify_session(args):
 
 
 def _prepare_staged_modify(spec_dir, active, request):
-    from config import get_project_context
-    from modify_stage import materialize, read_bundle_metadata, read_staged_meta, verify_baseline
+    from modify_stage import materialize, read_staged_meta, verify_baseline
 
     phase = active.get("phase")
     owner = active["owner"]
     if phase == "selected":
-        repository = bound_repository_worktree(
-            read_bundle_metadata(spec_dir), get_project_context(),
-        )
-        oid = pin_repository_head(repository) if repository else None
-        active = update_session(
-            spec_dir, owner, phase="stage-copy", staged=True, baseline_repository_oid=oid,
-        )
+        active = update_session(spec_dir, owner, phase="stage-copy", staged=True)
         phase = "stage-copy"
     if not active.get("staged") or phase not in (
         "stage-copy", "stage-ready", "stage-request-saving", "editing",
@@ -1219,8 +1212,7 @@ def _recover_modify(args, *, rollback=False):
 
 
 def _finalize_staged(spec_dir, args, active, *, recover=False):
-    from modify_publish import publish, rollback
-    from publication_bindings import PendingReviewDesignError
+    from modify_publish import publish
 
     args.event_type = "modify"
 
@@ -1239,9 +1231,6 @@ def _finalize_staged(spec_dir, args, active, *, recover=False):
             sync_branch=sync_staged_branch_description,
             run_post_action=run_hook, commit_todo=commit_todo,
         )
-    except PendingReviewDesignError as exc:
-        rollback(spec_dir, active, restore_branch=sync_staged_branch_description)
-        sys.exit(str(exc))
     except (OSError, RuntimeError, ValueError, subprocess.CalledProcessError) as exc:
         if recover:
             raise

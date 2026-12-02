@@ -3,7 +3,7 @@
 from dataclasses import asdict
 
 import pytest
-from artifact_context import build_artifact_context, read_artifact_source
+from artifact_context import build_artifact_context
 from artifact_links import local_reference
 from spec_artifacts import DEFAULT_MAIN, Artifact, ArtifactError
 
@@ -13,18 +13,6 @@ def _write_document(spec_dir, path, body, *, kind="design"):
     doc.parent.mkdir(parents=True, exist_ok=True)
     doc.write_text(body, encoding="utf-8")
     return asdict(Artifact(path, "supporting", kind, "markdown"))
-
-
-def test_historical_repository_source_requires_a_commit_pin(tmp_path):
-    reference = "spex-repo:/fixture.bin"
-    _write_document(tmp_path, "spec.md", f"# Design\n[Fixture]({reference})")
-
-    with pytest.raises(ArtifactError, match="historical snapshot has no pinned Git commit"):
-        build_artifact_context(
-            tmp_path, [], details="", repository=(tmp_path, None), require_repository_pin=True,
-        )
-    with pytest.raises(ArtifactError, match="historical snapshot has no pinned Git commit"):
-        read_artifact_source(tmp_path, [], reference, worktree=tmp_path, require_pin=True, raw=True)
 
 
 def test_legacy_details_and_only_main_keep_existing_prompt_layout(tmp_path):

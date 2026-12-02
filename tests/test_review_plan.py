@@ -8,7 +8,6 @@ from dataclasses import asdict
 from pathlib import Path
 
 import pytest
-from execution_snapshot import freeze_execution_snapshot
 from spec_artifacts import DEFAULT_MAIN
 from spec_session import SESSION_ENV, start_session, update_session
 
@@ -300,7 +299,7 @@ def test_review_plan_rejects_incomplete_publication_even_for_owner(
 
 @pytest.mark.slow
 @pytest.mark.parametrize("completed", [True, False])
-def test_review_plan_uses_bound_checkout_and_reads_historical_git_oid(
+def test_review_plan_uses_current_checkout_and_ignores_legacy_bindings(
     plan_prompt_project, completed,
 ):
     (_, other), run, snapshot = plan_prompt_project
@@ -332,17 +331,16 @@ def test_review_plan_uses_bound_checkout_and_reads_historical_git_oid(
     tasks = json.loads(todo.read_text())
     tasks[0]["details"] = "[Legacy](spec.md#legacy)"
     if not completed:
-        # A prior execution can leave a binding without a commit or completion.
         tasks[0]["completed_at"] = ""
+        tasks[0]["commit_title"] = "1234abcd: feat: implement previous design"
     todo.write_text(json.dumps(tasks))
-    binding = freeze_execution_snapshot(spec, spec, baseline_oid)
     current = spec / ("current.md" if completed else "spec.md")
     if completed:
         (spec / "spec.md").rename(current)
     current_text = '<a id="legacy"></a>\n## Current\n[Design](spex-repo:/reference.md#current)'
     current.write_text(current_text)
     metadata.update({
-        "execution_bindings": {tasks[0]["id"]: binding},
+        "execution_bindings": {"1": {"snapshot": "missing", "commit_oid": "a" * 40}},
         "artifacts": [{**asdict(DEFAULT_MAIN), "path": current.name}],
     })
     (spec / "meta.json").write_text(json.dumps(metadata))
@@ -370,11 +368,3 @@ def test_review_plan_uses_bound_checkout_and_reads_historical_git_oid(
     assert str(bound) in result.stderr
     assert before == snapshot()
     unavailable.rename(bound)
-
-    # Remove the loose commit object while retaining the current worktree tip.
-    (project / ".git" / "objects" / baseline_oid[:2] / baseline_oid[2:]).unlink()
-    before = snapshot()
-    result = run(args)
-    assert result.returncode == 1 and result.stdout == ""
-    assert "spex-repo:/reference.md#old" in result.stderr and baseline_oid in result.stderr
-    assert before == snapshot()

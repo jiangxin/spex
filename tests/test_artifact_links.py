@@ -2,7 +2,7 @@
 
 import pytest
 from artifact_links import validate_document_links
-from execution_snapshot import bind_execution_snapshot
+from published_revision import bundle_copy, fingerprint
 from repo_artifacts import RepositoryArtifact, parse_repo_reference
 from spec_artifacts import DEFAULT_MAIN, Artifact, ArtifactError
 
@@ -63,7 +63,7 @@ def test_rejects_symlink_components_before_lexical_normalization(tmp_path, refer
         validate_document_links(tmp_path, (DEFAULT_MAIN,))
 
 
-def test_validated_local_attachments_survive_snapshot_freezing(tmp_path):
+def test_validated_local_attachments_survive_revision_copy(tmp_path):
     _write(tmp_path, "meta.json", "{}")
     _write(tmp_path, "todo.json", "[]")
     _write(tmp_path, "assets/fixtures/input.csv", "key,value\nexample,data\n")
@@ -71,11 +71,12 @@ def test_validated_local_attachments_survive_snapshot_freezing(tmp_path):
     _write(tmp_path, "spec.md", "[Fixture](assets/fixtures/input.csv) ![Map](assets/map.png)")
     validate_document_links(tmp_path, (DEFAULT_MAIN,))
 
-    snapshot = bind_execution_snapshot(tmp_path, 1, "a" * 40)
+    snapshot = tmp_path / "revision"
+    bundle_copy(tmp_path, snapshot, fingerprint(tmp_path))
 
-    validate_document_links(snapshot.directory, (DEFAULT_MAIN,))
+    validate_document_links(snapshot, (DEFAULT_MAIN,))
     for name in ("assets/fixtures/input.csv", "assets/map.png"):
-        assert (snapshot.directory / name).read_bytes() == (tmp_path / name).read_bytes()
+        assert (snapshot / name).read_bytes() == (tmp_path / name).read_bytes()
 
 
 @pytest.mark.parametrize(("name", "prefix"), [("fixture.csv", ""), ("map.png", "!")])
