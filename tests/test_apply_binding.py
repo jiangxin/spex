@@ -226,3 +226,35 @@ def test_missing_base_is_rejected_before_git_changes(repo):
     with pytest.raises(BindingError, match="Cannot resolve apply base"):
         plan_branch(["spex/example"], "missing", repo)
     assert not git(repo, "branch", "--list", "spex/*")
+
+
+def test_create_and_apply_across_checkouts(repo, tmp_path):
+    from config import get_project_context
+    from create_helper import _write_meta
+    from repo_artifacts import bound_repository_worktree, resolve_repo_reference
+
+    checkout = tmp_path / "other-checkout"
+    git(tmp_path, "clone", str(repo), str(checkout))
+    git(repo, "remote", "add", "origin", "https://example.org/group/repo.git")
+    git(checkout, "remote", "set-url", "origin", "git@example.org:group/repo.git")
+    creator = get_project_context(repo)
+    target = get_project_context(checkout)
+    spec = tmp_path / "cross-checkout"
+    spec.mkdir()
+    (spec / "spec.md").write_text("# Cross-checkout spec\n")
+    meta = _write_meta(spec, creator, "spec requirement", "2026-12-02")
+    assert meta.project_name == "group/repo"
+    assert not {"workdir", "main_worktree", "use_git_worktree"} & meta.to_dict().keys()
+    assert bound_repository_worktree(meta.to_dict(), creator) == repo
+    source = bound_repository_worktree(meta.to_dict(), target)
+    assert resolve_repo_reference("spex-repo:/tracked.txt", source).content == b"initial\n"
+
+    args = SimpleNamespace(
+        worktree=False, worktree_if_unbound=False, confirm_project_mismatch=False,
+    )
+    _prepare_workspace(spec, load_meta(spec), target, args)
+    bound = load_meta(spec)
+    assert bound.workdir == bound.main_worktree == str(checkout)
+    _prepare_workspace(spec, bound, creator, args)
+    assert load_meta(spec).to_dict() == bound.to_dict()
+    assert git(repo, "branch", "--show-current") == "main"

@@ -61,9 +61,13 @@ def bound_git_environment() -> dict[str, str]:
 
 
 def bound_repository_worktree(meta: dict, project) -> Path | None:
-    """Select the recorded coding checkout within the invoking project context."""
+    """Select the recorded checkout or the invoking checkout for an unbound spec."""
     location = meta.get("spex_worktree") or meta.get("workdir")
-    if not isinstance(location, str) or not location or not project.is_related_to(meta):
+    if not project.is_related_to(meta):
+        return None
+    if not location and not meta.get("workspace_bound") and meta.get("project_name"):
+        return project.top_workdir
+    if not isinstance(location, str) or not location:
         return None
     path = Path(location)
     return path.resolve() if path.is_absolute() else None

@@ -393,8 +393,8 @@ class TestWriteMeta:
         meta = json.loads(meta_path.read_text())
         assert meta["name"] == "topic"
         assert meta["project_name"] == "user/project"
-        assert meta["workdir"] == "/home/user/project"
-        assert meta["main_worktree"] == "/home/user/project"
+        assert "workdir" not in meta
+        assert "main_worktree" not in meta
         assert meta["remote_url"] == "git@github.com:user/project.git"
         assert meta["branch"] == "main"
         assert meta["user_name"] == "Alice"
@@ -425,7 +425,7 @@ class TestWriteMeta:
         assert meta["prompts"] == []
         assert meta["remote_url"] == ""
 
-    def test_worktree_main_worktree_points_to_main(self, tmp_path):
+    def test_create_in_linked_worktree_leaves_paths_unbound(self, tmp_path):
         spec_dir = tmp_path / "topic"
         spec_dir.mkdir()
 
@@ -443,10 +443,10 @@ class TestWriteMeta:
         )
 
         meta = json.loads((spec_dir / "meta.json").read_text())
-        assert meta["workdir"] == "/home/user/project-wt"
-        assert meta["main_worktree"] == "/home/user/project"
+        assert "workdir" not in meta
+        assert "main_worktree" not in meta
 
-    def test_ctx_none_workdir_is_empty(self, tmp_path):
+    def test_create_outside_git_leaves_paths_unbound(self, tmp_path):
         spec_dir = tmp_path / "topic"
         spec_dir.mkdir()
 
@@ -463,8 +463,8 @@ class TestWriteMeta:
         )
 
         meta = json.loads((spec_dir / "meta.json").read_text())
-        assert meta["workdir"] == ""
-        assert meta["main_worktree"] == ""
+        assert "workdir" not in meta
+        assert "main_worktree" not in meta
 
     def test_json_field_order_without_description(self, tmp_path):
         """Verify task mode and version follow the legacy metadata fields."""
@@ -487,12 +487,11 @@ class TestWriteMeta:
         meta = json.loads((spec_dir / "meta.json").read_text())
         keys = list(meta.keys())
         expected_keys = [
-            "name", "workdir", "main_worktree", "remote_url",
+            "name", "remote_url",
             "branch", "user_name", "user_email", "created_at",
-            "prompts", "use_git_worktree", "task_mode", "version", "artifacts", "multi_spec",
+            "prompts", "task_mode", "version", "artifacts", "multi_spec",
         ]
         assert keys == expected_keys
-        assert meta["use_git_worktree"] is False
         assert "description" not in meta
         assert "spex_branch" not in meta
         assert "spex_worktree" not in meta
@@ -519,10 +518,9 @@ class TestWriteMeta:
         keys = list(meta.keys())
         assert "description" in keys
         assert keys.index("description") == keys.index("prompts") + 1
-        assert keys.index("use_git_worktree") == keys.index("description") + 1
+        assert keys.index("task_mode") == keys.index("description") + 1
 
-    def test_write_meta_snapshots_use_git_worktree_false(self, tmp_path):
-        """Create meta snapshots use_git_worktree=false by default."""
+    def test_write_meta_leaves_default_worktree_mode_unbound(self, tmp_path):
         spec_dir = tmp_path / "topic"
         spec_dir.mkdir()
         ctx = _mock_ctx(
@@ -536,11 +534,10 @@ class TestWriteMeta:
             spec_dir, ctx, "", "2026-01-01T10:00:00+08:00",
         )
         meta = json.loads((spec_dir / "meta.json").read_text())
-        assert meta["use_git_worktree"] is False
+        assert "use_git_worktree" not in meta
         assert "spex_worktree" not in meta
 
-    def test_write_meta_snapshots_use_git_worktree_true(self, tmp_path):
-        """Create meta snapshots use_git_worktree from ctx.config."""
+    def test_write_meta_ignores_legacy_worktree_config(self, tmp_path):
         spec_dir = tmp_path / "topic"
         spec_dir.mkdir()
         ctx = _mock_ctx(
@@ -555,7 +552,7 @@ class TestWriteMeta:
             spec_dir, ctx, "", "2026-01-01T10:00:00+08:00",
         )
         meta = json.loads((spec_dir / "meta.json").read_text())
-        assert meta["use_git_worktree"] is True
+        assert "use_git_worktree" not in meta
         assert "spex_worktree" not in meta
 
 

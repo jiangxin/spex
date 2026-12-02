@@ -1140,7 +1140,8 @@ class TestTemporaryCreateLogs:
 
         info = json.loads(capsys.readouterr().out)
         meta = json.loads((Path(info["spec_path"]) / "meta.json").read_text())
-        assert meta["workdir"] == str(linked.resolve())
+        assert "workdir" not in meta
+        assert "main_worktree" not in meta
         assert meta["branch"] == "master"
         assert not logs.exists()
         clear_config_cache()
