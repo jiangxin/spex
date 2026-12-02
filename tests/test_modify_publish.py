@@ -579,7 +579,7 @@ def test_publication_rebinds_abandoned_task_after_git_change_and_can_rollback(
     import apply_session
     import create_helper
     import prompt
-    from execution_snapshot import resolve_execution_snapshot
+    from execution_snapshot import bind_execution_snapshot, resolve_execution_snapshot
     from repo_artifacts import resolve_repo_reference
 
     live, _ = draft
@@ -614,7 +614,8 @@ def test_publication_rebinds_abandoned_task_after_git_change_and_can_rollback(
         monkeypatch.setenv(SESSION_ENV, apply_session.start(live)["owner"])
         return prompt._build_metadata("apply-one-task", live.name)
 
-    assert execute()["execution_repository_oid"] == first_oid
+    bind_execution_snapshot(live, 2, first_oid)
+    assert "Repository version A" in execute()["artifact_context"]
     old_metadata = meta.read_bytes()
     assert apply_recovery.recover(live, abandon=True) == {"abandoned": True}
     monkeypatch.delenv(SESSION_ENV)
@@ -623,7 +624,6 @@ def test_publication_rebinds_abandoned_task_after_git_change_and_can_rollback(
     reference.write_text("Repository version B")
     git("add", "design.md")
     git("commit", "-m", "Design B")
-    second_oid = git("rev-parse", "HEAD")
 
     def interrupt(*_args, **_kwargs):
         raise KeyboardInterrupt
@@ -649,11 +649,8 @@ def test_publication_rebinds_abandoned_task_after_git_change_and_can_rollback(
     create_helper.main(["finalize-modify", live.name])
     assert "2" not in json.loads(meta.read_bytes())["execution_bindings"]
     monkeypatch.delenv(SESSION_ENV)
-    assert execute()["execution_repository_oid"] == second_oid
-    fresh = resolve_execution_snapshot(live, 2, json.loads(meta.read_bytes()))
-    assert resolve_repo_reference(
-        "spex-repo:/design.md", repo, commit_oid=fresh.commit_oid,
-    ).content == b"Repository version B"
+    assert "Repository version B" in execute()["artifact_context"]
+    assert "2" not in json.loads(meta.read_bytes())["execution_bindings"]
 
 
 def test_publication_plan_validates_moves_and_normalizes_candidate(draft):

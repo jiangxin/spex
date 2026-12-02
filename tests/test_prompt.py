@@ -348,7 +348,6 @@ def test_apply_templates_preserve_layout_after_config_change(
 ):
     import review_helper
     from config import load_config
-    from execution_snapshot import bind_execution_snapshot
     from prompt import main
 
     name = "bound-design"
@@ -379,7 +378,6 @@ def test_apply_templates_preserve_layout_after_config_change(
             {**asdict(DEFAULT_MAIN), "path": "unrelated.md", "role": "supporting"},
         ])
     meta.write_text(json.dumps(stored))
-    bind_execution_snapshot(spec_dir, 1, "a" * 40)
     main(["apply-one-task", name, "--json"])
     implementation = _parse_json_stdout(capsys.readouterr().out)["prompt"]
     monkeypatch.setattr("sys.stdin", io.StringIO(""))
@@ -399,13 +397,17 @@ def test_apply_templates_preserve_layout_after_config_change(
 
     moved = spec_dir / "renamed.md"
     (spec_dir / relative).rename(moved)
-    moved.write_text("# Revised design\nChanged after binding.")
+    moved.write_text(substantive.replace(
+        "Only fill empty values. Save each checkpoint.", "Use the newly published checkpoint.",
+    ))
     stored = json.loads(meta.read_text())
     if multi_spec:
         stored["artifacts"][1]["path"] = moved.name
     else:
         stored["artifacts"] = [{**asdict(DEFAULT_MAIN), "path": moved.name}]
     meta.write_text(json.dumps(stored))
+    revised_details = details.replace(f"{relative}#", f"{moved.name}#")
+    (spec_dir / "todo.json").write_text(json.dumps([_make_task(1, details=revised_details)]))
 
     review_helper.main(["init", name, "--step", "1", "--commit", "abc1234"])
     review_helper.main([
@@ -417,34 +419,33 @@ def test_apply_templates_preserve_layout_after_config_change(
     review = _parse_json_stdout(capsys.readouterr().out)["prompt"]
     main(["apply-fix", name, "--commit", "abc1234", "--json"])
     fix = _parse_json_stdout(capsys.readouterr().out)["prompt"]
-    for rendered in (implementation, review, fix):
-        assert f'ref="{relative}#backfill"' in rendered
-        assert f'ref="{relative}#stop"' in rendered
-        assert "Only fill empty values. Save each checkpoint." in rendered
+    assert "Only fill empty values. Save each checkpoint." in implementation
+    for rendered in (review, fix):
+        assert f'ref="{moved.name}#backfill"' in rendered
+        assert f'ref="{moved.name}#stop"' in rendered
+        assert "Use the newly published checkpoint." in rendered
         assert "Stop and record the batch on validation failure." in rendered
-        assert "Changed after binding." not in rendered
+        assert "Only fill empty values." not in rendered
         assert "unrelated payload" not in rendered
-    main(["task-source", name, "--ref", f"{relative}#backfill"])
-    assert "Only fill empty values." in capsys.readouterr().out
+    main(["task-source", name, "--ref", f"{moved.name}#backfill"])
+    assert "Use the newly published checkpoint." in capsys.readouterr().out
 
-    del stored["execution_bindings"]
-    meta.write_text(json.dumps(stored))
+    assert "execution_bindings" not in json.loads(meta.read_text())
     tasks = [_make_task(1, details="Legacy task with no explicit reference.")]
     (spec_dir / "todo.json").write_text(json.dumps(tasks))
     main(["apply-one-task", name, "--json"])
     legacy = _parse_json_stdout(capsys.readouterr().out)["prompt"]
-    expected_main = "# Test Spec" if multi_spec else "Changed after binding."
+    expected_main = "# Test Spec" if multi_spec else "Use the newly published checkpoint."
     assert expected_main in legacy
     assert "Only fill empty values." not in legacy
 
 
 @pytest.mark.slow
-@pytest.mark.parametrize("legacy_owned", [False, True])
-def test_task_source_reads_omitted_bound_repository_material_after_head_moves(
-    tmp_path, monkeypatch, capsys, legacy_owned,
+@pytest.mark.parametrize("owned", [False, True])
+def test_task_source_reads_omitted_repository_material_at_apply_checkout(
+    tmp_path, monkeypatch, capsys, owned,
 ):
     import apply_session
-    from execution_snapshot import bind_execution_snapshot
     from prompt import main
     from spec_session import SESSION_ENV, read_session
 
@@ -470,13 +471,10 @@ def test_task_source_reads_omitted_bound_repository_material_after_head_moves(
             ["git", "commit", "-am", "Replace procedure"], check=True, capture_output=True,
         )
 
-    if legacy_owned:
+    if owned:
         task = _make_task(1, details=details, commit_title=f"{oid[:12]}: Document procedure")
         (spec_dir / "todo.json").write_text(json.dumps([task]))
         monkeypatch.setenv(SESSION_ENV, apply_session.start(spec_dir)["owner"])
-    else:
-        bind_execution_snapshot(spec_dir, 1, oid)
-        advance_head()
 
     override = repo / ".spex" / "templates" / "apply-one-task.md"
     override.parent.mkdir()
@@ -487,14 +485,14 @@ def test_task_source_reads_omitted_bound_repository_material_after_head_moves(
     assert f'<omitted ref="{ref}">' in rendered
     assert f"spex prompt task-source {name}" in rendered
     assert "Original procedure." not in rendered and "Replacement procedure." not in rendered
-    if legacy_owned:
+    if owned:
         assert read_session(spec_dir)["git"]["base_head"] == oid
         assert "execution_bindings" not in json.loads((spec_dir / "meta.json").read_text())
-        advance_head()
+    advance_head()
     main(["task-source", name, "--ref", ref])
     returned = capsys.readouterr().out
-    assert "Original procedure." in returned
-    assert "Replacement procedure." not in returned
+    assert ("Original procedure." in returned) is owned
+    assert ("Replacement procedure." in returned) is not owned
 
 
 @pytest.mark.slow
@@ -502,7 +500,6 @@ def test_binary_repository_dependency_is_rendered_and_available_as_exact_bytes(
     tmp_path, monkeypatch, capsysbinary,
 ):
     from artifact_links import validate_document_links
-    from execution_snapshot import bind_execution_snapshot
     from prompt import main
 
     name = "binary-source"
@@ -515,11 +512,7 @@ def test_binary_repository_dependency_is_rendered_and_available_as_exact_bytes(
     fixture.write_bytes(blob)
     subprocess.run(["git", "add", "fixture.bin"], check=True, capture_output=True)
     subprocess.run(["git", "commit", "-m", "Add fixture"], check=True, capture_output=True)
-    oid = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
     validate_document_links(spec_dir, (DEFAULT_MAIN,), worktree=repo)
-    bind_execution_snapshot(spec_dir, 1, oid)
-    fixture.write_bytes(b"different bytes")
-    subprocess.run(["git", "commit", "-am", "Replace fixture"], check=True, capture_output=True)
 
     main(["apply-one-task", name, "--json"])
     rendered = _parse_json_stdout(capsysbinary.readouterr().out.decode())["prompt"]

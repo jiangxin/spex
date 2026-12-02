@@ -164,15 +164,11 @@ def owned_checkout(bundle, capsys, monkeypatch, request):
 
 
 @pytest.mark.slow
-def test_execution_reads_bound_design_after_main_and_repository_move(
+def test_execution_reads_published_design_after_main_and_repository_move(
     bundle, monkeypatch, owned_checkout,
 ):
-    from execution_snapshot import resolve_execution_snapshot
-    from repo_artifacts import resolve_repo_reference
-
     repo = owned_checkout
     _git(repo, "commit", "-m", "Add reference")
-    first_oid = _git(repo, "rev-parse", "HEAD")
     read_session_before = read_session(bundle)
     # Start an independent task selection at the new repository tip.
     update_session(bundle, read_session_before["owner"], phase="selected")
@@ -187,10 +183,8 @@ def test_execution_reads_bound_design_after_main_and_repository_move(
     prompt._build_metadata("apply-one-task", "example")
     assert todo.read_bytes() == original_todo
     metadata = json.loads((bundle / "meta.json").read_text(encoding="utf-8"))
-    snapshot = resolve_execution_snapshot(bundle, 2, metadata)
-    assert snapshot.commit_oid == first_oid
-    assert metadata["execution_bindings"]["2"]["origin"] == "execution"
-    assert (snapshot.directory / "spec.md").is_file()
+    assert "execution_bindings" not in metadata
+    assert not (bundle / ".executions").exists()
 
     _git(repo, "rm", "new.txt")
     _git(repo, "commit", "-m", "Remove reference")
@@ -199,26 +193,20 @@ def test_execution_reads_bound_design_after_main_and_repository_move(
     metadata["artifacts"] = [
         {"path": "replacement.md", "role": "main", "kind": "specification", "format": "markdown"},
     ]
+    metadata["execution_bindings"] = {"2": {"snapshot": "unavailable legacy snapshot"}}
     (bundle / "meta.json").write_text(json.dumps(metadata), encoding="utf-8")
     for template in ("apply-review", "apply-fix"):
         context = prompt._build_metadata(template, "example")
-        assert "# Design at A" in context["spec_content"]
-        assert context["execution_snapshot_path"] == str(snapshot.directory)
-        assert context["execution_repository_oid"] == first_oid
-    assert resolve_repo_reference(
-        "spex-repo:/new.txt", repo, commit_oid=snapshot.commit_oid,
-    ).content == b"Chosen changes\n"
+        assert "# New design" in context["spec_content"]
 
     with monkeypatch.context() as patch:
         second_oid = _git(repo, "rev-parse", "HEAD")
         patch.setattr(prompt, "bind_task", lambda *_: {"base_head": second_oid})
         context = prompt._build_metadata("apply-one-task", "example")
-        assert context["execution_repository_oid"] == first_oid
-        assert context["implementation_spec_path"] == str(snapshot.directory / "spec.md")
-    assert resolve_execution_snapshot(bundle, 3, metadata).directory == bundle
+        assert context["implementation_spec_path"] == str(bundle / "replacement.md")
 
 
-def test_execute_fails_before_rendering_if_snapshot_cannot_be_written(
+def test_execute_fails_before_rendering_if_design_anchor_is_missing(
     bundle, monkeypatch, capsys,
 ):
     from spec_session import start_session
@@ -227,15 +215,30 @@ def test_execute_fails_before_rendering_if_snapshot_cannot_be_written(
     monkeypatch.setenv(SESSION_ENV, active["owner"])
     monkeypatch.setattr(prompt, "bind_task", lambda *_: {"base_head": "1" * 40})
 
-    def fail(*_args, **_kwargs):
-        raise OSError("snapshot storage is unavailable")
-
-    monkeypatch.setattr("modify_publish.copy_managed_files", fail)
-    with pytest.raises(SystemExit, match="snapshot storage is unavailable"):
+    todo = bundle / "todo.json"
+    tasks = json.loads(todo.read_text())
+    tasks[0]["details"] = "[Missing design](spec.md#missing)"
+    todo.write_text(json.dumps(tasks))
+    with pytest.raises(SystemExit, match="spec.md#missing"):
         prompt.main(["apply-one-task", "example", "--json"])
     assert capsys.readouterr().out == ""
     metadata = json.loads((bundle / "meta.json").read_text(encoding="utf-8"))
     assert "execution_bindings" not in metadata
+
+
+def test_owned_apply_fails_before_rendering_if_implicit_main_is_missing(
+    bundle, monkeypatch, capsys,
+):
+    from spec_session import start_session
+
+    active = start_session(bundle, "apply", phase="selected")
+    monkeypatch.setenv(SESSION_ENV, active["owner"])
+    monkeypatch.setattr(prompt, "bind_task", lambda *_: {"base_head": "1" * 40})
+    (bundle / "spec.md").unlink()
+
+    with pytest.raises(SystemExit, match=r"spec\.md not found"):
+        prompt.main(["apply-one-task", "example", "--json"])
+    assert capsys.readouterr().out == ""
 
 
 @pytest.mark.slow
