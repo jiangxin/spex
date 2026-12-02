@@ -4,14 +4,79 @@ from __future__ import annotations
 
 import subprocess
 from pathlib import Path
+from uuid import uuid4
 
 from branch import branch_exists, switch_branch
 from common import same_path
 from worktree import add_worktree, find_worktree_for_branch
 
+PENDING_BINDING = "pending_workspace_binding"
+WORKSPACE_BOUND = "workspace_bound"
+
 
 class BindingError(ValueError):
     """The requested binding could not be prepared safely."""
+
+
+def plan_workspace(ctx, spec_dir, candidates, base, *, use_worktree):
+    from worktree import resolve_spex_worktree_path
+
+    workdir = ctx.top_workdir or ctx.cwd
+    main = ctx.main_worktree
+    manage_branch = bool(main and ctx.config["branch_management"])
+    if use_worktree and not manage_branch:
+        raise BindingError("--worktree requires a Git repository with branch management enabled.")
+    branch, commit = plan_branch(candidates, base, workdir) if manage_branch else ("", "")
+    target = resolve_spex_worktree_path(main, spec_dir.name) if use_worktree else ""
+    return {
+        "workdir": str(workdir), "main_worktree": str(main or ""),
+        "directory": _directory_identity(workdir),
+        "git_directory": _git_directory(workdir) if main else None,
+        "branch": branch, "commit": commit, "spex_worktree": str(target),
+        "token": uuid4().hex,
+    }
+
+
+def finish_workspace(intent, meta, *, use_worktree):
+    workdir = Path(intent["workdir"])
+    target = intent["spex_worktree"]
+    if use_worktree and not target:
+        raise BindingError("--worktree conflicts with the pending in-place apply.")
+    if _directory_identity(workdir) != intent["directory"] or (
+        intent["main_worktree"] and _git_directory(workdir) != intent["git_directory"]
+    ):
+        raise BindingError(f"Pending workspace {workdir} changed; inspect it before retrying.")
+    require_workspace(intent["main_worktree"])
+    if intent["branch"]:
+        prepare_branch(workdir, intent["branch"], intent["commit"], intent["token"],
+                       Path(target) if target else None)
+    meta.workdir = str(workdir)
+    meta.main_worktree = intent["main_worktree"]
+    meta.spex_branch = intent["branch"]
+    meta.spex_worktree = target
+    meta.use_git_worktree = bool(target)
+    del meta.extras[PENDING_BINDING]
+    meta.extras[WORKSPACE_BOUND] = True
+
+
+def require_workspace(*paths):
+    for value in paths:
+        if value and not Path(value).is_dir():
+            raise BindingError(f"Apply workspace {value} is unavailable; restore it before retry.")
+
+
+def _directory_identity(path):
+    require_workspace(path)
+    stat = path.stat()
+    return [stat.st_dev, stat.st_ino]
+
+
+def _git_directory(path):
+    try:
+        git_dir = Path(_git(path, "rev-parse", "--path-format=absolute", "--git-common-dir"))
+        return _directory_identity(git_dir)
+    except (OSError, subprocess.CalledProcessError) as exc:
+        raise BindingError(f"Cannot verify the Git repository at {path}.") from exc
 
 
 def plan_branch(candidates: list[str], base: str, cwd: Path) -> tuple[str, str]:

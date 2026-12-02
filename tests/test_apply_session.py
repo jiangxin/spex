@@ -67,7 +67,7 @@ def test_branch_validation_failure_can_retry_without_rerunning_uncertain_hook(
         raise SystemExit("hook interrupted")
 
     precheck = ["precheck", "--name", "example"]
-    monkeypatch.setattr(apply_helper, "validate_apply_branch", reject_branch)
+    monkeypatch.setattr(apply_helper, "_prepare_workspace", reject_branch)
     monkeypatch.setattr(hooks, "run_pre_action", reject_hook)
     with pytest.raises(SystemExit, match="branch validation failed"):
         apply_helper.main(precheck)
@@ -88,7 +88,7 @@ def test_branch_validation_failure_can_retry_without_rerunning_uncertain_hook(
     result = json.loads(capsys.readouterr().out)
     assert result["owner"] != owner and result["resume_phase"] == "precheck"
     monkeypatch.setenv(SESSION_ENV, result["owner"])
-    monkeypatch.setattr(apply_helper, "validate_apply_branch", lambda *_a, **_kw: None)
+    monkeypatch.setattr(apply_helper, "_prepare_workspace", lambda *_a, **_kw: None)
     with pytest.raises(SystemExit, match="hook interrupted"):
         apply_helper.main(precheck)
     assert read_session(bundle)["phase"] == "precheck-hook-running"

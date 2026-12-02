@@ -1,9 +1,12 @@
 """Verify that first-apply resource preparation can safely resume."""
 
 import subprocess
+from types import SimpleNamespace
 
 import pytest
 from apply_binding import BindingError, plan_branch, prepare_branch
+from apply_helper import _ensure_branch, _prepare_workspace
+from common import SpecMeta, atomic_write_json, load_meta
 
 pytestmark = pytest.mark.slow
 
@@ -87,6 +90,44 @@ def test_prepares_in_place_and_rejects_wrong_intent(repo):
         prepare_branch(repo, branch, commit, "another-intent", None)
 
 
+def test_binding_retries_in_original_workspace(repo, tmp_path, monkeypatch):
+    from config import get_project_context
+
+    spec = tmp_path / "spec"
+    spec.mkdir()
+    path = spec / "meta.json"
+    atomic_write_json(path, SpecMeta(name="example", branch="main").to_dict())
+    ctx = get_project_context(repo)
+    args = SimpleNamespace(worktree=False, confirm_project_mismatch=False)
+
+    def interrupt(*args, **kwargs):
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patch:
+        patch.setattr("apply_binding.switch_branch", interrupt)
+        with pytest.raises(KeyboardInterrupt):
+            _prepare_workspace(spec, load_meta(spec), ctx, args)
+
+    saved = load_meta(spec)
+    assert not saved.workdir
+    assert saved.extras["pending_workspace_binding"]["branch"] == "spex/example"
+    other = get_project_context(tmp_path)
+    args.worktree = True
+    with pytest.raises(BindingError, match="pending in-place"):
+        _prepare_workspace(spec, saved, other, args)
+    args.worktree = False
+    _prepare_workspace(spec, saved, other, args)
+    saved = load_meta(spec)
+    assert saved.workdir == saved.main_worktree == str(repo)
+    assert saved.extras["workspace_bound"]
+    assert "pending_workspace_binding" not in saved.extras
+    assert git(repo, "branch", "--show-current") == "spex/example"
+
+    repo.rename(tmp_path / "moved")
+    with pytest.raises(BindingError, match="is unavailable"):
+        _prepare_workspace(spec, saved, other, args)
+
+
 def test_refuses_reuse_of_unrelated_path(repo, tmp_path):
     branch, commit = plan_branch(["spex/example"], "main", repo)
     checkout = tmp_path / "existing"
@@ -96,6 +137,32 @@ def test_refuses_reuse_of_unrelated_path(repo, tmp_path):
     with pytest.raises(BindingError, match="already exists"):
         prepare_branch(repo, branch, commit, "intent", checkout)
     assert (checkout / "keep").read_text() == "unrelated\n"
+
+
+@pytest.mark.parametrize("managed", [False, True])
+def test_bound_branch_mode_ignores_caller_config(repo, tmp_path, managed):
+    from config import get_project_context
+
+    spec = tmp_path / "spec"
+    spec.mkdir()
+    path = spec / "meta.json"
+    atomic_write_json(path, SpecMeta(name="example", branch="main").to_dict())
+    ctx = get_project_context(repo)
+    ctx.config["branch_management"] = managed
+    args = SimpleNamespace(worktree=False, confirm_project_mismatch=False)
+    _prepare_workspace(spec, load_meta(spec), ctx, args)
+    original_metadata = path.read_bytes()
+    branch = "spex/example" if managed else "main"
+
+    caller = SimpleNamespace(top_workdir=tmp_path, config={"branch_management": not managed})
+    for reapply in (_prepare_workspace, _ensure_branch):
+        git(repo, "switch", "main")
+        if reapply is _prepare_workspace:
+            reapply(spec, load_meta(spec), caller, args)
+        else:
+            reapply(spec, caller)
+        assert git(repo, "branch", "--show-current") == branch
+        assert path.read_bytes() == original_metadata
 
 
 def test_missing_base_is_rejected_before_git_changes(repo):

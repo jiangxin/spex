@@ -448,24 +448,30 @@ def validate_apply_branch(
 
     Steps:
     1. If all spec tasks are completed, error and exit.
-    2. If branch_management is False in config, return immediately.
-    3. If meta.use_git_worktree: create/reuse linked worktree; persist
+    2. For a published binding, enforce its recorded branch in its workspace.
+    3. For a legacy spec, skip branch setup if config disables it.
+    4. If meta.use_git_worktree: create/reuse linked worktree; persist
        spex_branch + spex_worktree; do not in-place switch on main.
-    4. Else (legacy): if meta has spex_branch, ensure current branch
+    5. Otherwise, if meta has spex_branch, ensure current branch
        matches; otherwise create spex/* branch and switch in-place.
        Never fill spex_worktree.
     """
     import common
+    from apply_binding import WORKSPACE_BOUND
 
     if common.is_spec_completed(spec_dir):
         status = common.format_spec(spec_dir, verbose=2)
         logger.error(f"Error: spec is already completed.\n{status}")
         sys.exit(1)
 
+    meta = common.load_meta(spec_dir) or SpecMeta()
+    if meta.extras.get(WORKSPACE_BOUND):
+        if meta.spex_branch:
+            _ensure_on_branch(meta.spex_branch, meta.spex_worktree or meta.workdir)
+        return
     if not bool(config["branch_management"]):
         return
 
-    meta = common.load_meta(spec_dir) or SpecMeta()
     if meta.use_git_worktree:
         _validate_apply_worktree(spec_dir, meta, cwd)
         return
@@ -488,9 +494,10 @@ def _do_precheck(args):
 
 def has_execution_evidence(spec_dir, meta):
     """Recognize executed legacy specs independently of their creation paths."""
+    from apply_binding import WORKSPACE_BOUND
     from common import load_todo
 
-    return bool(meta.spex_branch or meta.spex_worktree or any(
+    return bool(meta.extras.get(WORKSPACE_BOUND) or meta.spex_branch or meta.spex_worktree or any(
         item.get("completed_at") or item.get("commit_title")
         for item in load_todo(spec_dir) or []
         if isinstance(item, dict)
@@ -537,10 +544,44 @@ def _confirm_project_identity(spec_dir, meta, ctx, *, confirmed):
     sys.exit("Apply stopped before Git setup: project identity was not confirmed.")
 
 
+def _prepare_workspace(spec_dir, meta, ctx, args):
+    from apply_binding import (
+        PENDING_BINDING,
+        BindingError,
+        finish_workspace,
+        plan_workspace,
+        require_workspace,
+    )
+    from common import atomic_write_json, is_spec_completed
+
+    if is_spec_completed(spec_dir):
+        raise BindingError(f"Spec {spec_dir.name} is already completed.")
+    if has_execution_evidence(spec_dir, meta):
+        if args.worktree and not meta.spex_worktree:
+            raise BindingError("--worktree conflicts with the existing in-place apply.")
+        require_workspace(meta.workdir, meta.main_worktree, meta.spex_worktree)
+        cwd = meta.workdir or meta.main_worktree or ctx.top_workdir
+        validate_apply_branch(ctx.config, spec_dir, cwd=cwd)
+        return
+
+    intent = meta.extras.get(PENDING_BINDING)
+    if intent is None:
+        _confirm_project_identity(spec_dir, meta, ctx, confirmed=args.confirm_project_mismatch)
+        intent = plan_workspace(ctx, spec_dir, _branch_candidates(spec_dir, meta),
+                                meta.branch or ctx.branch, use_worktree=args.worktree)
+        meta.extras[PENDING_BINDING] = intent
+        atomic_write_json(spec_dir / "meta.json", meta.to_dict())
+    finish_workspace(intent, meta, use_worktree=args.worktree)
+    if meta.spex_branch:
+        _set_spex_branch_description(meta.spex_branch, spec_dir, meta.workdir)
+    atomic_write_json(spec_dir / "meta.json", meta.to_dict())
+
+
 def _precheck(spec_dir, ctx, args, *, active=None):
     import common
     import config as cfg
     import hooks
+    from apply_binding import BindingError
     from modify_session import guard_modify
     from published_revision import guard_create
     from spec_session import update_session
@@ -552,15 +593,16 @@ def _precheck(spec_dir, ctx, args, *, active=None):
         sys.exit(str(exc))
 
     meta = common.load_meta(spec_dir) or SpecMeta()
-    _confirm_project_identity(spec_dir, meta, ctx, confirmed=args.confirm_project_mismatch)
     if active:
         update_session(spec_dir, active["owner"], phase="precheck-validating")
 
-    # Branch/worktree ops use main top_workdir; coding cwd may differ.
-    validate_apply_branch(ctx.config, spec_dir, cwd=ctx.top_workdir)
+    try:
+        _prepare_workspace(spec_dir, meta, ctx, args)
+    except (BindingError, OSError) as exc:
+        sys.exit(str(exc))
 
     meta = common.load_meta(spec_dir) or SpecMeta()
-    git_cwd = resolve_apply_git_cwd(meta, ctx.top_workdir)
+    git_cwd = resolve_apply_git_cwd(meta, meta.workdir or ctx.top_workdir)
     if active:
         update_session(spec_dir, active["owner"], phase="precheck-hook-running")
     hooks.run_pre_action(
@@ -618,11 +660,15 @@ def _do_ensure_branch(args):
 
 def _ensure_branch(spec_dir, ctx):
     import common
+    from apply_binding import WORKSPACE_BOUND
     from branch import branch_exists, get_current_branch
 
     meta = common.load_meta(spec_dir) or SpecMeta()
+    bound = meta.extras.get(WORKSPACE_BOUND)
+    if bound and not meta.spex_branch:
+        return
     # Prefer spex worktree when set; else main top_workdir.
-    cwd = resolve_apply_git_cwd(meta, ctx.top_workdir)
+    cwd = resolve_apply_git_cwd(meta, meta.workdir if bound else ctx.top_workdir)
     # Worktree create/reuse still needs the main repo as fallback cwd.
     validate_cwd = ctx.top_workdir
     if meta.use_git_worktree:
@@ -1078,6 +1124,7 @@ def _build_parser():
         "--name", required=True, help="Spec name",
     )
     p_precheck.add_argument("--json", action="store_true", help="Report apply paths as JSON")
+    p_precheck.add_argument("--worktree", action="store_true", help="Bind a dedicated Git worktree")
     p_precheck.add_argument(
         "--confirm-project-mismatch", action="store_true",
         help="Continue after explicitly confirming the project identity mismatch",

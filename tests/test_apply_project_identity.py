@@ -33,7 +33,12 @@ def test_precheck_mismatch_requires_confirmation_before_git_or_hooks(
     spec_dir = tmp_path / "spec"
     spec_dir.mkdir()
     monkeypatch.setattr("common.resolve_spec_dir", lambda _: spec_dir)
-    monkeypatch.setattr("common.load_meta", lambda _: meta)
+    from common import atomic_write_json, load_meta
+
+    atomic_write_json(spec_dir / "meta.json", meta.to_dict())
+    before = (spec_dir / "meta.json").read_bytes()
+    context.config = {"branch_management": False}
+    context.top_workdir = context.main_worktree = None
     monkeypatch.setattr("config.get_project_context", lambda *args: context)
     monkeypatch.setattr("config.project_remote_urls", lambda _: ["git@host:one/group/repo.git"])
     monkeypatch.setattr("sys.stdin.isatty", lambda: False)
@@ -49,10 +54,11 @@ def test_precheck_mismatch_requires_confirmation_before_git_or_hooks(
     assert "host/other/group/repo" in caplog.text
     assert "password" not in caplog.text
     assert "secret" not in caplog.text
-    assert not list(spec_dir.iterdir())
+    assert (spec_dir / "meta.json").read_bytes() == before
 
     cli_precheck(["--name", "spec", "--confirm-project-mismatch"])
-    validate.assert_called_once()
+    assert load_meta(spec_dir).workdir == str(context.cwd)
+    validate.assert_not_called()
     hook.assert_called_once()
 
 

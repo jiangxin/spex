@@ -649,7 +649,8 @@ class TestPrecheckWorktreeOutput:
         with patch("config.get_project_context", return_value=ctx) as context, \
              patch("common.resolve_spec_dir", return_value=spec_dir), \
              patch("hooks.run_pre_action"):
-            cli_precheck(["--name", spec_name] + (["--json"] if explicit_json else []))
+            args = ["--name", spec_name, "--worktree"]
+            cli_precheck(args + (["--json"] if explicit_json else []))
 
         out = capsys.readouterr().out.strip()
         payload = json.loads(out)
@@ -716,7 +717,7 @@ class TestPrecheckWorktreeOutput:
 def test_precheck_json_emits_no_result_when_hook_rejects(monkeypatch, capsys, tmp_path):
     from apply_helper import cli_precheck
 
-    monkeypatch.setattr("apply_helper.validate_apply_branch", lambda *args, **kwargs: None)
+    monkeypatch.setattr("apply_helper._prepare_workspace", lambda *args: None)
     monkeypatch.setattr("common.resolve_spec_dir", lambda _name: tmp_path)
     monkeypatch.setattr("common.load_meta", lambda path: SpecMeta())
     with patch("hooks.run_pre_action", side_effect=SystemExit(1)), \
