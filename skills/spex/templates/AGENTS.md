@@ -140,19 +140,56 @@ point. Edit the copy in `templates/` to activate the override. Spex skips
 syncing built-in examples. Existing custom `spec-template.md` files
 continue to serve as software skeletons.
 
-For spec format 1, choose supporting Markdown filenames within
-`design/` and register every file written there. Use `assets/` for local
-attachments. See the shared [specification coverage rules][coverage]
-for when this layout applies.
-
-[coverage]: ../references/plan-command-common.md#specification-coverage
-
 For `create-todo`, `spec_content` contains the registered main document.
 Use the optional `artifact_index` and `artifact_context` variables for
 supporting paths and content. The renderer appends that data when a
 custom template omits the variables. Apply the shared [specification
 coverage rules](../references/plan-command-common.md#specification-coverage)
 when customizing either layout.
+
+## Customize the document layout
+
+Define the topics to split, when to split them, and what each supporting
+document should contain in the prompt template. Override `create-spec.md`
+for software or `general-create-spec.md` for general work. Also override
+`modify-spec.md` or `general-modify-spec.md` in the same effective
+`<spex_root>/templates/` when revisions should follow that policy.
+The separate skeleton templates define the main document's structure.
+
+Within the [specification coverage rules][coverage], an explicit user
+layout request takes precedence over template guidance. If the selected
+template gives no layout guidance and the user does not request a layout,
+write only the main document on create and retain the registered paths
+and membership on modify.
+
+For example, add this policy to the applicable prompt template:
+
+> For every spec involving a data migration, write the data mapping,
+> checkpoints, rerun procedure, and stop and rollback conditions in
+> `design/migration.md`. Keep the goals, overall constraints, and
+> observable acceptance criteria in the main document. Link to the
+> migration design from the main document.
+
+Apply this example to new specs prepared with `multi_spec=true`. With
+`multi_spec=false`, keep all design in the main document. Format 1 fixes
+the main path at `spec.md`, supporting Markdown under `design/`, and
+attachments under `assets/`, even when snapshot saving is disabled.
+For existing specs, start from the saved format and registered paths.
+When `meta.json` has no top-level `format` field, use the original
+registered paths. Changes to project configuration apply to future specs.
+
+Put an explicit anchor such as `<a id="rerun"></a>` before the relevant
+heading in `design/migration.md`. Register the complete manifest before
+planning tasks. Use [create registration][create-registration] for a
+new spec or [candidate registration][candidate-registration] when
+revising the layout. Include the main and all supporting documents.
+Reference the anchor in task details with
+`[Rerun procedure](design/migration.md#rerun)`, relative to the bundle
+root.
+
+[coverage]: ../references/plan-command-common.md#specification-coverage
+[create-registration]: ../commands/create.md#phase-5-design-specification
+[candidate-registration]: ../references/modify-staging.md#edit-an-owned-candidate
 
 ## Plan review context
 
