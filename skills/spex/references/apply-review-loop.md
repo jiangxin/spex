@@ -22,8 +22,9 @@ exit codes, stdout/stderr, quoting, and one-helper-per-shell.
 10. **Coding cwd:** when `$spex_worktree` is non-empty (bound in
     Phase 2), review / fix sub-agents MUST use it as
     `working_directory`. Do **not** switch the user's IDE root.
-11. Read omitted sources in review or fix prompts before acting. Use
-    [the task source helper](task-artifacts.md#read-an-omitted-task-source).
+11. Inspect the recorded implementation commit and use the current
+    published design for review and fixes. Before acting, read omitted
+    sources with [the task source helper](task-artifacts.md#read-an-omitted-task-source).
 
 **Caller precondition:** same as durable entry. Steps with
 `skip_commit` that skipped commit → Phase 7 without loading this

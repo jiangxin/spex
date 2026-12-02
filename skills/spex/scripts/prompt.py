@@ -36,7 +36,6 @@ from common import (
     todo_step_label,
 )
 from config import get_project_context
-from execution_snapshot import bind_execution_snapshot, resolve_execution_snapshot
 from plan_review import build_plan_review_context
 from repo_artifacts import bound_repository_worktree
 from spec_artifacts import DEFAULT_MAIN, ArtifactError, manifest_entries, read_main_artifact
@@ -687,7 +686,7 @@ def _spec_excerpt(content, references):
 
 
 def _build_task_context(
-    spec_dir, verbose_items=20, *, include_scope=False, manifest=None, design_dir=None,
+    spec_dir, verbose_items=20, *, include_scope=False, manifest=None, require_main=False,
 ):
     """Extract task context from a spec directory.
 
@@ -704,16 +703,18 @@ def _build_task_context(
         current_task_description, current_commit_title, resume_phase,
         skip_commit, future_tasks.
     """
-    design_dir = design_dir or spec_dir
-    spec_path = design_dir / DEFAULT_MAIN.path
+    spec_path = spec_dir / DEFAULT_MAIN.path
     if manifest is not None:
-        spec_path = design_dir / manifest_entries(manifest)[0].path
-        spec_content = read_main_artifact(design_dir, manifest) or ""
+        spec_path = spec_dir / manifest_entries(manifest)[0].path
+        spec_content = read_main_artifact(spec_dir, manifest)
+        if spec_content is None and require_main:
+            raise FileNotFoundError(f"{spec_path} not found")
+        spec_content = spec_content or ""
     elif spec_path.exists():
         spec_content = spec_path.read_text(encoding="utf-8")
     else:
         spec_content = ""
-    spec_content_concise = _trim_spec_content(spec_content, get_spec_description(design_dir))
+    spec_content_concise = _trim_spec_content(spec_content, get_spec_description(spec_dir))
 
     todo = load_todo(spec_dir)
     count = len(todo or [])
@@ -822,21 +823,10 @@ def _current_task(spec_dir):
     return next((item for item in load_todo(spec_dir) or [] if not item.get("completed_at")), {})
 
 
-def _task_snapshot(spec_dir, task_id):
-    stored = load_meta(spec_dir)
-    return resolve_execution_snapshot(spec_dir, task_id, stored.extras if stored else {})
-
-
 def _task_worktree(meta, checkout):
     if checkout.get("worktree"):
         return Path(checkout["worktree"])
     return bound_repository_worktree(meta.to_dict() if meta else {}, get_project_context())
-
-
-def _task_repository(spec_dir, snapshot, meta, checkout):
-    historical = snapshot is not None and snapshot.directory != spec_dir
-    oid = snapshot.commit_oid if historical else checkout.get("base_head")
-    return _task_worktree(meta, checkout), oid, historical
 
 
 def _build_metadata(template_name, spec_name=None):
@@ -861,25 +851,18 @@ def _build_metadata(template_name, spec_name=None):
         select_task = template_name == "apply-one-task"
         with guard_apply(spec_dir, write=select_task) as active:
             try:
-                snapshot = None
                 task = None
                 checkout = (active or {}).get("git") or {}
                 if template_name in _TASK_DESIGN_PROMPTS:
                     task = _current_task(spec_dir)
                     task_id = task.get("id")
-                    if task_id:
-                        snapshot = _task_snapshot(spec_dir, task_id)
                     if select_task and active and task_id:
                         title = (task.get("commit_title") or "").strip()
                         phase = "review" if title else "implement"
                         checkout = {**checkout, **bind_task(spec_dir, active, task_id, phase)}
-                        if phase == "implement" and snapshot.directory == spec_dir:
-                            snapshot = bind_execution_snapshot(
-                                spec_dir, task_id, checkout["base_head"],
-                            )
                 return _build_spec_metadata(
-                    template_name, spec_name, spec_dir, snapshot=snapshot, task=task,
-                    checkout=checkout,
+                    template_name, spec_name, spec_dir, task=task,
+                    checkout=checkout, require_main=bool(active and task),
                 )
             except (OSError, ValueError) as exc:
                 raise SystemExit(f"{spec_dir}: {exc}") from exc
@@ -888,7 +871,7 @@ def _build_metadata(template_name, spec_name=None):
 
 def _build_spec_metadata(
     template_name, spec_name, spec_dir=None, *,
-    staged=False, snapshot=None, task=None, checkout=None,
+    staged=False, task=None, checkout=None, require_main=False,
 ):
     if template_name == "create-todo" and not spec_name:
         raise TemplateError("create-todo.md requires a spec name")
@@ -944,18 +927,10 @@ def _build_spec_metadata(
         )
     elif template_name != "spec-template" and spec_name:
         modify = template_name in ("modify-spec", "modify-todo")
-        manifest = (meta.artifacts if meta else []) if modify or snapshot else None
-        design_dir = spec_dir
-        if snapshot and snapshot.directory != spec_dir:
-            design_dir = snapshot.directory
-            manifest = load_meta(design_dir).artifacts
-            metadata.update(
-                execution_snapshot_path=str(design_dir),
-                execution_repository_oid=snapshot.commit_oid,
-            )
+        manifest = meta.artifacts if meta else []
         metadata.update(_build_task_context(
-            spec_dir, include_scope=template_name == "apply-one-task",
-            manifest=manifest, design_dir=design_dir,
+            spec_dir, include_scope=template_name == "apply-one-task", manifest=manifest,
+            require_main=require_main,
         ))
         if modify:
             context = build_artifact_context(spec_dir, manifest, source=spec_name)
@@ -963,12 +938,13 @@ def _build_spec_metadata(
                 artifact_index=context.artifact_index, artifact_context=context.artifact_context,
             )
         elif task and template_name in _TASK_DESIGN_PROMPTS:
-            worktree, oid, historical = _task_repository(spec_dir, snapshot, meta, checkout or {})
+            checkout = checkout or {}
+            worktree = _task_worktree(meta, checkout)
             details = task.get("details") or ""
             context = build_artifact_context(
-                design_dir, manifest or [], details=details,
+                spec_dir, manifest, details=details,
                 source=f"step-{task['id']}", max_bytes=TASK_ARTIFACT_CONTEXT_BYTES,
-                repository=(worktree, oid), require_repository_pin=historical,
+                repository=(worktree, checkout.get("base_head")),
             )
             metadata.update(
                 artifact_index=context.artifact_index, artifact_context=context.artifact_context,
@@ -1345,15 +1321,12 @@ def _do_task_source(args):
             task = _current_task(spec_dir)
             if not task:
                 raise ArtifactError("no unfinished task")
-            snapshot = _task_snapshot(spec_dir, task["id"])
             stored = load_meta(spec_dir)
-            design = load_meta(snapshot.directory)
-            worktree, oid, historical = _task_repository(
-                spec_dir, snapshot, stored, (active or {}).get("git") or {},
-            )
+            checkout = (active or {}).get("git") or {}
             contents = read_artifact_source(
-                snapshot.directory, design.artifacts if design else [], args.ref,
-                worktree=worktree, commit_oid=oid, require_pin=historical, raw=args.raw,
+                spec_dir, stored.artifacts if stored else [], args.ref,
+                worktree=_task_worktree(stored, checkout), commit_oid=checkout.get("base_head"),
+                raw=args.raw,
             )
         except (OSError, ValueError) as exc:
             sys.exit(f"{spec_dir}: {args.ref}: {exc}")

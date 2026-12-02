@@ -69,7 +69,8 @@ rerunning pre-action. For those three routes, bind and validate
 same path contract as precheck. A verified nonfinal task completion resumes at
 the next unfinished task.
 The helper restores a missing commit title only after verifying the
-commit's task marker, parent, and tree.
+commit's task marker, parent, and tree. New commits keep the marker
+in the local Git reflog. Legacy sessions still verify their saved trailer.
 
 For `resume_phase=finished`, report verified completion and stop.
 For `resume_phase=post-action`, report that todo is committed and use
@@ -121,7 +122,7 @@ Parse JSON stdout and route as follows.
   handoff. Do **not** re-run unless `$task_prompt` was lost
   (e.g. new session).
 
-- The task prompt uses the current execution binding. Load every
+- The task prompt uses the current published specification. Load every
   `<omitted ref="…">` source before acting with
   [the task source helper](task-artifacts.md#read-an-omitted-task-source).
 
@@ -268,7 +269,8 @@ EOF
   - Do NOT stage any files under `$spex_root/`
 
 - Commit with the owned helper. It saves the staged tree and unique
-  task marker before committing in the bound worktree.
+  task marker before committing in the bound worktree. Git records the
+  marker in the local reflog. Pass the supplied commit message to Git.
 
 ```bash
 $spex_skill_dir/scripts/spex apply-helper commit-task \

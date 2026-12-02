@@ -34,6 +34,7 @@ Dependencies: {{ dependencies }}
 </task-scope>
 
 {% endif -%}
+Use the current published specification to guide delivery.
 {% if implementation_spec_excerpt -%}
 Consult the full specification at `{{ implementation_spec_path }}` for
 constraints and dependencies beyond the excerpt.

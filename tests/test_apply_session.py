@@ -14,6 +14,7 @@ import create_helper
 import hooks
 import prompt
 import pytest
+import review_helper
 import todo_helper
 from spec_session import SESSION_ENV, read_session, update_session
 
@@ -27,7 +28,7 @@ def bundle(tmp_path, monkeypatch):
     (spec / "todo.json").write_text(json.dumps(todo), encoding="utf-8")
     (spec / "meta.json").write_text("{}", encoding="utf-8")
     (spec / "spec.md").write_text("# Requirements", encoding="utf-8")
-    for module in (common, create_helper, prompt, todo_helper):
+    for module in (common, create_helper, prompt, review_helper, todo_helper):
         monkeypatch.setattr(module, "resolve_spec_dir", lambda *_a, **_kw: spec)
     return spec
 
@@ -164,15 +165,11 @@ def owned_checkout(bundle, capsys, monkeypatch, request):
 
 
 @pytest.mark.slow
-def test_execution_reads_bound_design_after_main_and_repository_move(
+def test_execution_reads_published_design_after_main_and_repository_move(
     bundle, monkeypatch, owned_checkout,
 ):
-    from execution_snapshot import resolve_execution_snapshot
-    from repo_artifacts import resolve_repo_reference
-
     repo = owned_checkout
     _git(repo, "commit", "-m", "Add reference")
-    first_oid = _git(repo, "rev-parse", "HEAD")
     read_session_before = read_session(bundle)
     # Start an independent task selection at the new repository tip.
     update_session(bundle, read_session_before["owner"], phase="selected")
@@ -187,10 +184,8 @@ def test_execution_reads_bound_design_after_main_and_repository_move(
     prompt._build_metadata("apply-one-task", "example")
     assert todo.read_bytes() == original_todo
     metadata = json.loads((bundle / "meta.json").read_text(encoding="utf-8"))
-    snapshot = resolve_execution_snapshot(bundle, 2, metadata)
-    assert snapshot.commit_oid == first_oid
-    assert metadata["execution_bindings"]["2"]["origin"] == "execution"
-    assert (snapshot.directory / "spec.md").is_file()
+    assert "execution_bindings" not in metadata
+    assert not (bundle / ".executions").exists()
 
     _git(repo, "rm", "new.txt")
     _git(repo, "commit", "-m", "Remove reference")
@@ -199,26 +194,20 @@ def test_execution_reads_bound_design_after_main_and_repository_move(
     metadata["artifacts"] = [
         {"path": "replacement.md", "role": "main", "kind": "specification", "format": "markdown"},
     ]
+    metadata["execution_bindings"] = {"2": {"snapshot": "unavailable legacy snapshot"}}
     (bundle / "meta.json").write_text(json.dumps(metadata), encoding="utf-8")
     for template in ("apply-review", "apply-fix"):
         context = prompt._build_metadata(template, "example")
-        assert "# Design at A" in context["spec_content"]
-        assert context["execution_snapshot_path"] == str(snapshot.directory)
-        assert context["execution_repository_oid"] == first_oid
-    assert resolve_repo_reference(
-        "spex-repo:/new.txt", repo, commit_oid=snapshot.commit_oid,
-    ).content == b"Chosen changes\n"
+        assert "# New design" in context["spec_content"]
 
     with monkeypatch.context() as patch:
         second_oid = _git(repo, "rev-parse", "HEAD")
         patch.setattr(prompt, "bind_task", lambda *_: {"base_head": second_oid})
         context = prompt._build_metadata("apply-one-task", "example")
-        assert context["execution_repository_oid"] == first_oid
-        assert context["implementation_spec_path"] == str(snapshot.directory / "spec.md")
-    assert resolve_execution_snapshot(bundle, 3, metadata).directory == bundle
+        assert context["implementation_spec_path"] == str(bundle / "replacement.md")
 
 
-def test_execute_fails_before_rendering_if_snapshot_cannot_be_written(
+def test_execute_fails_before_rendering_if_design_anchor_is_missing(
     bundle, monkeypatch, capsys,
 ):
     from spec_session import start_session
@@ -227,15 +216,30 @@ def test_execute_fails_before_rendering_if_snapshot_cannot_be_written(
     monkeypatch.setenv(SESSION_ENV, active["owner"])
     monkeypatch.setattr(prompt, "bind_task", lambda *_: {"base_head": "1" * 40})
 
-    def fail(*_args, **_kwargs):
-        raise OSError("snapshot storage is unavailable")
-
-    monkeypatch.setattr("modify_publish.copy_managed_files", fail)
-    with pytest.raises(SystemExit, match="snapshot storage is unavailable"):
+    todo = bundle / "todo.json"
+    tasks = json.loads(todo.read_text())
+    tasks[0]["details"] = "[Missing design](spec.md#missing)"
+    todo.write_text(json.dumps(tasks))
+    with pytest.raises(SystemExit, match="spec.md#missing"):
         prompt.main(["apply-one-task", "example", "--json"])
     assert capsys.readouterr().out == ""
     metadata = json.loads((bundle / "meta.json").read_text(encoding="utf-8"))
     assert "execution_bindings" not in metadata
+
+
+def test_owned_apply_fails_before_rendering_if_implicit_main_is_missing(
+    bundle, monkeypatch, capsys,
+):
+    from spec_session import start_session
+
+    active = start_session(bundle, "apply", phase="selected")
+    monkeypatch.setenv(SESSION_ENV, active["owner"])
+    monkeypatch.setattr(prompt, "bind_task", lambda *_: {"base_head": "1" * 40})
+    (bundle / "spec.md").unlink()
+
+    with pytest.raises(SystemExit, match=r"spec\.md not found"):
+        prompt.main(["apply-one-task", "example", "--json"])
+    assert capsys.readouterr().out == ""
 
 
 @pytest.mark.slow
@@ -268,8 +272,8 @@ def test_apply_records_intent_before_git_and_retries_unchanged_head(
     head = _git(repo, "rev-parse", "HEAD")
     assert result["commit_oid"] == head
     assert _git(repo, "rev-parse", "HEAD^") == base
-    assert before["commit_intent"]["marker"] in _git(repo, "log", "-1", "--format=%B")
-    assert before["owner"] not in _git(repo, "log", "-1", "--format=%B")
+    assert _git(repo, "log", "-1", "--format=%B") == "feat: apply changes"
+    assert before["commit_intent"]["reflog_action"] in _git(repo, "reflog", "-1", "--format=%gs")
     assert read_session(bundle)["commit_intent"]["committed_head"] == head
     assert _git(repo, "log", "-1", "--format=%an <%ae>") == "Apply Test <test@example.invalid>"
 
@@ -387,6 +391,11 @@ def test_resume_recovers_commit_and_never_creates_a_second_one(
 @pytest.mark.slow
 def test_resume_rejects_commit_not_matched_to_intent(bundle, monkeypatch, owned_checkout):
     repo = owned_checkout
+    active = read_session(bundle)
+    update_session(bundle, active["owner"], commit_intent={
+        "tree": _git(repo, "write-tree"),
+        "reflog_action": f"spex apply {active['session_id']}/1",
+    })
     _git(repo, "commit", "-m", "unrelated commit")
     before = read_session(bundle)
     monkeypatch.delenv(SESSION_ENV)
@@ -394,6 +403,21 @@ def test_resume_rejects_commit_not_matched_to_intent(bundle, monkeypatch, owned_
         apply_helper.main(["resume", "example", "--confirm-stopped"])
     assert read_session(bundle) == before
     assert not json.loads((bundle / "todo.json").read_text())[0]["commit_title"]
+
+
+@pytest.mark.slow
+def test_resume_accepts_legacy_commit_trailer(bundle, capsys, monkeypatch, owned_checkout):
+    repo = owned_checkout
+    active = read_session(bundle)
+    marker = f"Spex-Apply-Task: {active['session_id']}/1"
+    update_session(bundle, active["owner"], commit_intent={
+        "tree": _git(repo, "write-tree"),
+        "marker": marker,
+    })
+    _git(repo, "commit", "-m", "feat: complete legacy task", "-m", marker)
+    monkeypatch.delenv(SESSION_ENV)
+    apply_helper.main(["resume", "example", "--confirm-stopped"])
+    assert json.loads(capsys.readouterr().out)["resume_phase"] == "review"
 
 
 @pytest.fixture

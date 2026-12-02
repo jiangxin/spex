@@ -6,6 +6,7 @@ import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
 from importlib.machinery import SourceFileLoader
+from io import StringIO
 from pathlib import Path
 from typing import Optional
 from unittest.mock import patch
@@ -1041,6 +1042,108 @@ class TestTemporaryCreateLogs:
         with pytest.raises(SystemExit, match="could not allocate a unique temporary log ID"):
             self._begin(capsys, "-d")
         assert (existing / "trace.jsonl").read_bytes() == contents
+
+    @pytest.mark.slow
+    def test_create_precheck_binds_linked_worktree_and_branch(
+        self, tmp_path, monkeypatch, capsys,
+    ):
+        from config import clear_config_cache
+
+        main = tmp_path / "main"
+        linked = tmp_path / "linked"
+        storage = tmp_path / "storage"
+        main.mkdir()
+
+        def git(cwd, *args):
+            return subprocess.check_output(["git", *args], cwd=cwd, text=True).strip()
+
+        git(main, "init", "-q", "-b", "dev")
+        git(main, "-c", "user.name=Test", "-c", "user.email=test@example.com",
+            "commit", "-q", "--allow-empty", "-m", "Initial")
+        git(main, "worktree", "add", "-q", "-b", "master", str(linked))
+        assert git(main, "rev-parse", "HEAD") == git(linked, "rev-parse", "HEAD")
+        config = tmp_path / ".spex.toml"
+        config.write_text(
+            f"[spex]\nspex_root = {json.dumps(str(storage))}\nmain_branch_name = 'master'\n"
+            "inherit_config = false\n",
+        )
+        monkeypatch.setenv("SPEX_CONFIG_FILE", str(config))
+        monkeypatch.delenv("SPEX_LOG_DIR", raising=False)
+        monkeypatch.delenv("SPEX_TRACE_FILE", raising=False)
+        monkeypatch.setattr(sys, "stdin", StringIO(""))
+
+        def run(cwd, *args):
+            monkeypatch.chdir(cwd)
+            clear_config_cache()
+            _spex_mod.main(["create-helper", *args])
+
+        precheck = ("precheck", "--begin-log", "--expected-worktree", str(linked))
+        with pytest.raises(SystemExit, match="expected worktree"):
+            run(main, *precheck, "--expected-branch", "master")
+        with pytest.raises(SystemExit, match="expected branch"):
+            run(linked, *precheck, "--expected-branch", "dev")
+        assert not (storage / "tmp").exists()
+        assert git(main, "branch", "--show-current") == "dev"
+
+        run(linked, *precheck)
+        log = json.loads(capsys.readouterr().out)
+        logs = Path(log["log_path"]).parent
+        prepare = ("prepare-spec", "--log-id", log["log_id"], "--description", "Test checkout")
+        with (
+            patch("create_helper.datetime") as clock,
+            patch("hooks.run_pre_action") as hook,
+        ):
+            clock.now.return_value.strftime.return_value = "2026-01-01-12-00"
+            with pytest.raises(SystemExit, match="3"):
+                run(main, *prepare, "--name", "candidate")
+            assert (
+                f"expected worktree {linked.resolve()}, found {main.resolve()}"
+                in capsys.readouterr().err
+            )
+            git(linked, "switch", "-q", "-c", "drifted")
+            with pytest.raises(SystemExit, match="3"):
+                run(linked, *prepare, "--name", "candidate")
+            diagnostic = capsys.readouterr().err
+            assert "expected branch 'master'" in diagnostic
+            assert "found 'drifted'" in diagnostic
+            assert logs.is_dir()
+            assert not (storage / "specs").exists()
+            hook.assert_not_called()
+
+            git(linked, "switch", "-q", "master")
+            class DriftingRequirement(StringIO):
+                def read(self, *args):
+                    git(linked, "switch", "-q", "drifted")
+                    return super().read(*args)
+
+            with monkeypatch.context() as patch_stdin:
+                patch_stdin.setattr(sys, "stdin", DriftingRequirement("Requirement"))
+                with pytest.raises(SystemExit, match="3"):
+                    run(linked, *prepare, "--name", "candidate")
+            diagnostic = capsys.readouterr().err
+            assert "expected branch 'master'" in diagnostic
+            assert "found 'drifted'" in diagnostic
+            assert logs.is_dir()
+            assert not (storage / "specs").exists()
+            hook.assert_not_called()
+
+            git(linked, "switch", "-q", "master")
+            existing = storage / "specs" / "2026-01-01-12-00-existing"
+            existing.mkdir(parents=True)
+            with pytest.raises(SystemExit, match="1"):
+                run(linked, *prepare, "--name", "existing")
+            assert logs.is_dir()
+            hook.assert_not_called()
+            run(linked, *prepare, "--name", "candidate")
+            assert hook.call_count == 1
+            assert hook.call_args.kwargs["workdir"] == linked.resolve()
+
+        info = json.loads(capsys.readouterr().out)
+        meta = json.loads((Path(info["spec_path"]) / "meta.json").read_text())
+        assert meta["workdir"] == str(linked.resolve())
+        assert meta["branch"] == "master"
+        assert not logs.exists()
+        clear_config_cache()
 
     @pytest.mark.slow
     def test_concurrent_create_prechecks_in_one_git_checkout(self, tmp_path, monkeypatch):

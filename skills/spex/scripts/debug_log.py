@@ -22,10 +22,11 @@ from config import get_project_storage, load_config
 MAX_STREAM_BYTES = 256 * 1024
 PROMPT_STDOUT_LOG_BYTES = 2 * 1024
 DEBUG_LOG_NAME = "debug.log"
+CREATE_CHECKOUT_NAME = "create-checkout.json"
 TRACE_JSONL_NAME = "trace.jsonl"
 SPEC_LOG_DIR = "logs"
 SPEC_LOG_FILES = frozenset({
-    DEBUG_LOG_NAME, TRACE_JSONL_NAME,
+    DEBUG_LOG_NAME, TRACE_JSONL_NAME, CREATE_CHECKOUT_NAME,
     f"{DEBUG_LOG_NAME}.prev_end", f"{DEBUG_LOG_NAME}.apply_span",
 })
 _LOG_ID_RE = re.compile(r"[0-9a-f]{32}")

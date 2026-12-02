@@ -6,6 +6,7 @@ import json
 import shutil
 from tempfile import NamedTemporaryFile
 
+from artifact_context import validate_task_references
 from common import atomic_write_json
 from published_revision import (
     bundle_copy,
@@ -108,6 +109,8 @@ def prepare(spec_dir, todo_data, has_transaction, *, save_versions):
             raise ValueError(f"Modify revision already exists: {target}")
     meta_path = spec_dir / "meta.json"
     meta = _read(meta_path)
+    validate_task_references(spec_dir, meta.get("artifacts", []), todo_data, skip_completed=True)
+    meta.pop("execution_bindings", None)
     atomic_write_json(meta_path, {**meta, "version": version})
     expected = publication_files(spec_dir, todo_data, has_transaction)
     atomic_write_json(pending, {

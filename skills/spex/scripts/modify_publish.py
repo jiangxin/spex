@@ -21,7 +21,6 @@ from common import (
     wrap_text,
 )
 from config import get_project_context, load_config
-from execution_snapshot import preserve_baseline_execution
 from modify_stage import (
     bundle_files,
     discard_stage_copy,
@@ -31,7 +30,6 @@ from modify_stage import (
     staged_todo_path,
     verify_baseline,
 )
-from publication_bindings import publication_bindings
 from published_revision import finish_publication
 from repo_artifacts import bound_repository_worktree, pin_repository_head
 from spec_artifacts import (
@@ -48,7 +46,7 @@ from todo_helper import validate_todo
 _BOUND_METADATA = (
     "name", "workdir", "main_worktree", "remote_url", "branch", "spex_branch",
     "spex_worktree", "task_mode", "multi_spec", "use_git_worktree", "created_at",
-    "execution_bindings", "format",
+    "format",
 )
 
 
@@ -133,17 +131,9 @@ def prepare_publication(spec_dir: Path, active: dict) -> PublicationPlan:
     previous = validate_todo(staged_todo_path(baseline))
     _verify_todo_progress(previous, todo)
     manifest = [asdict(item) for item in artifacts]
-    old_bindings = proposed.get("execution_bindings")
-    bindings = publication_bindings(
-        spec_dir, baseline, candidate, previous, todo,
-        baseline_files=live_files, version=version,
-        baseline_oid=active.get("baseline_repository_oid", oid), candidate_oid=oid,
-        worktree=worktree, candidate_manifest=manifest,
-    )
-    if bindings or old_bindings is not None:
-        proposed["execution_bindings"] = bindings
+    proposed.pop("execution_bindings", None)
     validate_document_links(candidate, artifacts, worktree=worktree, commit_oid=oid)
-    validate_task_references(candidate, manifest, todo, current_only=True)
+    validate_task_references(candidate, manifest, todo, skip_completed=True)
     if (candidate / TODO_LOCK).exists():
         number_todo_items(todo)
     proposed["artifacts"] = manifest
@@ -384,7 +374,7 @@ def publish(spec_dir, active, *, capture_branch, sync_branch, run_post_action, c
         return
     if active["phase"] not in ("publishing", "publish-hook", "publish-commit"):
         raise ValueError(f"{spec_dir}: cannot publish during modify phase {active['phase']}")
-    baseline, candidate = verify_baseline(spec_dir, active)
+    _, candidate = verify_baseline(spec_dir, active)
     if active["phase"] == "publishing":
         _normalize_publication_candidate(candidate, active)
     if fingerprint(candidate, bundle_files(candidate)) != active["publish_files"]:
@@ -397,9 +387,6 @@ def publish(spec_dir, active, *, capture_branch, sync_branch, run_post_action, c
             commit_oid=active.get("repository_oid"),
         )
     if active["phase"] == "publishing":
-        preserve_baseline_execution(
-            spec_dir, baseline, active["baseline_files"], read_bundle_metadata(candidate),
-        )
         active = _install_publication(spec_dir, active, candidate)
     if fingerprint(spec_dir, bundle_files(spec_dir)) != active["publish_files"]:
         raise ValueError(f"live specification changed after installation: {spec_dir}")

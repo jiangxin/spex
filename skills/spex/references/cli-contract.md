@@ -50,5 +50,7 @@ on stdout and accepts no output-file option. On failure it reports
 stderr with empty stdout. A blank render names the template in stderr.
 The prompt includes the main document, full supporting documents, and
 the task list even when a template override omits those inputs. The
-helper requires an idle specification and validates current repository
-references at one HEAD OID and historical references at their saved OIDs.
+helper requires an idle specification. It validates registered document
+references at one repository HEAD OID and checks unfinished task
+references against the current published artifacts. Completed task
+references remain visible as historical text.
