@@ -1764,7 +1764,7 @@ class TestApplyPrecheckSideEffectsAndAllDependency:
         for needle in (
             "Side effects", "spex/<name>", "meta.branch", "spex_branch",
             "meta.json", "branch description", "pre-action hook",
-            "meta.use_git_worktree", "coding_path",
+            "coding_path", "in-place execution",
         ):
             _index(phase2, needle)
         for path in (APPLY_MD, APPLY_ONE_STEP_MD):

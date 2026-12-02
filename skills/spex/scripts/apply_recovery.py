@@ -105,7 +105,7 @@ def _recover_task(spec_dir, active, *, abandon):
     if phase in ("precheck-running", "precheck-hook-running"):
         raise ValueError("apply pre-action outcome is unverified; inspect the hook before recovery")
     if phase == "prechecked":
-        checkout = git_checkout(spec_dir)
+        checkout = git_checkout(spec_dir, active=active)
         return {
             "resume_phase": "select-task",
             **_recovery_paths(spec_dir, active, checkout["worktree"]),
@@ -159,6 +159,7 @@ def _recovery_paths(spec_dir, active, cwd):
     meta = load_meta(spec_dir)
     return {
         "spex_root": str(root),
+        "coding_path": str(cwd),
         "spex_worktree": str(cwd) if meta and meta.spex_worktree else "",
     }
 

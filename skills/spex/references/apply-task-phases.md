@@ -37,13 +37,11 @@ $spex_skill_dir/scripts/spex apply-helper precheck --name "$spec_name" --json
   and pre-action, equivalent to the former config Paths output.
   If the result is invalid or the path is missing or relative, report
   the error and STOP.
-- Bind `$spex_worktree` from JSON `spex_worktree` (alias `coding_path`).
-  With branch management enabled, precheck creates or reuses a linked
-  worktree when `meta.use_git_worktree` is true. Otherwise it may
-  switch in place.
-  An empty path means in-place apply.
-  If non-empty, use that path for implementation, Git, review, and
-  fixes. Keep the IDE root and workspace unchanged.
+- Bind `$spex_worktree` from JSON `coding_path`. Require an absolute
+  path for both linked and in-place execution. Use it for
+  implementation, Git, review, and fixes. Keep the IDE root and
+  workspace unchanged. The JSON `spex_worktree` field reports only
+  the dedicated worktree and is empty for in-place execution.
 - Use `$spex_root` for dirty filtering and staging exclusions.
   Pass both paths to the Phases 4–5 sub-agent in `apply`.
 
@@ -65,7 +63,7 @@ helper reports an unverified pre-action outcome, inspect the hook and
 preserve the session without rerunning it. Route
 `select-task`, `implement`, or `review` through Phase 3 without
 rerunning pre-action. For those three routes, bind and validate
-`spex_root` and `spex_worktree` from the resume JSON using the
+`spex_root` and `coding_path` from the resume JSON using the
 same path contract as precheck. A verified nonfinal task completion resumes at
 the next unfinished task.
 The helper restores a missing commit title only after verifying the
@@ -187,9 +185,8 @@ $spex_skill_dir/scripts/spex apply-helper dirty --json --name "$spec_name"
   `"paths"`, `"spex_root"` (absolute)
 - Prefer `--spex-root "$spex_root"` when the Paths bind must be
   forced; otherwise CLI uses Paths absolute `spex_root`
-- Always pass `--name "$spec_name"` so dirty uses
-  `meta.spex_worktree` as git cwd when set (linked worktree
-  dirtiness is invisible from the main checkout alone)
+- Always pass `--name "$spec_name"` so dirty checks the bound
+  execution directory.
 - Clean skip (`auto`/`true` + not `$dirty`) still must satisfy
   the task acceptance criteria
 

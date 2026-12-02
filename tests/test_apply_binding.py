@@ -1,11 +1,14 @@
 """Verify that first-apply resource preparation can safely resume."""
 
+import io
+import json
 import subprocess
+from contextlib import nullcontext
 from types import SimpleNamespace
 
 import pytest
 from apply_binding import BindingError, plan_branch, prepare_branch
-from apply_helper import _ensure_branch, _prepare_workspace
+from apply_helper import _do_verify_handoff, _ensure_branch, _prepare_workspace
 from common import SpecMeta, atomic_write_json, load_meta
 
 pytestmark = pytest.mark.slow
@@ -27,6 +30,39 @@ def repo(tmp_path):
     git(path, "-c", "user.name=Test", "-c", "user.email=test@example.org",
         "commit", "-m", "Initial")
     return path
+
+
+def test_general_handoff_uses_legacy_session_checkout(repo, tmp_path, monkeypatch, capsys):
+    checkout = tmp_path / "linked"
+    git(repo, "worktree", "add", "-b", "execution", str(checkout))
+    git(checkout, "-c", "user.name=Test", "-c", "user.email=test@example.org",
+        "commit", "--allow-empty", "-m", "Execution commit")
+    root = checkout / "spex"
+    spec = root / "specs" / "guide"
+    spec.mkdir(parents=True)
+    atomic_write_json(spec / "meta.json", {
+        "workdir": str(repo), "task_mode": "general", "spex_branch": "execution",
+    })
+    atomic_write_json(spec / "todo.json", [{
+        "id": 1, "name": "Write guide", "details": "", "completed_at": "",
+        "commit_title": "", "skip_commit": True,
+    }])
+    active = {"git": {"worktree": str(checkout)}, "spex_root": str(root)}
+    ctx = SimpleNamespace(top_workdir=repo, cwd=repo, spex_root=tmp_path / "other")
+    monkeypatch.setattr("common.resolve_spec_dir", lambda name: spec)
+    monkeypatch.setattr("config.get_project_context", lambda: ctx)
+    monkeypatch.setattr("apply_helper.guard_apply", lambda path: nullcontext(active))
+    monkeypatch.setattr("apply_helper.verify_task", lambda *_: None)
+    evidence = [{
+        "kind": "inspection", "criterion": "Guide checked",
+        "location": "guide.md", "observation": "Guide exists",
+    }]
+    monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps(evidence)))
+
+    head = git(checkout, "rev-parse", "HEAD")
+    _do_verify_handoff(SimpleNamespace(name=spec.name, id=1, head=head))
+
+    assert json.loads(capsys.readouterr().out)["task_id"] == 1
 
 
 def test_resumes_resource_preparation(repo, tmp_path, monkeypatch):

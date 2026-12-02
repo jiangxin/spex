@@ -1071,7 +1071,7 @@ def _enrich_review_metadata(
         review_data=review_data,
         finding_id=finding_id or "",
         commit_sha=metadata.get("commit_sha") or "",
-        cwd=metadata.get("spex_worktree") or None,
+        cwd=metadata.get("spex_worktree") or metadata.get("workdir") or None,
     )
     metadata.update(compact)
     return metadata

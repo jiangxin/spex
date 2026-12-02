@@ -58,7 +58,7 @@ def bind_task(spec_dir, active, task_id, resume_phase):
                 if resume_phase == "review":
                     verify_review_checkout(spec_dir, active, task_id, cwd, head)
                 return active["git"]
-            checkout = git_checkout(spec_dir)
+            checkout = git_checkout(spec_dir, active=active)
             if resume_phase == "review":
                 verify_review_checkout(
                     spec_dir, {}, task_id, checkout["worktree"], checkout["base_head"],

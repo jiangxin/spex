@@ -141,10 +141,20 @@ def _extract_spec_name_for_branch(spec_dir: Path, meta) -> str:
 def resolve_apply_git_cwd(
     meta: SpecMeta | None,
     fallback: str | Path | None,
+    *,
+    active=None,
 ) -> str | Path | None:
-    """Prefer ``meta.spex_worktree`` when set; otherwise ``fallback``."""
+    """Resolve the published binding or the checkout saved by a legacy session."""
+    from apply_binding import WORKSPACE_BOUND
+
     if meta and meta.spex_worktree:
         return meta.spex_worktree
+    if active and not (meta and meta.extras.get(WORKSPACE_BOUND)):
+        checkout = (active.get("git") or {}).get("worktree")
+        if checkout:
+            return checkout
+    if meta and meta.workdir:
+        return meta.workdir
     return fallback
 
 
@@ -602,7 +612,7 @@ def _precheck(spec_dir, ctx, args, *, active=None):
         sys.exit(str(exc))
 
     meta = common.load_meta(spec_dir) or SpecMeta()
-    git_cwd = resolve_apply_git_cwd(meta, meta.workdir or ctx.top_workdir)
+    git_cwd = resolve_apply_git_cwd(meta, ctx.top_workdir or ctx.cwd, active=active)
     if active:
         update_session(spec_dir, active["owner"], phase="precheck-hook-running")
     hooks.run_pre_action(
@@ -614,18 +624,19 @@ def _precheck(spec_dir, ctx, args, *, active=None):
         workdir=git_cwd,
         spec_name=spec_dir.name,
     )
-    coding_path = str(Path(meta.spex_worktree).resolve()) if meta.spex_worktree else ""
+    coding_path = str(Path(git_cwd).resolve())
+    spex_worktree = coding_path if meta.spex_worktree else ""
     if args.json or active:
         # Match a fresh config process in the caller's checkout after branch setup and hooks.
         cfg.clear_config_cache()
         spex_root = cfg.get_project_context(ctx.cwd).spex_root
         if active:
             update_session(spec_dir, active["owner"], phase="prechecked", spex_root=spex_root)
-    if coding_path:
+    if spex_worktree:
         logger.info("Coding path (spex worktree): %s", coding_path)
-    if args.json or coding_path:
+    if args.json or spex_worktree:
         result = {
-            "spex_worktree": coding_path,
+            "spex_worktree": spex_worktree,
             "spex_branch": meta.spex_branch or "",
             "coding_path": coding_path,
         }
@@ -654,11 +665,11 @@ def _do_ensure_branch(args):
     import config as cfg
     ctx = cfg.get_project_context()
     spec_dir = common.resolve_spec_dir(args.name)
-    with guard_apply(spec_dir, write=True):
-        _ensure_branch(spec_dir, ctx)
+    with guard_apply(spec_dir, write=True) as active:
+        _ensure_branch(spec_dir, ctx, active=active)
 
 
-def _ensure_branch(spec_dir, ctx):
+def _ensure_branch(spec_dir, ctx, *, active=None):
     import common
     from apply_binding import WORKSPACE_BOUND
     from branch import branch_exists, get_current_branch
@@ -667,8 +678,7 @@ def _ensure_branch(spec_dir, ctx):
     bound = meta.extras.get(WORKSPACE_BOUND)
     if bound and not meta.spex_branch:
         return
-    # Prefer spex worktree when set; else main top_workdir.
-    cwd = resolve_apply_git_cwd(meta, meta.workdir if bound else ctx.top_workdir)
+    cwd = resolve_apply_git_cwd(meta, ctx.top_workdir, active=active)
     # Worktree create/reuse still needs the main repo as fallback cwd.
     validate_cwd = ctx.top_workdir
     if meta.use_git_worktree:
@@ -846,9 +856,11 @@ def _do_dirty(args):
     name = getattr(args, "name", None)
     if name:
         spec_dir = common.resolve_spec_dir(name)
-        with guard_apply(spec_dir):
+        with guard_apply(spec_dir) as active:
             meta = common.load_meta(spec_dir)
-            cwd = resolve_apply_git_cwd(meta, cwd)
+            cwd = resolve_apply_git_cwd(meta, cwd, active=active)
+            if active and active.get("spex_root") and not getattr(args, "spex_root", None):
+                spex_root = active["spex_root"]
 
     try:
         dirty, paths, spex_root_abs = collect_dirty(spex_root, cwd=cwd)
@@ -883,10 +895,10 @@ def _do_verify_handoff(args):
     spec_dir = resolve_spec_dir(args.name)
     with guard_apply(spec_dir) as active:
         verify_task(spec_dir, active, args.id)
-        _verify_handoff(spec_dir, args)
+        _verify_handoff(spec_dir, args, active=active)
 
 
-def _verify_handoff(spec_dir, args):
+def _verify_handoff(spec_dir, args, *, active=None):
     from branch import get_current_branch
     from common import load_meta, sha_from_commit_title
     from config import get_project_context
@@ -903,8 +915,9 @@ def _verify_handoff(spec_dir, args):
             raise ValueError("handoff task is not the first unfinished step")
         skip_commit = normalize_skip_commit(task.get("skip_commit"))
         ctx = get_project_context()
-        cwd = resolve_apply_git_cwd(meta, ctx.top_workdir or ctx.cwd)
-        if not ctx.spex_root:
+        cwd = resolve_apply_git_cwd(meta, ctx.top_workdir or ctx.cwd, active=active)
+        spex_root = (active or {}).get("spex_root") or ctx.spex_root
+        if not spex_root:
             raise ValueError("spex_root is not configured")
         if meta.spex_branch and get_current_branch(cwd) != meta.spex_branch:
             raise ValueError("checkout is no longer on the spec branch")
@@ -927,7 +940,7 @@ def _verify_handoff(spec_dir, args):
             raise ValueError("the general task requires a recorded commit")
         if head != args.head:
             raise ValueError("HEAD changed during general task execution")
-        dirty, paths, _ = collect_dirty(ctx.spex_root, cwd=cwd)
+        dirty, paths, _ = collect_dirty(spex_root, cwd=cwd)
         if dirty:
             raise ValueError(f"working tree changed outside spex_root: {', '.join(paths)}")
         evidence = validate_acceptance_evidence(json.load(sys.stdin))

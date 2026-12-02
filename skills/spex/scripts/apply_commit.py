@@ -31,11 +31,13 @@ def _git(cwd, *args, message=None, reflog_action=None):
     return result.stdout.strip()
 
 
-def git_checkout(spec_dir):
+def git_checkout(spec_dir, *, active=None):
     """Inspect the spec's bound worktree, requiring an attached Git branch."""
+    from apply_helper import resolve_apply_git_cwd
+
     meta = load_meta(spec_dir)
     ctx = get_project_context()
-    worktree = (meta.spex_worktree if meta else "") or ctx.top_workdir or ctx.cwd
+    worktree = resolve_apply_git_cwd(meta, ctx.top_workdir or ctx.cwd, active=active)
     cwd = Path(worktree).resolve()
     if Path(_git(cwd, "rev-parse", "--show-toplevel")).resolve() != cwd:
         raise ValueError(f"bound checkout is not a Git worktree root: {cwd}")
@@ -51,7 +53,7 @@ def git_checkout(spec_dir):
 
 def verify_checkout(spec_dir, active):
     expected = active.get("git") or {}
-    current = git_checkout(spec_dir)
+    current = git_checkout(spec_dir, active=active)
     for field in ("worktree", "branch"):
         if current[field] != expected.get(field):
             raise ValueError(f"apply {field} drift: expected {expected.get(field)!r}, "

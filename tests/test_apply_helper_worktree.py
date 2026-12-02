@@ -710,7 +710,8 @@ class TestPrecheckWorktreeOutput:
         payload = json.loads(run("apply-helper", "precheck", "--name", spec_name, "--json"))
         assert expected == str(tmp_path / "switched")
         assert payload == {
-            "spex_root": expected, "spex_branch": branch, "spex_worktree": "", "coding_path": "",
+            "spex_root": expected, "spex_branch": branch,
+            "spex_worktree": "", "coding_path": str(main),
         }
 
 
