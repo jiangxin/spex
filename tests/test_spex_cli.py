@@ -27,7 +27,7 @@ _spec = importlib.util.spec_from_file_location(
 _spex_mod = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(_spex_mod)
 
-from config import ProjectContext  # noqa: E402
+from config import ProjectContext, config_keys  # noqa: E402
 
 _build_config_sections = _spex_mod._build_config_sections
 _print_config_sections = _spex_mod._print_config_sections
@@ -150,11 +150,7 @@ class TestBuildConfigSections:
         assert name == "Config"
         assert kind == "kv"
         keys = [k for k, _ in entries]
-        assert keys == [
-            "spex_root", "branch_management",
-            "main_branch_name", "submit_method",
-            "step_review", "use_git_worktree", "inherit_config",
-        ]
+        assert keys == list(config_keys())
 
     def test_config_section_values(self):
         ctx = _make_context()
@@ -290,6 +286,35 @@ class TestPrintConfigSections:
 
 class TestRunConfig:
     """Tests for _run_config."""
+
+    def test_schema_options_are_listed_and_queryable(self, capsys, monkeypatch):
+        import config
+
+        monkeypatch.setattr(
+            config, "_CONFIG_SCHEMA", [*config._CONFIG_SCHEMA, ("future_setting", False, "")],
+        )
+        ctx = _make_context()
+        ctx.config.update(multi_spec=True, save_spec_versions=False, future_setting=True)
+        monkeypatch.setattr(config, "get_project_context", lambda: ctx)
+
+        def read_values():
+            return dict(line.strip().split(" =", 1) for line in capsys.readouterr().out.splitlines()
+                        if " =" in line)
+
+        for args in ([], ["--all"], ["get", "multi_spec", "config.save-spec-versions",
+                                     "future-setting", "config.future_setting"]):
+            _run_config(args)
+            values = {key.rstrip(): value.strip() for key, value in read_values().items()}
+            assert values["multi_spec"] == "true"
+            assert values["save_spec_versions"] == "false"
+            assert values["future_setting"] == "true"
+            if not args or args == ["--all"]:
+                assert set(config.config_keys()) <= values.keys()
+
+        _run_config(["get", "spex_root", "config.spex_root"])
+        assert [line.split(" = ")[1] for line in capsys.readouterr().out.splitlines()] == [
+            ctx.spex_root, ctx.config["spex_root"],
+        ]
 
     def test_default_output_shows_all_sections(self, capsys):
         ctx = _make_context()

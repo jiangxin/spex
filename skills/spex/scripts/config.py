@@ -52,6 +52,11 @@ _CONFIG_SCHEMA: list[tuple[str, str | bool, str]] = [
 
 _DEFAULTS: SpexConfig = {k: v for k, v, _ in _CONFIG_SCHEMA}
 
+
+def config_keys() -> tuple[str, ...]:
+    """Return supported settings in configuration template order."""
+    return tuple(key for key, _, _ in _CONFIG_SCHEMA)
+
 @dataclass
 class _ProjectLocation:
     cwd: Path
