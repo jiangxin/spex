@@ -95,9 +95,16 @@ EOF
 
 ### Phase 5: Edit Candidate Documents
 
-- Use `$modify_prompt` to update the candidate main and affected supporting
-  documents. Register the complete candidate manifest if document paths or
-  membership change, following the staged editing reference from Phase 3.
+- Start from the registered candidate documents and follow the layout
+  precedence in [specification coverage](../references/plan-command-common.md#specification-coverage).
+  Use the selected `$modify_prompt` to update the candidate main and affected supporting
+  documents. Preserve registered paths and membership if neither the request
+  nor the template calls for a layout change.
+- When paths or membership change, update document links and remove
+  superseded files in the candidate. Register the complete candidate
+  manifest, following the staged editing reference from Phase 3. Update
+  affected uncommitted task references in Phase 7 and protect completed
+  steps and pending reviews through Phases 7 and 8.
 - Incorporate request sources using the
   [self-contained delivery rules](../references/plan-command-common.md#self-contained-delivery)
   for all templates, including custom overrides.

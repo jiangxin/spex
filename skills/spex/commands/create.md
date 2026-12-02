@@ -97,9 +97,13 @@ plan, and verifiable acceptance criteria. Use a Detailed Design and Test
 Plan for `software`, or a Delivery Plan and Acceptance Plan for `general`.
 Use the selected skeleton's headings.
 
-Follow [specification coverage](../references/plan-command-common.md#specification-coverage)
-using the saved `multi_spec` value. Fill User Clarification from
-`$requirement`. Preserve Constraints and `<!-- spex:begin:* -->` markers.
+Follow [specification coverage](../references/plan-command-common.md#specification-coverage).
+With saved `multi_spec=false`, write all design in `spec.md` and
+register only the default main entry. With saved `multi_spec=true`,
+use the layout request and the selected `$spec_prompt`'s guidance to
+allocate supporting documents. Use only the main document if neither
+supplies a reason to split. Fill User Clarification from `$requirement`.
+Preserve Constraints and `<!-- spex:begin:* -->` markers.
 Use [self-contained delivery](../references/plan-command-common.md#self-contained-delivery)
 when incorporating original material and referencing delivered sources.
 

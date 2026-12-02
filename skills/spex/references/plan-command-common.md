@@ -65,13 +65,16 @@ Identify applicable design topics before allocating sections. Cover the
 same decisions, rationale, dependencies, constraints, edge cases, failure and
 recovery behavior, and observable acceptance in either document layout.
 Keep goals, scope, cross-cutting constraints, decision summaries,
-open questions, and acceptance in the main document. With
-`multi_spec=false`, keep all design there. With `multi_spec=true`,
-split only topics that need an independent review into supporting
-Markdown, such as interaction, architecture, data, security, or operations.
-Creation saves the effective `multi_spec` value in `meta.json`. Use the
-specification's registered artifacts for subsequent operations. Changes
-to `.spex.toml` affect new specifications only.
+open questions, and acceptance in the main document.
+
+Before writing, determine the permitted layout from the saved
+`multi_spec` value for create or from the registered artifacts and
+format for modify. Changes to `.spex.toml` affect newly created specs only.
+Within those constraints, follow any explicit user layout request,
+then the selected prompt template's guidance for unspecified layout
+decisions. If a requested layout conflicts with the saved constraints,
+identify the conflicting path or rule and resolve the layout before
+registering it.
 
 New specifications created with `multi_spec=true` record
 `"format": 1` in their metadata. Keep the main document at `spec.md`,

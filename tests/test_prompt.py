@@ -1429,6 +1429,35 @@ class TestApplyCommitUserIdentity:
 class TestModifySpecTemplate:
     """Test modify-spec template and prompt logging behavior."""
 
+    @pytest.mark.parametrize(("mode", "prefix", "topic"), [
+        ("software", "", "data migration"),
+        ("general", "general-", "delivery procedures"),
+    ])
+    def test_modify_spec_renders_selected_layout_policy(
+        self, tmp_path, monkeypatch, mode, prefix, topic,
+    ):
+        from prompt import render_prompt
+
+        name = "test-topic"
+        repo, spec_dir = _setup_topic(tmp_path, name, [])
+        monkeypatch.chdir(repo)
+        (spec_dir / "meta.json").write_text(
+            json.dumps({"task_mode": mode}), encoding="utf-8",
+        )
+        request = {"prompt_context": "Revise the migration plan."}
+        rendered = render_prompt("modify-spec", name, extra_vars=request)
+        assert "Start from the registered layout." in rendered
+        assert "independent review" in rendered
+        assert topic in rendered
+
+        override = repo / ".spex" / "templates" / f"{prefix}modify-spec.md"
+        override.write_text(
+            "{{ prompt_context }}\nAlways split migration plans.", encoding="utf-8",
+        )
+        rendered = render_prompt("modify-spec", name, extra_vars=request)
+        assert rendered.startswith("Revise the migration plan.\nAlways split migration plans.")
+        assert "independent review" not in rendered
+
     def test_general_modify_prompts_preserve_mode_and_progress(self, tmp_path, monkeypatch):
         task = _make_task("step-1", name="Deliver report", completed=True)
         task["acceptance_evidence"] = [{"kind": "inspection", "observation": "Passed"}]
