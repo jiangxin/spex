@@ -342,47 +342,66 @@ def test_create_todo_section_reference_drives_apply_prompt(
 
 @pytest.mark.slow
 @pytest.mark.parametrize("mode", ["general", "software"])
-@pytest.mark.parametrize("supporting", [False, True])
-def test_apply_review_and_fix_load_the_same_bound_sections_after_move(
-    tmp_path, monkeypatch, capsys, mode, supporting,
+@pytest.mark.parametrize("multi_spec", [False, True])
+def test_apply_templates_preserve_layout_after_config_change(
+    tmp_path, monkeypatch, capsys, mode, multi_spec,
 ):
     import review_helper
+    from config import load_config
     from execution_snapshot import bind_execution_snapshot
     from prompt import main
 
     name = "bound-design"
-    relative = "data.md" if supporting else "spec.md"
+    relative = "data.md" if multi_spec else "spec.md"
     details = f"[Checkpoint]({relative}#backfill) and [Stop policy]({relative}#stop)"
     repo, spec_dir = _setup_topic(tmp_path, name, [_make_task(1, details=details)])
     monkeypatch.chdir(repo)
-    _pin_step_review_enabled(monkeypatch)
+    config = repo / ".spex.toml"
+    settings = '[spex]\nspex_root = ".spex"\nstep_review = true\n'
+    monkeypatch.setenv("SPEX_CONFIG_FILE", str(config))
+    config.write_text(settings + f"multi_spec = {str(multi_spec).lower()}\n")
     meta = spec_dir / "meta.json"
     stored = json.loads(meta.read_text())
     stored["task_mode"] = mode
+    stored["multi_spec"] = multi_spec
+    stored["artifacts"] = [asdict(DEFAULT_MAIN)]
     substantive = (
         '<a id="backfill"></a>\n## Backfill\nOnly fill empty values. Save each checkpoint.\n'
         '<a id="stop"></a>\n## Stop condition\nStop and record the batch on validation failure.\n'
     )
     (spec_dir / relative).write_text(substantive)
-    if supporting:
+    if multi_spec:
         (spec_dir / "unrelated.md").write_text(
             "# Unrelated mechanism\n" + "unrelated payload " * 4000,
         )
-        stored["artifacts"] = [
-            asdict(DEFAULT_MAIN),
+        stored["artifacts"].extend([
             {**asdict(DEFAULT_MAIN), "path": relative, "role": "supporting"},
             {**asdict(DEFAULT_MAIN), "path": "unrelated.md", "role": "supporting"},
-        ]
+        ])
     meta.write_text(json.dumps(stored))
     bind_execution_snapshot(spec_dir, 1, "a" * 40)
     main(["apply-one-task", name, "--json"])
     implementation = _parse_json_stdout(capsys.readouterr().out)["prompt"]
+    monkeypatch.setattr("sys.stdin", io.StringIO(""))
+    main(["apply-commit", name, "--json"])
+    commit_prompt = _parse_json_stdout(capsys.readouterr().out)["prompt"]
+    assert "<requirement>" in commit_prompt
+    assert "<current-task>" in commit_prompt
+    assert details in commit_prompt
+
+    config.write_text(settings + f"multi_spec = {str(not multi_spec).lower()}\n")
+    clear_config_cache()
+    assert load_config()["multi_spec"] is (not multi_spec)
+    main(["apply-one-task", name, "--json"])
+    assert _parse_json_stdout(capsys.readouterr().out)["prompt"] == implementation
+    main(["apply-commit", name, "--json"])
+    assert _parse_json_stdout(capsys.readouterr().out)["prompt"] == commit_prompt
 
     moved = spec_dir / "renamed.md"
     (spec_dir / relative).rename(moved)
     moved.write_text("# Revised design\nChanged after binding.")
     stored = json.loads(meta.read_text())
-    if supporting:
+    if multi_spec:
         stored["artifacts"][1]["path"] = moved.name
     else:
         stored["artifacts"] = [{**asdict(DEFAULT_MAIN), "path": moved.name}]
@@ -414,7 +433,7 @@ def test_apply_review_and_fix_load_the_same_bound_sections_after_move(
     (spec_dir / "todo.json").write_text(json.dumps(tasks))
     main(["apply-one-task", name, "--json"])
     legacy = _parse_json_stdout(capsys.readouterr().out)["prompt"]
-    expected_main = "# Test Spec" if supporting else "Changed after binding."
+    expected_main = "# Test Spec" if multi_spec else "Changed after binding."
     assert expected_main in legacy
     assert "Only fill empty values." not in legacy
 

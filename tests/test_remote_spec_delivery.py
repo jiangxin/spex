@@ -75,6 +75,7 @@ def test_create_and_modify_deliver_a_plan_without_original_sources(
         templates.mkdir(parents=True)
         for filename in ("create-spec", "create-todo", "modify-spec", "modify-todo"):
             (templates / f"{filename}.md").write_text("Custom delivery guidance.")
+        (templates / "spec-template.md").write_text("# Custom specification skeleton")
 
     def run(*args, text="", cwd=repo, check=True):
         result = subprocess.run(
@@ -92,8 +93,16 @@ def test_create_and_modify_deliver_a_plan_without_original_sources(
     assert proposal["multi_spec"] is multi_spec
     if template == "custom":
         assert "Custom delivery guidance." in proposal["spec_prompt"]
+        assert proposal["spec_template"].strip() == "# Custom specification skeleton"
     else:
         assert "plain-text provenance" in proposal["spec_prompt"]
+        headings = (
+            ("# Delivery Plan", "# Acceptance Plan") if mode == "general"
+            else ("# Detailed Design", "# Test Plan")
+        )
+        skeleton = proposal["spec_template"]
+        for heading in ("# Requirement", "# User Clarification", *headings, "# Constraints"):
+            assert heading in skeleton.splitlines()
     name, live = proposal["spec_name"], Path(proposal["spec_path"])
 
     (live / "assets").mkdir()
