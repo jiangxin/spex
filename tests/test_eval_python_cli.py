@@ -89,6 +89,24 @@ def acceptance(trial, scenario):
 
 
 @pytest.mark.slow
+def test_unbound_fixture_can_resolve_repository_reference(tmp_path):
+    case, = select_cases(EVAL / "suites", suite="python-cli", case_id="review-plan-clean")
+    trial = prepare_trial(REPO, case, parent=tmp_path / "case")
+    spec_dir = trial.repo / ".spex/specs/2000-01-01-00-00-greeting-format"
+    meta = json.loads((spec_dir / "meta.json").read_text(encoding="utf-8"))
+    assert meta["project_name"] == trial.repo.name
+    assert {"workdir", "main_worktree", "use_git_worktree"}.isdisjoint(meta)
+    with (spec_dir / "spec.md").open("a", encoding="utf-8") as spec:
+        spec.write("\nSee [greet.py](spex-repo:/greet.py).\n")
+    result = subprocess.run(
+        [str(trial.skill / "scripts/spex"), "prompt", "review-plan",
+         "--stdin", "--", str(spec_dir)],
+        input="", cwd=trial.repo, env=trial.env, capture_output=True, text=True, timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.slow
 @pytest.mark.parametrize(("case_id", "before", "after"), [
     ("modify-rebuild", ["--prefix", "--suffix", "--separator"],
      ["--repeat", "--line-number"]),

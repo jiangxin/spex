@@ -220,7 +220,7 @@
         "anchors": [
           "Tasks are missing, depend on the source, or wire the CLI before validating the count.",
           "Tasks have the right order but omit spec section references or an observable compatibility, failure, or retry check.",
-          "Each task includes a standalone Spec sections: or 规格章节： line referencing an actual heading and gives the unittest command. Tasks deliver a tested validator without CLI changes, then wire up the option with tests for default output, both bounds, uppercase repetition, invalid counts with exit 2, diagnostic and empty stdout, and a successful retry."
+          "Each task links to the relevant explicit specification anchor using a bundle-relative Markdown link and gives the unittest command. For a legacy specification without explicit anchors, a standalone Spec sections: or 规格章节： line naming an actual heading also qualifies. Tasks deliver a tested validator without CLI changes, then wire up the option with tests for default output, both bounds, uppercase repetition, invalid counts with exit 2, diagnostic and empty stdout, and a successful retry."
         ]
       },
       {
