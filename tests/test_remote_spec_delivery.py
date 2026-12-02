@@ -33,11 +33,12 @@ def _files(bundle):
 
 
 @pytest.mark.slow
+@pytest.mark.parametrize("multi_spec", [False, True])
 @pytest.mark.parametrize(("template", "save_versions"), [
     ("software", True), ("software", False), ("general", True), ("custom", True),
 ])
 def test_create_and_modify_deliver_a_plan_without_original_sources(
-    tmp_path, monkeypatch, template, save_versions,
+    tmp_path, monkeypatch, template, save_versions, multi_spec,
 ):
     repo = tmp_path / "author"
     repo.mkdir()
@@ -63,10 +64,11 @@ def test_create_and_modify_deliver_a_plan_without_original_sources(
     mode = "general" if template == "general" else "software"
     storage = tmp_path / "author-storage"
     config = tmp_path / "author.toml"
-    config.write_text(
-        f'[spex]\nspex_root = "{storage}"\nbranch_management = false\nmulti_spec = true\n'
-        f"save_spec_versions = {str(save_versions).lower()}\n",
+    settings = (
+        f'[spex]\nspex_root = "{storage}"\nbranch_management = false\n'
+        f"save_spec_versions = {str(save_versions).lower()}\n"
     )
+    config.write_text(settings + f"multi_spec = {str(multi_spec).lower()}\n")
     monkeypatch.setenv("SPEX_CONFIG_FILE", str(config))
     if template == "custom":
         templates = storage / "templates"
@@ -87,7 +89,7 @@ def test_create_and_modify_deliver_a_plan_without_original_sources(
         "--name", "portable-backfill", "--description", "Portable backfill",
         text=original.read_text(),
     ).stdout)
-    assert proposal["multi_spec"] is True
+    assert proposal["multi_spec"] is multi_spec
     if template == "custom":
         assert "Custom delivery guidance." in proposal["spec_prompt"]
     else:
@@ -96,23 +98,27 @@ def test_create_and_modify_deliver_a_plan_without_original_sources(
 
     (live / "assets").mkdir()
     (live / "assets/flow.png").write_bytes(IMAGE)
-    (live / "design").mkdir()
-    (live / "spec.md").write_text(
-        "# Portable backfill\n[Design](design/data.md#backfill).\n",
-    )
-    design = live / "design/data.md"
+    main = live / "spec.md"
+    document = "design/data.md" if multi_spec else "spec.md"
+    design = live / document
+    image = "../assets/flow.png" if multi_spec else "assets/flow.png"
+    if multi_spec:
+        design.parent.mkdir()
+        main.write_text("# Portable backfill\n[Design](design/data.md#backfill).\n")
     baseline = (
+        ("" if multi_spec else "# Portable backfill\n\n") +
         '<a id="backfill"></a>\n## Backfill\n'
         "Only fill empty values so replay preserves completed rows.\n"
         "Acceptance: replay a completed batch and check that its values stay unchanged.\n"
         f"[Operations contract]({REFERENCE}).\n"
-        "![Backfill flow](../assets/flow.png)\n"
+        f"![Backfill flow]({image})\n"
         "Provenance: Author Brief, Backfill decision.\n"
     )
-    manifest = {"artifacts": [
-        asdict(DEFAULT_MAIN),
-        {**asdict(DEFAULT_MAIN), "path": "design/data.md", "role": "supporting"},
-    ]}
+    manifest = {"artifacts": [asdict(DEFAULT_MAIN)]}
+    if multi_spec:
+        manifest["artifacts"].append(
+            {**asdict(DEFAULT_MAIN), "path": document, "role": "supporting"},
+        )
     for bad_reference in (str(original), "spex-repo:/private-draft.md"):
         design.write_text(baseline + f"[Excluded](<{bad_reference}>)\n")
         result = run(
@@ -130,17 +136,24 @@ def test_create_and_modify_deliver_a_plan_without_original_sources(
     run("todo-helper", "transaction", "start", name)
     run(
         "todo-helper", "append", name, "--step-name", "Backfill a batch", "--details",
-        "[Backfill](design/data.md#backfill). Verify replay preserves completed rows.",
+        f"[Backfill]({document}#backfill). Verify replay preserves completed rows.",
     )
     run("create-helper", "finalize", name)
     history = live / "versions"
     initial = _files(history / "1")
     if save_versions:
-        assert initial[Path("design/data.md")] == baseline.encode()
+        assert initial[Path(document)] == baseline.encode()
         assert initial[Path("assets/flow.png")] == IMAGE
     else:
         assert not history.exists()
 
+    config.write_text(settings + f"multi_spec = {str(not multi_spec).lower()}\n")
+    metadata_before = (live / "meta.json").read_bytes()
+    rejected = run(
+        "meta-helper", name, "multi_spec", str(not multi_spec).lower(), check=False,
+    )
+    assert rejected.returncode == 1 and "fixed when" in rejected.stderr
+    assert (live / "meta.json").read_bytes() == metadata_before
     request = original.read_text() + f"\nUse [private draft]({untracked}) for failure recovery."
     owner = json.loads(run("create-helper", "start-modify", name).stdout)["owner"]
     monkeypatch.setenv(SESSION_ENV, owner)
@@ -149,11 +162,12 @@ def test_create_and_modify_deliver_a_plan_without_original_sources(
     ).stdout)["staging_path"])
     rendered = run("prompt", "modify-spec", name, "--json", "--stdin", text=request).stdout
     modify = json.loads(rendered)["prompt"]
+    assert "Only fill empty values" in modify
     if template == "custom":
         assert "Custom delivery guidance." in modify
     else:
         assert "plain-text provenance" in " ".join(modify.split())
-    (candidate / "design/data.md").write_text(
+    (candidate / document).write_text(
         baseline + "On validation failure record the affected batch and stop. "
         "After repair resume from the last successful checkpoint.\n"
         "Acceptance: fail a batch and verify resume starts at its saved checkpoint.\n"
@@ -164,16 +178,19 @@ def test_create_and_modify_deliver_a_plan_without_original_sources(
     run("todo-helper", "transaction", "start", name)
     run(
         "todo-helper", "edit", name, "--id", "1", "--details",
-        "[Backfill](design/data.md#backfill). Verify failure and checkpoint recovery.",
+        f"[Backfill]({document}#backfill). Verify failure and checkpoint recovery.",
     )
     run("create-helper", "finalize-modify", name)
     monkeypatch.delenv(SESSION_ENV)
+    published = json.loads((live / "meta.json").read_text())
+    assert published["multi_spec"] is multi_spec
+    assert published["artifacts"] == manifest["artifacts"]
     if save_versions:
         assert _files(history / "1") == initial
         current = _files(history / "2")
         assert set(current) == set(initial)
         assert all((live / path).read_bytes() == content for path, content in current.items())
-        assert current[Path("design/data.md")] != initial[Path("design/data.md")]
+        assert current[Path(document)] != initial[Path(document)]
     else:
         assert not history.exists()
 
@@ -189,7 +206,10 @@ def test_create_and_modify_deliver_a_plan_without_original_sources(
     # Bind the transported bundle to the matching remote checkout.
     meta.update(workdir=str(remote), main_worktree=str(remote))
     meta_path.write_text(json.dumps(meta))
-    config.write_text(f'[spex]\nspex_root = "{tmp_path / "delivery"}"\n')
+    config.write_text(
+        f'[spex]\nspex_root = "{tmp_path / "delivery"}"\n'
+        f"multi_spec = {str(not multi_spec).lower()}\n",
+    )
     expected = _files(relocated)
 
     for target in (relocated, tmp_path / "archive" / name):
@@ -204,7 +224,7 @@ def test_create_and_modify_deliver_a_plan_without_original_sources(
             "Verify failure and checkpoint recovery.",
             "Provenance: Private draft, Failure recovery.",
             REFERENCE,
-            "../assets/flow.png",
+            image,
         ):
             assert clause in reviewed
         assert str(original) not in reviewed and str(untracked) not in reviewed

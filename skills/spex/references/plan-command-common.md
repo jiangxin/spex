@@ -69,6 +69,9 @@ open questions, and acceptance in the main document. With
 `multi_spec=false`, keep all design there. With `multi_spec=true`,
 split only topics that need an independent review into supporting
 Markdown, such as interaction, architecture, data, security, or operations.
+Creation saves the effective `multi_spec` value in `meta.json`. Use the
+specification's registered artifacts for subsequent operations. Changes
+to `.spex.toml` affect new specifications only.
 
 Put a stable explicit ID before each referenced heading, for example
 `<a id="backfill"></a>`. Use lowercase ASCII IDs with an initial letter
