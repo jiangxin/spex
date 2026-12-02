@@ -1,5 +1,5 @@
 ---
-version: "0.1.0"
+version: "0.1.1"
 required:
   - prompt_context
   - spec_content
@@ -80,3 +80,11 @@ following these rules:
 
 Before writing, analyze the current repository structure, architecture,
 and existing code to ensure the updated design integrates properly.
+
+## Artifact layout
+
+Start from the registered layout. For changed topics such as interaction,
+architecture, data migration, security, or operations, add supporting
+documents when they need an independent review. Merge documents when
+their topics can be reviewed together. Move details to the document that
+owns the affected design and keep the decision summary in the main document.

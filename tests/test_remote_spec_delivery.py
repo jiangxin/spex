@@ -16,6 +16,21 @@ from spec_session import SESSION_ENV
 
 SPEX = Path(__file__).resolve().parents[1] / "skills" / "spex" / "scripts" / "spex"
 REFERENCE = "spex-repo:/docs/operations.md#checkpoint"
+MIGRATION_POLICY = (
+    "For every data migration, write design/migration.md with the mapping, checkpoints, "
+    "replay, stop, rollback, and acceptance criteria. Link it from the main document."
+)
+MIGRATION_MAPPING = "Copy customer_id to the optional billing_customer_id column."
+MIGRATION_REQUIREMENT = (
+    MIGRATION_MAPPING + " Only fill empty values so replay preserves completed rows."
+)
+MIGRATION_DESIGN = (
+    f"{MIGRATION_MAPPING}\n"
+    "Only fill empty values so replay preserves completed rows.\n"
+    "Save a checkpoint after each batch. Resume at the last successful checkpoint.\n"
+    "Stop on validation failure. Roll back only rows changed by the failed batch.\n"
+    "Acceptance: replay a completed batch and check that its values stay unchanged.\n"
+)
 IMAGE = base64.b64decode(
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a7fkAAAAASUVORK5CYII="
 )
@@ -35,7 +50,8 @@ def _files(bundle):
 @pytest.mark.slow
 @pytest.mark.parametrize("multi_spec", [False, True])
 @pytest.mark.parametrize(("template", "save_versions"), [
-    ("software", True), ("software", False), ("general", True), ("custom", True),
+    ("software", True), ("general", True), ("custom-default", True),
+    ("custom-migration", True), ("custom-migration", False),
 ])
 def test_create_and_modify_deliver_a_plan_without_original_sources(
     tmp_path, monkeypatch, template, save_versions, multi_spec,
@@ -58,7 +74,7 @@ def test_create_and_modify_deliver_a_plan_without_original_sources(
     original.write_text(
         f"Source: [Author Brief](<{original}>).\n"
         "[Private draft](spex-repo:/private-draft.md).\n"
-        "Only fill empty values so replay preserves completed rows.",
+        + MIGRATION_REQUIREMENT,
     )
 
     mode = "general" if template == "general" else "software"
@@ -70,11 +86,16 @@ def test_create_and_modify_deliver_a_plan_without_original_sources(
     )
     config.write_text(settings + f"multi_spec = {str(multi_spec).lower()}\n")
     monkeypatch.setenv("SPEX_CONFIG_FILE", str(config))
-    if template == "custom":
+    custom = template.startswith("custom-")
+    migration_policy = template == "custom-migration"
+    split = multi_spec and migration_policy
+    if custom:
         templates = storage / "templates"
         templates.mkdir(parents=True)
-        for filename in ("create-spec", "create-todo", "modify-spec", "modify-todo"):
+        for filename in ("create-todo", "modify-spec", "modify-todo"):
             (templates / f"{filename}.md").write_text("Custom delivery guidance.")
+        create_guidance = MIGRATION_POLICY if migration_policy else "Custom delivery guidance."
+        (templates / "create-spec.md").write_text(create_guidance + "\n\n{{ prompt_context }}\n")
         (templates / "spec-template.md").write_text("# Custom specification skeleton")
 
     def run(*args, text="", cwd=repo, check=True):
@@ -91,11 +112,15 @@ def test_create_and_modify_deliver_a_plan_without_original_sources(
         text=original.read_text(),
     ).stdout)
     assert proposal["multi_spec"] is multi_spec
-    if template == "custom":
-        assert "Custom delivery guidance." in proposal["spec_prompt"]
+    create_prompt = " ".join(proposal["spec_prompt"].split())
+    assert MIGRATION_REQUIREMENT in create_prompt
+    if custom:
+        assert create_guidance in create_prompt
+        assert "independent review" not in create_prompt
         assert proposal["spec_template"].strip() == "# Custom specification skeleton"
     else:
-        assert "plain-text provenance" in proposal["spec_prompt"]
+        assert "plain-text provenance" in create_prompt
+        assert "independent review" in create_prompt
         headings = (
             ("# Delivery Plan", "# Acceptance Plan") if mode == "general"
             else ("# Detailed Design", "# Test Plan")
@@ -111,23 +136,27 @@ def test_create_and_modify_deliver_a_plan_without_original_sources(
     (live / unlinked).parent.mkdir()
     (live / unlinked).write_bytes(b"original input")
     main = live / "spec.md"
-    document = "design/data/migration.md" if multi_spec else "spec.md"
+    # Simulate the author's layout decision for this small migration under each rendered policy.
+    document = "design/migration.md" if split else "spec.md"
     design = live / document
-    image = "../../assets/flow.png" if multi_spec else "assets/flow.png"
-    if multi_spec:
+    image = "../assets/flow.png" if split else "assets/flow.png"
+    if split:
         design.parent.mkdir(parents=True)
-        main.write_text(f"# Portable backfill\n[Design]({document}#backfill).\n")
+        main.write_text(
+            f"# Portable backfill\n\n{MIGRATION_REQUIREMENT}\n\n"
+            "Acceptance: replay a completed batch and check that its values stay unchanged.\n\n"
+            f"[Design]({document}#backfill).\n",
+        )
     baseline = (
-        ("" if multi_spec else "# Portable backfill\n\n") +
+        ("" if split else f"# Portable backfill\n\n{MIGRATION_REQUIREMENT}\n\n") +
         '<a id="backfill"></a>\n## Backfill\n'
-        "Only fill empty values so replay preserves completed rows.\n"
-        "Acceptance: replay a completed batch and check that its values stay unchanged.\n"
+        + MIGRATION_DESIGN +
         f"[Operations contract]({REFERENCE}).\n"
         f"![Backfill flow]({image})\n"
         "Provenance: Author Brief, Backfill decision.\n"
     )
     manifest = {"artifacts": [asdict(DEFAULT_MAIN)]}
-    if multi_spec:
+    if split:
         manifest["artifacts"].append(
             {**asdict(DEFAULT_MAIN), "path": document, "role": "supporting"},
         )
@@ -140,10 +169,31 @@ def test_create_and_modify_deliver_a_plan_without_original_sources(
         assert result.returncode == 1
     design.write_text(baseline)
     run("meta-helper", name, "prompts", "--add-images", "assets/flow.png")
+    if migration_policy:
+        meta_before = (live / "meta.json").read_bytes()
+        rejected_document = live / ("migration.md" if multi_spec else "design/migration.md")
+        rejected_document.parent.mkdir(exist_ok=True)
+        rejected_document.write_text(MIGRATION_DESIGN)
+        rejected_manifest = {"artifacts": [
+            asdict(DEFAULT_MAIN),
+            {
+                **asdict(DEFAULT_MAIN),
+                "path": rejected_document.relative_to(live).as_posix(),
+                "role": "supporting",
+            },
+        ]}
+        failed = run(
+            "create-helper", "register-artifacts", name, "--stdin",
+            text=json.dumps(rejected_manifest), check=False,
+        )
+        assert failed.returncode == 1
+        assert ("must be under design/" if multi_spec else "multi_spec=false") in failed.stderr
+        assert (live / "meta.json").read_bytes() == meta_before
+        rejected_document.unlink()
     run("create-helper", "register-artifacts", name, "--stdin", text=json.dumps(manifest))
     prompt = run("prompt", "create-todo", name).stdout
     assert "Only fill empty values" in prompt
-    if template != "custom":
+    if not custom:
         assert "verification inputs available" in prompt
     run("todo-helper", "transaction", "start", name)
     run(
@@ -151,7 +201,7 @@ def test_create_and_modify_deliver_a_plan_without_original_sources(
         f"[Backfill]({document}#backfill). Verify replay preserves completed rows.",
     )
     history = live / "versions"
-    if multi_spec:
+    if split:
         late_file = live / "design/unregistered.md"
         late_file.write_text("# Unregistered draft")
         failed = run("create-helper", "finalize", name, check=False)
@@ -159,6 +209,7 @@ def test_create_and_modify_deliver_a_plan_without_original_sources(
         assert (live / "todo.json.lock").exists() and not history.exists()
         late_file.unlink()
     run("create-helper", "finalize", name)
+    assert json.loads((live / "meta.json").read_text())["artifacts"] == manifest["artifacts"]
     initial = _files(history / "1")
     if save_versions:
         expected_paths = {Path(path) for path in ("meta.json", "todo.json", "spec.md", document)}
@@ -186,7 +237,7 @@ def test_create_and_modify_deliver_a_plan_without_original_sources(
     rendered = run("prompt", "modify-spec", name, "--json", "--stdin", text=request).stdout
     modify = json.loads(rendered)["prompt"]
     assert "Only fill empty values" in modify
-    if template == "custom":
+    if custom:
         assert "Custom delivery guidance." in modify
     else:
         assert "plain-text provenance" in " ".join(modify.split())
@@ -204,7 +255,7 @@ def test_create_and_modify_deliver_a_plan_without_original_sources(
         f"[Backfill]({document}#backfill). Verify failure and checkpoint recovery.",
     )
     (candidate / unlinked).write_bytes(b"updated input")
-    if multi_spec:
+    if split:
         late_file = candidate / "design/unregistered.md"
         late_file.write_text("# Unregistered draft")
         failed = run(
@@ -256,7 +307,7 @@ def test_create_and_modify_deliver_a_plan_without_original_sources(
             assert move_spec(relocated, target.parent) == target
         reviewed = run("prompt", "review-plan", str(target), cwd=remote).stdout
         for clause in (
-            "Only fill empty values so replay preserves completed rows.",
+            *MIGRATION_DESIGN.splitlines(),
             "On validation failure record the affected batch and stop.",
             "After repair resume from the last successful checkpoint.",
             "Acceptance: fail a batch and verify resume starts",

@@ -535,6 +535,12 @@ class TestCreatePlanOnlySop:
         )
         _index(coverage, "edge cases, failure and recovery behavior")
         _index(coverage, "observable acceptance in either document layout")
+        assert _index(coverage, "explicit user layout request") < _index(
+            coverage, "selected prompt template's guidance"
+        )
+        assert "independent review" not in coverage
+        _index(design, "With saved `multi_spec=false`, write all design in `spec.md`")
+        _index(design, "Use only the main document if neither supplies a reason to split")
         plan = " ".join(_h3_section(text, "Phase 6: Plan Implementation Steps").split())
         _index(plan, "independently verifiable steps")
         _index(plan, "each step that writes a commit independently committable")
@@ -724,8 +730,15 @@ class TestModifyPlanOnlySop:
         _index(_read(MODIFY_TODO), "Keep the contents and positions of completed steps")
 
     def test_phase5_edits_candidate_documents(self):
-        phase5 = _h3_section(_read(MODIFY_MD), "Phase 5: Edit Candidate Documents")
+        phase5 = " ".join(
+            _h3_section(_read(MODIFY_MD), "Phase 5: Edit Candidate Documents").split()
+        )
         _index(phase5, "update the candidate main and affected supporting")
+        _index(
+            phase5,
+            "Preserve registered paths and membership if neither the request "
+            "nor the template calls for a layout change",
+        )
         _index(phase5, "Register the complete candidate manifest")
         _index(phase5, "Read-only explore")
         _index(phase5, "ON_FAIL")

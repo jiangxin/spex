@@ -829,7 +829,8 @@ def test_prepare_renders_independent_templates(
         (templates / "spec-template.md").write_text("# Custom skeleton", encoding="utf-8")
     if custom_prompt:
         (templates / "create-spec.md").write_text(
-            "Custom {{ spec_name }}: {{ prompt_context }}", encoding="utf-8",
+            "Custom {{ spec_name }}: {{ prompt_context }}\n"
+            "Always split data migrations.", encoding="utf-8",
         )
     with patch("hooks.run_pre_action") as hook:
         cli_prepare_spec(["--name", "template-demo", "--description", "Test templates"])
@@ -840,7 +841,12 @@ def test_prepare_renders_independent_templates(
     assert result["spec_name"] in result["spec_prompt"]
     assert result["spec_prompt"].startswith("Custom ") is custom_prompt
     assert (result["spec_template"] == "# Custom skeleton") is custom_skeleton
-    if not custom_prompt:
+    if custom_prompt:
+        assert result["spec_prompt"].endswith("Always split data migrations.")
+        assert "independent review" not in result["spec_prompt"]
+    else:
+        assert "independent review" in result["spec_prompt"]
+        assert "backfill checkpoints" in result["spec_prompt"]
         assert "implementation-critical facts" in result["spec_prompt"]
         assert "any deferred scope" in result["spec_prompt"]
         assert "any state that must be preserved" in result["spec_prompt"]
@@ -877,6 +883,11 @@ def test_prepare_and_render_general_templates(
     assert prepared["spec_template"].startswith("General override") is custom
     assert prepared["spec_prompt"].startswith("General override") is custom
     assert "Software override" not in prepared["spec_template"] + prepared["spec_prompt"]
+    if custom:
+        assert prepared["spec_prompt"] == "General override for create-spec"
+    else:
+        assert "independent review" in prepared["spec_prompt"]
+        assert "methodology document" in prepared["spec_prompt"]
 
     (spec_dir / "spec.md").write_text("# Local deliverables", encoding="utf-8")
     monkeypatch.setattr(sys, "stdin", io.StringIO('{"task_mode": "software"}'))
