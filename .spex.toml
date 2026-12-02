@@ -20,5 +20,8 @@ debug = true
 # Create a linked git worktree per spec for apply
 # use_git_worktree = false
 
+# Allow new specifications to register multiple Markdown documents
+multi_spec = true
+
 # Inherit settings from ancestor config files
 # inherit_config = true
