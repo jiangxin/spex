@@ -14,6 +14,7 @@ import create_helper
 import hooks
 import prompt
 import pytest
+import review_helper
 import todo_helper
 from spec_session import SESSION_ENV, read_session, update_session
 
@@ -27,7 +28,7 @@ def bundle(tmp_path, monkeypatch):
     (spec / "todo.json").write_text(json.dumps(todo), encoding="utf-8")
     (spec / "meta.json").write_text("{}", encoding="utf-8")
     (spec / "spec.md").write_text("# Requirements", encoding="utf-8")
-    for module in (common, create_helper, prompt, todo_helper):
+    for module in (common, create_helper, prompt, review_helper, todo_helper):
         monkeypatch.setattr(module, "resolve_spec_dir", lambda *_a, **_kw: spec)
     return spec
 

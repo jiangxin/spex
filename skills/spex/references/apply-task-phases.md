@@ -121,7 +121,7 @@ Parse JSON stdout and route as follows.
   handoff. Do **not** re-run unless `$task_prompt` was lost
   (e.g. new session).
 
-- The task prompt uses the current execution binding. Load every
+- The task prompt uses the current published specification. Load every
   `<omitted ref="…">` source before acting with
   [the task source helper](task-artifacts.md#read-an-omitted-task-source).
 

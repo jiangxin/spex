@@ -35,8 +35,8 @@ EOF
 ```
 
 After exit 0, review the captured main document, supporting documents,
-and task list in the prompt. The helper checks the registered documents,
-task references, and historical bindings under one shared read guard.
+and task list in the prompt. The helper checks registered documents and
+unfinished task references under one shared read guard.
 Report the diagnostic and stop on any helper failure.
 
 Use the rendered prompt as guidance and the request and files as review

@@ -129,6 +129,13 @@ and links before handing off the plan.
   Recovery uses the recorded setting. A post-action
   hook is notification only. Report its warnings without blocking
   publication. Recovery skips notification.
+- A fresh modify publication validates unfinished task references against the
+  candidate documents and removes legacy `execution_bindings` from the
+  published metadata. Recovery of an already recorded publication intent
+  preserves the recorded bytes. If they contain the legacy field, the next
+  fresh modify publication removes it.
+  Completed task references remain available in the task list as historical
+  text. Existing revision directories and legacy snapshots remain available.
 - If finalization reports a commit-only recovery command, stop before
   output and preserve any backup. Use only
   `spex todo-helper transaction commit <spec-name>` as directed, even
