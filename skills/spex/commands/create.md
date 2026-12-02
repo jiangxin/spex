@@ -21,16 +21,25 @@ Plan a new spec and todo list. Stop before implementation.
 
 ### Phase 1: Precheck + Begin Log
 
-Run in either task mode. Precheck may switch to `main_branch_name`.
+Run in either task mode. Bind `$project_worktree` to the absolute Git
+worktree root of the session project. Use that directory for every
+create helper call and use `$spex_skill_dir` to locate the script.
+Include `--expected-branch "$branch"` in the same call when the user
+specifies a base branch.
+
+The guarded precheck verifies the invoking worktree and its branch.
 It allocates a private log directory after the branch check succeeds.
-The spec directory is created in Phase 4.
+The unguarded CLI may switch to `main_branch_name`. The spec directory is created in Phase 4.
 
 ```bash
-$spex_skill_dir/scripts/spex create-helper precheck --begin-log
+$spex_skill_dir/scripts/spex create-helper precheck --begin-log \
+  --expected-worktree "$project_worktree"
 ```
 
 On success bind `$log_id` from JSON stdout. The response includes
-`log_path`. On failure report stderr and stop.
+`log_path`. The log binds the verified worktree and branch. If no
+branch was specified, it binds the checked-out branch. On failure
+report stderr and stop.
 
 ### Phase 2: Clarify Requirement
 
@@ -63,6 +72,9 @@ On success bind `$log_id` from JSON stdout. The response includes
   directly to Phase 4 in either mode.
 
 ### Phase 4: Prepare Spec Directory
+
+Use the same project worktree. The helper rechecks the context bound
+to `$log_id` before creating the spec directory or running the hook.
 
 ```bash
 $spex_skill_dir/scripts/spex create-helper prepare-spec \

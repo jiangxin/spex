@@ -314,11 +314,13 @@ def _begin_temporary_log() -> tuple[str, Path]:
     raise OSError("could not allocate a unique temporary log ID")
 
 
-def _do_begin_log(log_route) -> None:
-    from debug_log import DEBUG_LOG_NAME
+def _do_begin_log(log_route, checkout=None) -> None:
+    from debug_log import CREATE_CHECKOUT_NAME, DEBUG_LOG_NAME
 
     try:
         log_id, directory = _begin_temporary_log()
+        if checkout is not None:
+            atomic_write_json(directory / CREATE_CHECKOUT_NAME, checkout)
     except (OSError, ValueError) as exc:
         sys.exit(f"Error starting create log: {exc}")
     if log_route is not None:
@@ -627,11 +629,88 @@ def cli_create_validate() -> None:
         logger.info(f"Valid: currently on branch '{current}'")
 
 
+def _verify_create_checkout(worktree, branch=None) -> dict[str, str]:
+    """Compare the requested checkout to Git's view of the invoking directory."""
+    if not isinstance(worktree, str) or not Path(worktree).is_absolute():
+        raise ValueError("expected worktree must be an absolute path")
+    expected = Path(worktree).resolve()
+    env = bound_git_environment()
+    root = subprocess.run(
+        ["git", "rev-parse", "--show-toplevel"], env=env, text=True, capture_output=True,
+    )
+    if root.returncode:
+        raise ValueError(
+            f"expected worktree {expected}, could not resolve Git root at {Path.cwd()}"
+        )
+    actual = Path(root.stdout.rstrip("\n")).resolve()
+    if actual != expected:
+        raise ValueError(f"expected worktree {expected}, found {actual}")
+    head = subprocess.run(
+        ["git", "symbolic-ref", "--quiet", "HEAD"], env=env, text=True, capture_output=True,
+    )
+    ref = head.stdout.rstrip("\n")
+    if head.returncode or not ref.startswith("refs/heads/"):
+        expected_branch = branch or "an attached branch"
+        raise ValueError(f"expected branch {expected_branch} in {actual}, found detached HEAD")
+    actual_branch = ref.removeprefix("refs/heads/")
+    if branch is not None and actual_branch != branch:
+        raise ValueError(f"expected branch {branch!r} in {actual}, found {actual_branch!r}")
+    return {"worktree": str(actual), "branch": actual_branch}
+
+
+def _guarded_create_precheck(worktree, branch):
+    from config import get_project_context
+
+    checkout = _verify_create_checkout(worktree, branch)
+    config = get_project_context().config
+    if config["branch_management"]:
+        main_branch = config["main_branch_name"]
+        if main_branch and main_branch != checkout["branch"]:
+            raise ValueError(
+                f"expected configured branch {main_branch!r} in {checkout['worktree']}, "
+                f"found {checkout['branch']!r}"
+            )
+        if checkout["branch"].startswith(DEFAULT_SPEX_BRANCH_PREFIX):
+            raise ValueError(f"cannot create a spec from branch {checkout['branch']!r}")
+    return checkout
+
+
+def _verify_create_log_checkout(directory, ctx):
+    """Recheck a bound log before publishing anything to the specification directory."""
+    from debug_log import CREATE_CHECKOUT_NAME
+
+    path = directory / CREATE_CHECKOUT_NAME
+    if path.is_symlink():
+        raise ValueError(f"invalid create checkout record: {path}")
+    if not path.exists():
+        return
+    if not path.is_file():
+        raise ValueError(f"invalid create checkout record: {path}")
+    checkout = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(checkout, dict) or not isinstance(checkout.get("branch"), str):
+        raise ValueError(f"invalid create checkout record: {path}")
+    verified = _verify_create_checkout(checkout.get("worktree"), checkout["branch"])
+    if ctx.top_workdir != Path(verified["worktree"]) or ctx.branch != verified["branch"]:
+        raise ValueError(
+            f"expected project context {verified['worktree']} on {verified['branch']!r}, "
+            f"found {ctx.top_workdir} on {ctx.branch!r}"
+        )
+
+
 def _do_precheck(args, log_route=None) -> None:
     """Validate create branch state, then optionally allocate a log."""
-    cli_create_validate()
+    checkout = None
+    try:
+        if args.expected_worktree is not None:
+            checkout = _guarded_create_precheck(args.expected_worktree, args.expected_branch)
+        elif args.expected_branch is not None:
+            raise ValueError("--expected-branch requires --expected-worktree")
+        else:
+            cli_create_validate()
+    except (OSError, ValueError) as err:
+        sys.exit(str(err))
     if args.begin_log:
-        _do_begin_log(log_route)
+        _do_begin_log(log_route, checkout)
 
 
 def _do_prepare_spec(args, log_route=None):
@@ -675,7 +754,6 @@ def _prepare_spec(args, log_route=None):
     from common import get_specs_dir, local_iso_timestamp
     from template import TemplateError
 
-    specs_dir = get_specs_dir()
     prompt = "" if sys.stdin.isatty() else sys.stdin.read().strip()
 
     try:
@@ -684,15 +762,19 @@ def _prepare_spec(args, log_route=None):
         logger.error("Error: %s", e)
         return 1
 
+    ctx = cfg.get_project_context()
+    source = log_route.directory if log_route is not None else None
+    if source is not None:
+        _verify_create_log_checkout(source, ctx)
+
+    specs_dir = get_specs_dir()
     try:
         spec_name, spec_dir = create_spec(validated["name"], specs_dir)
     except (ValueError, FileExistsError) as e:
         logger.error(f"Error: {e}")
         return 1
 
-    source = log_route.directory if log_route is not None else None
     try:
-        ctx = cfg.get_project_context()
         timestamp = local_iso_timestamp()
         meta = _write_meta(
             spec_dir, ctx, prompt, timestamp, validated["description"],
@@ -1334,6 +1416,8 @@ def _build_parser():
         "--begin-log", action="store_true",
         help="Allocate an isolated create log after validation",
     )
+    p_precheck.add_argument("--expected-worktree", help="Expected absolute Git worktree root")
+    p_precheck.add_argument("--expected-branch", help="Expected branch in that worktree")
 
     p_end_log = subs.add_parser("end-log", help="Remove an isolated create log")
     p_end_log.add_argument("--log-id", required=True, help="Allocated temporary log ID")
