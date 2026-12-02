@@ -54,7 +54,7 @@ def finish_workspace(intent, meta, *, use_worktree):
     meta.main_worktree = intent["main_worktree"]
     meta.spex_branch = intent["branch"]
     meta.spex_worktree = target
-    meta.use_git_worktree = bool(target)
+    meta.use_git_worktree = None
     del meta.extras[PENDING_BINDING]
     meta.extras[WORKSPACE_BOUND] = True
 

@@ -218,6 +218,7 @@ def test_batch_worktree_option_binds_an_unbound_spec(repo, tmp_path, monkeypatch
     _prepare_workspace(spec, load_meta(spec), get_project_context(repo), args)
     meta = load_meta(spec)
     assert meta.spex_worktree
+    assert "use_git_worktree" not in meta.to_dict()
     assert git(meta.spex_worktree, "branch", "--show-current") == meta.spex_branch
     assert git(repo, "branch", "--show-current") == "main"
 

@@ -35,7 +35,6 @@ class SpexConfig(TypedDict, total=False):
     trace_file: str
     step_review: bool
     save_spec_versions: bool
-    use_git_worktree: bool
     multi_spec: bool
     inherit_config: bool
 
@@ -48,7 +47,6 @@ _CONFIG_SCHEMA: list[tuple[str, str | bool, str]] = [
     ("trace_file", "", "JSONL CLI span path (relative to SPEX_LOG_DIR or spex_root)"),
     ("step_review", True, "Review each apply step commit before marking it done"),
     ("save_spec_versions", True, "Save numbered snapshots of published specs"),
-    ("use_git_worktree", False, "Create a linked git worktree per spec for apply"),
     ("multi_spec", False, "Allow new specifications to register multiple Markdown documents"),
     ("inherit_config", True, "Inherit settings from ancestor config files"),
 ]
@@ -326,6 +324,7 @@ def load_config(workdir: str | Path | None = None) -> dict:
     merged = _merge_configs(get_spex_tomls(workdir))
 
     result: dict = {**_DEFAULTS, **merged}
+    result.pop("use_git_worktree", None)
 
     _config_cache[key] = result
     return result
@@ -524,7 +523,10 @@ def _get_remote_repository_path(url: str) -> str:
 def _get_project_name(storage: ProjectStorage, remote_url: str) -> str:
     """Resolve the configured, remote-derived, or local project name."""
     if storage.in_git_workdir():
-        configured = _git_field(["git", "config", "--local", "project.name"], cwd=storage.cwd)
+        try:
+            configured = (git_config.get_local("project.name", storage.cwd) or "").strip()
+        except git_config.GitConfigError:
+            configured = ""
         if configured:
             return configured
         parts = _get_remote_repository_path(remote_url).rsplit("/", 2)[-2:]
@@ -649,7 +651,7 @@ def generate_updated_toml(
             rendered = _render_toml_value(default)
             lines.append(f"# {key} = {rendered}")
     for key, value in user_config.items():
-        if key in schema_keys:
+        if key in schema_keys or key == "use_git_worktree":
             continue
         lines.append("")
         lines.append("# Preserved (not in current schema)")

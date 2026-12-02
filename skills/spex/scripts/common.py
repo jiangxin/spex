@@ -102,7 +102,9 @@ class SpecMeta:
                 mapped[k] = v
             else:
                 extras[k] = v
-        if mapped.get("workdir") or mapped.get("main_worktree"):
+        if (mapped.get("workdir") or mapped.get("main_worktree")) and not extras.get(
+            "workspace_bound"
+        ):
             mapped.setdefault("use_git_worktree", False)
         return cls(**mapped, extras=extras)
 
@@ -298,7 +300,10 @@ class Spec:
             "workdir": self.workdir or None,
             "branch": self.branch or None,
             "spex_branch": self.spex_branch or None,
-            "use_git_worktree": bool(self.meta.use_git_worktree),
+            "use_git_worktree": bool(
+                self.meta.spex_worktree if self.meta.extras.get("workspace_bound")
+                else self.meta.use_git_worktree
+            ),
             "spex_worktree": self.meta.spex_worktree or None,
             "completed_steps": sum(bool(item.get("completed_at")) for item in items),
             "total_steps": len(todo),

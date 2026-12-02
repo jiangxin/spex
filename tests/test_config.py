@@ -61,10 +61,10 @@ def test_project_name_precedence(monkeypatch, tmp_path, remote):
     main = tmp_path / "main-checkout"
     linked = tmp_path / "linked-checkout"
     storage = ProjectStorage(linked, linked, main, [], {}, "", [])
-    with patch("config._git_field", return_value="configured") as git_field:
+    with patch("config.git_config.get_local", return_value="configured") as git_field:
         assert _get_project_name(storage, remote) == "configured"
-        git_field.assert_called_once_with(["git", "config", "--local", "project.name"], cwd=linked)
-    monkeypatch.setattr("config._git_field", lambda *args, **kwargs: "")
+        git_field.assert_called_once_with("project.name", linked)
+    monkeypatch.setattr("config.git_config.get_local", lambda *args, **kwargs: None)
     assert _get_project_name(storage, remote) == "group/Repo"
     assert _get_project_name(storage, "") == "main-checkout"
     plain = ProjectStorage(tmp_path, None, None, [], {}, "", [])
@@ -404,7 +404,7 @@ class TestBranchConfig:
         assert result["trace_file"] == ""
         assert result["step_review"] is True
         assert result["save_spec_versions"] is True
-        assert result["use_git_worktree"] is False
+        assert "use_git_worktree" not in result
 
     @pytest.mark.parametrize("enabled", [True, False])
     def test_load_save_spec_versions(self, tmp_path, monkeypatch, enabled):
@@ -447,15 +447,7 @@ class TestBranchConfig:
 
         assert result["step_review"] is True
 
-    def test_default_use_git_worktree_false(self, tmp_path, monkeypatch):
-        monkeypatch.setattr("config.Path.home", lambda: tmp_path / "fakehome")
-        monkeypatch.setattr("config._get_main_worktree", lambda w=None: tmp_path)
-
-        result = load_config()
-
-        assert result["use_git_worktree"] is False
-
-    def test_load_use_git_worktree_true(self, tmp_path, monkeypatch):
+    def test_ignore_legacy_use_git_worktree(self, tmp_path, monkeypatch):
         monkeypatch.setattr("config.Path.home", lambda: tmp_path / "fakehome")
         monkeypatch.setattr("config._get_main_worktree", lambda w=None: tmp_path)
         (tmp_path / ".spex.toml").write_text(
@@ -465,7 +457,7 @@ class TestBranchConfig:
 
         result = load_config()
 
-        assert result["use_git_worktree"] is True
+        assert "use_git_worktree" not in result
 
 
 # ===================== _resolve_spex_roots =====================
@@ -1027,7 +1019,6 @@ class TestGenerateDefaultToml:
             "debug",
             "step_review",
             "save_spec_versions",
-            "use_git_worktree",
             "inherit_config",
         ):
             assert f"# {key} = " in result
@@ -1038,7 +1029,7 @@ class TestGenerateDefaultToml:
         assert "# branch_management = true" in result
         assert "# step_review = true" in result
         assert "# save_spec_versions = true" in result
-        assert "# use_git_worktree = false" in result
+        assert "use_git_worktree" not in result
         assert "# inherit_config = true" in result
         assert "True" not in result
 
@@ -1056,8 +1047,6 @@ class TestGenerateDefaultToml:
         assert "# debug = false" in result
         assert "# Review each apply step commit before marking it done" in result
         assert "# step_review = true" in result
-        assert "# Create a linked git worktree per spec for apply" in result
-        assert "# use_git_worktree = false" in result
         assert "skip_review" not in result
 
     def test_blank_line_separators(self):
@@ -1136,7 +1125,7 @@ class TestGenerateUpdatedToml:
         assert 'submit_method = "pr"' in result
         assert "debug = true" in result
         assert "step_review = false" in result
-        assert "use_git_worktree = true" in result
+        assert "use_git_worktree" not in result
         assert "skip_review" not in result
 
     def test_comments_always_present(self):

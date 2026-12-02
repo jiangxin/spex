@@ -186,7 +186,6 @@ Skill 安装完毕后，在 Coding Agent 中执行 `/spex init` 即可完成配�
   submit_method     = merge
   step_review       = true
   save_spec_versions = true
-  use_git_worktree  = false
 
 ── Config Files ──────────────────────────────────
   /Users/jiangxin/work/ai-native/spex/.spex.toml
@@ -474,24 +473,21 @@ Spex 先在选中的 `spex_root/templates/` 查找对应模式的文件，再回
 
 在 apply 的 review 循环中，`apply-helper ensure-branch` 会在 review/fix 子 agent 之后重新挂回 spec 分支。若此时处于 detached HEAD，且该提交**不是**目标分支的祖先，ensure-branch 会报错退出并打印 `git branch -f` 恢复提示，而不会静默丢掉 detached 提交。
 
-#### 可选的 linked git worktree（`use_git_worktree`）
+#### 可选的 Git linked worktree
 
-默认（`use_git_worktree = false`）下，apply 会在主工作区原地切到 `spex/<name>`。你可以选择为每个 spec 创建独立的 linked worktree——便于 IDE 继续停在主工作区，而 Agent 在 feature 分支上编码。
+开启分支管理时，apply 默认在选定的工作区切换到 `spex/<name>`。首次 apply 时可请求专用 worktree，以便 IDE 继续使用原工作区。
 
-在 `.spex.toml`（或 `~/.spex.toml`）中开启：
-
-```toml
-[spex]
-use_git_worktree = true
+```text
+/spex apply --worktree <spec_name>
 ```
 
 行为说明：
 
 | 关注点 | 说明 |
 |--------|------|
-| 作用范围 | 全局配置仅在 **create** 时快照进 `meta.use_git_worktree`。之后改全局开关不影响已有 spec。apply / merge / archive **只读 meta**，不读实时配置。 |
+| 作用范围 | 首次 apply 绑定工作区及执行方式，后续 apply 复用已保存的绑定。 |
 | 路径 | `~/.spex/worktree/<仓库 basename>/<spec_name>/`（用户主目录下；目录名 `worktree` 为单数）。与项目 `spex_root` 无关。 |
-| Meta | `use_git_worktree`（bool，create 时始终写出；旧 spec 缺省视为 `false`）。`spex_worktree`（绝对路径）在启用时于首次 apply precheck 填充；未使用则省略。 |
+| Meta | create 记录项目身份。首次 apply 记录 `workdir`，Git 仓库还会记录 `main_worktree`，使用专用 worktree 时记录 `spex_worktree`。 |
 | Apply | 创建或复用 worktree；Agent 以 `$spex_worktree` 为编码 `working_directory`。**不**切换用户 IDE 根目录，也不生成多根 workspace。 |
 | Merge | 使用已检出目标分支的 worktree。如果目标分支未检出，则使用调用方的 worktree。在后一种情况下，如果有多个 worktree，调用方必须在本地分支上，Spex 会在合并成功后切回该分支。 |
 | Archive | 若 `meta.spex_worktree` 非空则删除对应 worktree；仍不自动删除 `spex/*` 分支。 |

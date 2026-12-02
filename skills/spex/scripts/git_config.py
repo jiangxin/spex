@@ -77,12 +77,13 @@ def _parse_snapshot(output: bytes) -> dict[str, dict[str, list[str | None]]]:
 
 
 def _read_snapshot(
-    directory: Path, *, local_only: bool = False,
+    directory: Path, *, local_only: bool = False, includes: bool = True,
 ) -> dict[str, dict[str, list[str | None]]]:
     command = ["git", "config"]
     if local_only:
         command.append("--local")
-    command.extend(("--null", "--show-scope", "--includes", "--list"))
+    include_flag = "--includes" if includes else "--no-includes"
+    command.extend(("--null", "--show-scope", include_flag, "--list"))
     try:
         result = subprocess.run(
             command, cwd=directory, capture_output=True, check=False,
@@ -131,12 +132,13 @@ def _snapshot(cwd: str | Path | None) -> dict[str, dict[str, list[str | None]]]:
 
 def get(
     key: str, cwd: str | Path | None = None, *, default: str | None = None,
+    scope: str | None = None,
 ) -> str | None:
-    """Return the last value for key, or default for an absent key."""
+    """Return the last value for key, optionally limited to one Git scope."""
     scopes = _snapshot(cwd)
     normalized = _normalize_key(key)
-    for scope in reversed(_SCOPES):
-        if values := scopes.get(scope, {}).get(normalized):
+    for layer in (scope,) if scope else reversed(_SCOPES):
+        if values := scopes.get(layer, {}).get(normalized):
             return values[-1]
     return default
 
@@ -146,3 +148,14 @@ def get_all(key: str, cwd: str | Path | None = None) -> list[str | None]:
     scopes = _snapshot(cwd)
     normalized = _normalize_key(key)
     return [value for scope in _SCOPES for value in scopes.get(scope, {}).get(normalized, ())]
+
+
+def get_local(key: str, cwd: str | Path | None = None) -> str | None:
+    """Return the last value from the repository config without includes."""
+    local = _snapshot(cwd).get("local", {})
+    if "include.path" in local or _has_conditional_include(local):
+        local = _read_snapshot(
+            _resolve_directory(cwd), local_only=True, includes=False,
+        ).get("local", {})
+    values = local.get(_normalize_key(key))
+    return values[-1] if values else None
