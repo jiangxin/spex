@@ -51,7 +51,7 @@ ICON_ARCHIVED = "\U0001f4e6"
 
 # Field names for SpecMeta serialization order.
 _SPEC_META_FIELD_ORDER = [
-    "name", "workdir", "main_worktree", "remote_url", "branch",
+    "name", "project_name", "workdir", "main_worktree", "remote_url", "branch",
     "user_name", "user_email", "created_at", "prompts", "description",
     "spex_branch", "use_git_worktree", "spex_worktree", "task_mode", "version", "artifacts",
     "multi_spec", "format",
@@ -73,7 +73,7 @@ class SpecMeta:
     prompts: list = field(default_factory=list)
     description: str = ""
     spex_branch: str = ""
-    use_git_worktree: bool = False
+    use_git_worktree: bool | None = None
     spex_worktree: str = ""
     extras: dict = field(default_factory=dict)
     task_mode: str = SOFTWARE
@@ -81,6 +81,7 @@ class SpecMeta:
     artifacts: list = field(default_factory=list)
     multi_spec: bool | None = None
     format: int | None = None
+    project_name: str = ""
 
     def __post_init__(self):
         validate_task_mode(self.task_mode)
@@ -101,6 +102,10 @@ class SpecMeta:
                 mapped[k] = v
             else:
                 extras[k] = v
+        if (mapped.get("workdir") or mapped.get("main_worktree")) and not extras.get(
+            "workspace_bound"
+        ):
+            mapped.setdefault("use_git_worktree", False)
         return cls(**mapped, extras=extras)
 
     def to_dict(self) -> dict:
@@ -108,11 +113,14 @@ class SpecMeta:
         result: dict = {}
         for key in _SPEC_META_FIELD_ORDER:
             value = getattr(self, key)
-            if key in ("description", "spex_branch", "spex_worktree") and not value:
+            if key in (
+                "description", "project_name", "workdir", "main_worktree", "spex_branch",
+                "spex_worktree",
+            ) and not value:
                 continue
             if key == "artifacts" and value == []:
                 continue
-            if key in ("multi_spec", "format") and value is None:
+            if key in ("multi_spec", "format", "use_git_worktree") and value is None:
                 continue
             result[key] = value
         result.update(self.extras)
@@ -292,7 +300,10 @@ class Spec:
             "workdir": self.workdir or None,
             "branch": self.branch or None,
             "spex_branch": self.spex_branch or None,
-            "use_git_worktree": self.meta.use_git_worktree,
+            "use_git_worktree": bool(
+                self.meta.spex_worktree if self.meta.extras.get("workspace_bound")
+                else self.meta.use_git_worktree
+            ),
             "spex_worktree": self.meta.spex_worktree or None,
             "completed_steps": sum(bool(item.get("completed_at")) for item in items),
             "total_steps": len(todo),

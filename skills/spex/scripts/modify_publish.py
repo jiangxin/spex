@@ -44,9 +44,9 @@ from spec_session import finish_session, read_session, update_session
 from todo_helper import validate_todo
 
 _BOUND_METADATA = (
-    "name", "workdir", "main_worktree", "remote_url", "branch", "spex_branch",
+    "name", "project_name", "workdir", "main_worktree", "remote_url", "branch", "spex_branch",
     "spex_worktree", "task_mode", "multi_spec", "use_git_worktree", "created_at",
-    "format",
+    "format", "pending_workspace_binding", "workspace_bound",
 )
 
 
@@ -125,7 +125,7 @@ def prepare_publication(spec_dir: Path, active: dict) -> PublicationPlan:
     _verify_new_paths(spec_dir, files.keys() - live_files.keys())
     version, proposed = _publication_metadata(baseline, candidate)
     artifacts = resolve_artifacts(candidate, proposed.get("artifacts", []))
-    worktree = bound_repository_worktree(proposed, get_project_context())
+    worktree = bound_repository_worktree(proposed, get_project_context(), spec_dir)
     oid = pin_repository_head(worktree) if worktree else None
     todo = validate_todo(staged_todo_path(candidate), allow_empty=False)
     previous = validate_todo(staged_todo_path(baseline))

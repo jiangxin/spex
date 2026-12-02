@@ -5,7 +5,7 @@ Apply a single step from a specification's todo list.
 ## Usage
 
 ```text
-/spex apply-one-step [spec_name]
+/spex apply-one-step [--worktree] [spec_name]
 ```
 
 ## Preconditions
@@ -15,6 +15,8 @@ Apply a single step from a specification's todo list.
   (shared first-word probe + empty-name re-list; conditional
   skip-confirm on S1/S2/S3 — no always-wait after lock)
 - Treat `$user_prompt` as the redacted router remainder.
+- Bind and remove `--worktree` before name resolution. Pass the bound
+  option to shared Phase 2.
 - SCOPE: may edit project code/tests outside `$spex_root`. Do **not**
   stage/commit paths under `$spex_root/`. Follow the shared split rules
   to split the current todo. Persist `commit_title` before
@@ -36,7 +38,7 @@ Apply a single step from a specification's todo list.
   Caller CMD:
 
   ```bash
-  $spex_skill_dir/scripts/spex list --json --must-undone "<probe>"
+  $spex_skill_dir/scripts/spex list --json --must-undone --prefer-exact -- "<probe>"
   ```
 
   where `<probe>` is `$first_word` or empty per that reference.
@@ -49,7 +51,7 @@ Apply a single step from a specification's todo list.
     re-check:
 
     ```bash
-    $spex_skill_dir/scripts/spex list --json --must-done "$spec_name"
+    $spex_skill_dir/scripts/spex list --json --prefer-exact --must-done "$spec_name"
     ```
 
     - IF hit (non-empty array) -> run the Todo status recovery gate in

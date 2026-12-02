@@ -187,7 +187,6 @@ Display Spex configuration, including Git info, paths, config files, and the sel
   submit_method     = merge
   step_review       = true
   save_spec_versions = true
-  use_git_worktree  = false
 
 ── Config Files ──────────────────────────────────
   /Users/jiangxin/work/ai-native/spex/.spex.toml
@@ -505,24 +504,21 @@ New spex branches are created from `meta.branch` (the base branch recorded when 
 
 During the apply review loop, `apply-helper ensure-branch` re-attaches to the spec branch after a review/fix sub-agent. If HEAD is detached on a commit that is **not** an ancestor of that branch, ensure-branch exits with an error and prints a `git branch -f` recovery hint — it does not silently discard the detached commit.
 
-#### Optional linked git worktree (`use_git_worktree`)
+#### Optional linked Git worktree
 
-By default (`use_git_worktree = false`), apply switches the main checkout in place onto `spex/<name>`. You can opt in so each spec gets an isolated linked worktree instead — useful when you want to keep the IDE on the main checkout while the agent codes on the feature branch.
+With branch management enabled, apply switches the selected checkout to `spex/<name>` by default. Request a dedicated worktree on the first apply to keep the IDE on the original checkout.
 
-Enable in `.spex.toml` (or `~/.spex.toml`):
-
-```toml
-[spex]
-use_git_worktree = true
+```text
+/spex apply --worktree <spec_name>
 ```
 
 Behavior:
 
 | Concern | Detail |
 |---------|--------|
-| Scope | Global config is snapshotted into `meta.use_git_worktree` at **create** only. Changing the global flag later does not affect existing specs. Apply / merge / archive read **meta**, not the live config. |
+| Scope | The first apply binds the workspace and execution mode. Later apply runs reuse the saved binding. |
 | Path | `~/.spex/worktree/<repo_basename>/<spec_name>/` (under the user home; directory name `worktree` is singular). Independent of project `spex_root`. |
-| Meta | `use_git_worktree` (bool, always written on create; missing key on old specs → `false`). `spex_worktree` (absolute path) is filled on first apply precheck when enabled; omitted when unused. |
+| Meta | Create records the project identity. The first apply records `workdir`, `main_worktree` for Git repos, and `spex_worktree` when using a dedicated worktree. |
 | Apply | Creates or reuses the worktree; agents use `$spex_worktree` as coding `working_directory`. Does **not** switch the user's IDE root or create a multi-root workspace. |
 | Merge | Uses the worktree that has the target branch checked out, or the calling worktree if the target is free. In the latter case, with multiple worktrees, the caller must be on a local branch, which Spex restores after a successful merge. |
 | Archive | Removes the linked worktree when `meta.spex_worktree` is set; still does not delete the `spex/*` branch. |

@@ -388,6 +388,23 @@ def test_project_identity_refreshes_after_git_changes(tmp_path, isolated_git):
 
 
 @pytest.mark.slow
+@pytest.mark.parametrize("directive", ["include.path", "includeIf.gitdir:*/repo/.path"])
+def test_local_lookup_does_not_expand_includes(tmp_path, isolated_git, directive):
+    git = isolated_git
+    git("init", "-q", "repo")
+    repo = tmp_path / "repo"
+    included = tmp_path / "included.conf"
+    included.write_text("[project]\n name = included\n", encoding="utf-8")
+    git("config", "--local", directive, str(included), cwd=repo)
+
+    assert git_config.get("project.name", repo, scope="local") == "included"
+    assert git_config.get_local("project.name", repo) is None
+    git("config", "--local", "project.name", "direct", cwd=repo)
+    git_config.invalidate_local(repo)
+    assert git_config.get_local("project.name", repo) == "direct"
+
+
+@pytest.mark.slow
 def test_cli_uses_topology_for_list_and_reads_one_snapshot_for_identity(tmp_path, isolated_git):
     git = isolated_git
     git("init", "-q", "project")

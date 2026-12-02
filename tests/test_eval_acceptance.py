@@ -83,6 +83,27 @@ def test_modify_plan_checks_rejects_string_integer_ids(acceptance_checker, tmp_p
     assert checks["valid-task-identifiers"] is False
 
 
+@pytest.mark.parametrize(("names", "valid"), [
+    (("Add --prefix", "Add --tail"), True),
+    (("Add --tail", "Add --prefix"), False),
+    (("Add --prefix", "Add --tail-extra"), False),
+])
+def test_lifecycle_plan_checks_options_in_task_names(
+    acceptance_checker, tmp_path, names, valid,
+):
+    name = "2000-01-01-00-02-lifecycle-greeting"
+    tasks = [
+        {**task(index, details=f"Implement [design](spec.md#step-{index})."), "name": title}
+        for index, title in enumerate(names, 1)
+    ]
+    write_spec(tmp_path, name, tasks)
+    (tmp_path / acceptance_checker.SPECS / name / "spec.md").write_text(
+        '<a id="step-1"></a>\n## --prefix\n\n<a id="step-2"></a>\n## --tail\n',
+        encoding="utf-8",
+    )
+    assert acceptance_checker.plan_checks(tmp_path, "lifecycle-plan")["updated-tail-plan"] is valid
+
+
 def test_modify_path_plan_checks_accepts_renumbered_integer_ids(acceptance_checker, tmp_path):
     write_spec(tmp_path, acceptance_checker.FORMAT, [task(1), task(2)])
     checks = acceptance_checker.modify_path_plan_checks(tmp_path, "modify-targeted")

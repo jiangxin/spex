@@ -67,7 +67,7 @@ def test_branch_validation_failure_can_retry_without_rerunning_uncertain_hook(
         raise SystemExit("hook interrupted")
 
     precheck = ["precheck", "--name", "example"]
-    monkeypatch.setattr(apply_helper, "validate_apply_branch", reject_branch)
+    monkeypatch.setattr(apply_helper, "_prepare_workspace", reject_branch)
     monkeypatch.setattr(hooks, "run_pre_action", reject_hook)
     with pytest.raises(SystemExit, match="branch validation failed"):
         apply_helper.main(precheck)
@@ -88,7 +88,7 @@ def test_branch_validation_failure_can_retry_without_rerunning_uncertain_hook(
     result = json.loads(capsys.readouterr().out)
     assert result["owner"] != owner and result["resume_phase"] == "precheck"
     monkeypatch.setenv(SESSION_ENV, result["owner"])
-    monkeypatch.setattr(apply_helper, "validate_apply_branch", lambda *_a, **_kw: None)
+    monkeypatch.setattr(apply_helper, "_prepare_workspace", lambda *_a, **_kw: None)
     with pytest.raises(SystemExit, match="hook interrupted"):
         apply_helper.main(precheck)
     assert read_session(bundle)["phase"] == "precheck-hook-running"
@@ -425,7 +425,7 @@ def owned_last_step(bundle, capsys, monkeypatch):
     todo = bundle / "todo.json"
     todo.write_text(json.dumps(json.loads(todo.read_text())[:1]), encoding="utf-8")
     checkout = {"worktree": str(bundle), "branch": "main", "base_head": "a" * 40}
-    monkeypatch.setattr(apply_commit, "git_checkout", lambda _spec: checkout)
+    monkeypatch.setattr(apply_commit, "git_checkout", lambda _spec, **_kwargs: checkout)
     monkeypatch.setattr(apply_helper, "has_apply_post_action", lambda _spec: True)
     apply_helper.main(["start-session", "--name", "example"])
     monkeypatch.setenv(SESSION_ENV, json.loads(capsys.readouterr().out)["owner"])
@@ -662,3 +662,26 @@ def test_resume_returns_bound_paths_without_precheck_output(
     assert result["resume_phase"] == "implement"
     assert result["spex_root"] == old["spex_root"] == str(bundle.parents[1])
     assert result["spex_worktree"] == str(owned_checkout)
+    assert result["coding_path"] == str(owned_checkout)
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("workspace_bound", [False, True])
+def test_resume_in_place_from_another_checkout(
+    bundle, capsys, monkeypatch, owned_checkout, workspace_bound,
+):
+    other = owned_checkout.with_name("other")
+    _git(owned_checkout, "worktree", "add", "-b", "other", str(other))
+    if workspace_bound:
+        (bundle / "meta.json").write_text(json.dumps({
+            "workspace_bound": True, "workdir": str(owned_checkout),
+        }), encoding="utf-8")
+    project = SimpleNamespace(top_workdir=other, cwd=other)
+    monkeypatch.setattr(apply_commit, "get_project_context", lambda: project)
+    monkeypatch.delenv(SESSION_ENV)
+
+    apply_helper.main(["resume", "example", "--confirm-stopped"])
+    result = json.loads(capsys.readouterr().out)
+    assert result["resume_phase"] == "implement"
+    assert result["spex_worktree"] == ""
+    assert result["coding_path"] == str(owned_checkout)

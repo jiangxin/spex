@@ -823,10 +823,12 @@ def _current_task(spec_dir):
     return next((item for item in load_todo(spec_dir) or [] if not item.get("completed_at")), {})
 
 
-def _task_worktree(meta, checkout):
+def _task_worktree(meta, checkout, spec_dir):
     if checkout.get("worktree"):
         return Path(checkout["worktree"])
-    return bound_repository_worktree(meta.to_dict() if meta else {}, get_project_context())
+    if meta:
+        return bound_repository_worktree(meta.to_dict(), get_project_context(), spec_dir)
+    return None
 
 
 def _build_metadata(template_name, spec_name=None):
@@ -939,7 +941,7 @@ def _build_spec_metadata(
             )
         elif task and template_name in _TASK_DESIGN_PROMPTS:
             checkout = checkout or {}
-            worktree = _task_worktree(meta, checkout)
+            worktree = _task_worktree(meta, checkout, spec_dir)
             details = task.get("details") or ""
             context = build_artifact_context(
                 spec_dir, manifest, details=details,
@@ -1071,7 +1073,7 @@ def _enrich_review_metadata(
         review_data=review_data,
         finding_id=finding_id or "",
         commit_sha=metadata.get("commit_sha") or "",
-        cwd=metadata.get("spex_worktree") or None,
+        cwd=metadata.get("spex_worktree") or metadata.get("workdir") or None,
     )
     metadata.update(compact)
     return metadata
@@ -1325,7 +1327,8 @@ def _do_task_source(args):
             checkout = (active or {}).get("git") or {}
             contents = read_artifact_source(
                 spec_dir, stored.artifacts if stored else [], args.ref,
-                worktree=_task_worktree(stored, checkout), commit_oid=checkout.get("base_head"),
+                worktree=_task_worktree(stored, checkout, spec_dir),
+                commit_oid=checkout.get("base_head"),
                 raw=args.raw,
             )
         except (OSError, ValueError) as exc:

@@ -60,6 +60,10 @@ def valid_task_ids(ids, count):
     )
 
 
+def task_options(task):
+    return OPTION.findall(f"{task.get('name', '')} {task.get('details', '')}")
+
+
 def plan_checks(repo, scenario):
     root = repo / SPECS
     name = FORMAT
@@ -88,13 +92,13 @@ def plan_checks(repo, scenario):
     }
     if scenario == "modify-plan":
         checks["updated-option"] = "--punctuation" in spec and any(
-            "--punctuation" in t["details"] for t in pending if isinstance(t.get("details"), str)
+            "--punctuation" in task_options(t) for t in pending
         )
     elif scenario == "lifecycle-plan":
         checks["updated-tail-plan"] = (
-            "--tail" in spec and len(pending) == 2
-            and "--prefix" in pending[0].get("details", "")
-            and "--tail" in pending[1].get("details", "")
+            "--tail" in OPTION.findall(spec) and len(pending) == 2
+            and "--prefix" in task_options(pending[0])
+            and "--tail" in task_options(pending[1])
         )
     else:
         checks["planning-only"] = tasks == pending
@@ -139,7 +143,7 @@ def modify_path_plan_checks(repo, scenario):
     return {
         "meta-written": isinstance(meta, dict) and meta.get("name") == "greeting-format",
         "plan-order": len(tasks) == len(expected) and all(
-            flag in OPTION.findall(f"{task.get('name')} {task.get('details')}")
+            flag in task_options(task)
             for flag, task in zip(expected, tasks)
         ),
         "updated-requirements": set(expected) <= active and removed.isdisjoint(active),

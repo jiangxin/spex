@@ -14,6 +14,10 @@ and wait for a pick. Set `$spec_name` and `$spec_path` from that entry.
 Use the matches returned by `list`. A leading `^` selects regex,
 `*` or `?` selects glob otherwise, and other patterns match substrings.
 For exact-name semantics, compare `spec_name` to the requested name.
+With apply's `--prefer-exact`, a nonempty literal match in the current
+spec store takes precedence across projects, even when excluded by the
+requested status filter. Without an exact match, use ordinary
+project-scoped pattern matching. An empty probe remains project-scoped.
 
 ## List completion lookup
 

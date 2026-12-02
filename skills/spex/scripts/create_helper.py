@@ -501,12 +501,9 @@ def _write_meta(spec_dir, ctx, prompt, timestamp, description="", *, task_mode=S
     multi_spec = ctx.config.get("multi_spec", False)
     if not isinstance(multi_spec, bool):
         raise ValueError("[spex].multi_spec must be a boolean")
-    workdir = str(ctx.top_workdir) if ctx.in_git_workdir() else ""
-    main_worktree = str(ctx.main_worktree) if ctx.main_worktree else workdir
     meta = SpecMeta(
         name=strip_date_prefix(Path(spec_dir).name),
-        workdir=workdir,
-        main_worktree=main_worktree,
+        project_name=ctx.project_name,
         remote_url=ctx.remote_url,
         branch=ctx.branch,
         user_name=ctx.user_name,
@@ -514,7 +511,6 @@ def _write_meta(spec_dir, ctx, prompt, timestamp, description="", *, task_mode=S
         created_at=timestamp,
         prompts=[{"text": prompt, "timestamp": timestamp}] if prompt else [],
         description=wrap_text(description) if description else "",
-        use_git_worktree=bool(ctx.config.get("use_git_worktree", False)),
         task_mode=task_mode,
         artifacts=[asdict(DEFAULT_MAIN)],
         multi_spec=multi_spec,
@@ -1011,8 +1007,7 @@ def _register_artifacts(spec_dir):
         if not multi_spec and artifacts != (DEFAULT_MAIN,):
             raise ValueError("multi_spec=false allows only the default spec.md main document")
         validate_artifact_layout(spec_dir, artifacts, data.get("format"))
-        worktree = ctx.top_workdir if data.get("workdir") else None
-        validate_document_links(spec_dir, artifacts, worktree=worktree)
+        validate_document_links(spec_dir, artifacts, worktree=ctx.top_workdir)
         atomic_write_json(meta_path, {**data, "artifacts": [asdict(item) for item in artifacts]})
     except (OSError, ValueError) as exc:
         sys.exit(str(exc))
@@ -1056,7 +1051,9 @@ def _post_action(
 
                 artifacts = resolve_artifacts(spec_dir, meta_data.artifacts)
                 validate_artifact_layout(spec_dir, artifacts, meta_data.format)
-                worktree = bound_repository_worktree(meta_data.to_dict(), get_project_context())
+                worktree = bound_repository_worktree(
+                    meta_data.to_dict(), get_project_context(), spec_dir,
+                )
                 validate_document_links(spec_dir, artifacts, worktree=worktree)
         spec_content = read_main_artifact(spec_dir, meta_data.artifacts if meta_data else [])
     except ArtifactError as exc:

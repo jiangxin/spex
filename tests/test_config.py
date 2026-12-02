@@ -11,6 +11,7 @@ from config import (
     _deep_merge,
     _find_spex_tomls,
     _get_main_worktree,
+    _get_project_name,
     _get_top_workdir,
     _load_toml_config,
     _merge_configs,
@@ -21,6 +22,7 @@ from config import (
     get_effective_user_config,
     get_project_context,
     load_config,
+    remote_identity,
     resolve_spex_root_and_roots,
     safe_update_toml,
     set_spex_config_file,
@@ -32,6 +34,41 @@ def _clear_cache():
     clear_config_cache()
     yield
     clear_config_cache()
+
+
+@pytest.mark.parametrize("url", [
+    "https://EXAMPLE.com/org/group/Repo.git",
+    "ssh://git@example.com:2222/org/group/Repo.git/",
+    "git@Example.com:org/group/Repo.git",
+])
+def test_remote_identity_keeps_full_repository_path(url):
+    assert remote_identity(url) == ("example.com", "org/group/Repo")
+
+
+@pytest.mark.parametrize("url", ["", "../org/repo.git", "file:///org/repo.git"])
+def test_remote_identity_rejects_local_paths(url):
+    assert remote_identity(url) is None
+
+
+@pytest.mark.parametrize("remote", [
+    "git@example.com:org/group/Repo.git",
+    "../org/group/Repo.git",
+    "file:///org/group/Repo.git",
+])
+def test_project_name_precedence(monkeypatch, tmp_path, remote):
+    from config import ProjectStorage
+
+    main = tmp_path / "main-checkout"
+    linked = tmp_path / "linked-checkout"
+    storage = ProjectStorage(linked, linked, main, [], {}, "", [])
+    with patch("config.git_config.get_local", return_value="configured") as git_field:
+        assert _get_project_name(storage, remote) == "configured"
+        git_field.assert_called_once_with("project.name", linked)
+    monkeypatch.setattr("config.git_config.get_local", lambda *args, **kwargs: None)
+    assert _get_project_name(storage, remote) == "group/Repo"
+    assert _get_project_name(storage, "") == "main-checkout"
+    plain = ProjectStorage(tmp_path, None, None, [], {}, "", [])
+    assert _get_project_name(plain, "") == tmp_path.name
 
 
 # ===================== _load_toml_config =====================
@@ -367,7 +404,7 @@ class TestBranchConfig:
         assert result["trace_file"] == ""
         assert result["step_review"] is True
         assert result["save_spec_versions"] is True
-        assert result["use_git_worktree"] is False
+        assert "use_git_worktree" not in result
 
     @pytest.mark.parametrize("enabled", [True, False])
     def test_load_save_spec_versions(self, tmp_path, monkeypatch, enabled):
@@ -410,15 +447,7 @@ class TestBranchConfig:
 
         assert result["step_review"] is True
 
-    def test_default_use_git_worktree_false(self, tmp_path, monkeypatch):
-        monkeypatch.setattr("config.Path.home", lambda: tmp_path / "fakehome")
-        monkeypatch.setattr("config._get_main_worktree", lambda w=None: tmp_path)
-
-        result = load_config()
-
-        assert result["use_git_worktree"] is False
-
-    def test_load_use_git_worktree_true(self, tmp_path, monkeypatch):
+    def test_ignore_legacy_use_git_worktree(self, tmp_path, monkeypatch):
         monkeypatch.setattr("config.Path.home", lambda: tmp_path / "fakehome")
         monkeypatch.setattr("config._get_main_worktree", lambda w=None: tmp_path)
         (tmp_path / ".spex.toml").write_text(
@@ -428,7 +457,7 @@ class TestBranchConfig:
 
         result = load_config()
 
-        assert result["use_git_worktree"] is True
+        assert "use_git_worktree" not in result
 
 
 # ===================== _resolve_spex_roots =====================
@@ -990,7 +1019,6 @@ class TestGenerateDefaultToml:
             "debug",
             "step_review",
             "save_spec_versions",
-            "use_git_worktree",
             "inherit_config",
         ):
             assert f"# {key} = " in result
@@ -1001,7 +1029,7 @@ class TestGenerateDefaultToml:
         assert "# branch_management = true" in result
         assert "# step_review = true" in result
         assert "# save_spec_versions = true" in result
-        assert "# use_git_worktree = false" in result
+        assert "use_git_worktree" not in result
         assert "# inherit_config = true" in result
         assert "True" not in result
 
@@ -1019,8 +1047,6 @@ class TestGenerateDefaultToml:
         assert "# debug = false" in result
         assert "# Review each apply step commit before marking it done" in result
         assert "# step_review = true" in result
-        assert "# Create a linked git worktree per spec for apply" in result
-        assert "# use_git_worktree = false" in result
         assert "skip_review" not in result
 
     def test_blank_line_separators(self):
@@ -1099,7 +1125,7 @@ class TestGenerateUpdatedToml:
         assert 'submit_method = "pr"' in result
         assert "debug = true" in result
         assert "step_review = false" in result
-        assert "use_git_worktree = true" in result
+        assert "use_git_worktree" not in result
         assert "skip_review" not in result
 
     def test_comments_always_present(self):
@@ -1342,6 +1368,7 @@ class TestGetProjectContext:
         ctx = get_project_context(str(repo))
 
         assert ctx.remote_url == "https://github.com/upstream/repo.git"
+        assert ctx.project_name == "upstream/repo"
 
     @pytest.mark.slow
     def test_remote_url_prefers_origin(self, tmp_path):
@@ -1377,6 +1404,7 @@ class TestGetProjectContext:
         ctx = get_project_context(str(repo))
 
         assert ctx.remote_url == "https://github.com/origin/repo.git"
+        assert ctx.project_name == "origin/repo"
 
     @pytest.mark.slow
     def test_remote_url_no_remotes(self, tmp_path):
@@ -1402,6 +1430,7 @@ class TestGetProjectContext:
         ctx = get_project_context(str(repo))
 
         assert ctx.remote_url == ""
+        assert ctx.project_name == "repo"
 
 
 # ===================== is_related_to =====================
@@ -1457,6 +1486,33 @@ class TestIsRelatedTo:
         ctx = self._make_ctx(top_workdir=tmp_path, main_worktree=tmp_path)
         topic_dict = {"workdir": "", "main_worktree": ""}
         assert ctx.is_related_to(topic_dict) is True
+
+    def test_unbound_project_name_and_remote(self, tmp_path, monkeypatch):
+        ctx = self._make_ctx(top_workdir=tmp_path, main_worktree=tmp_path)
+        ctx.project_name = "team/repo"
+        calls = []
+
+        def get_urls(context):
+            calls.append(context)
+            return ["https://host/fork/team/repo.git", "git@host:upstream/team/repo.git"]
+
+        monkeypatch.setattr("config.project_remote_urls", get_urls)
+        meta = {"project_name": "team/repo", "remote_url": "https://host/upstream/team/repo"}
+        assert ctx.is_related_to({"project_name": "team/repo", "remote_url": ""})
+        assert not calls
+        assert ctx.is_related_to(meta)
+        assert not ctx.is_related_to({**meta, "remote_url": "https://host/other/team/repo"})
+        assert not ctx.is_related_to({**meta, "project_name": "other/repo"})
+        assert ctx.is_related_to({"name": "legacy-spec", "remote_url": meta["remote_url"]})
+        assert calls == [ctx]
+
+    def test_bound_workspace_takes_precedence_over_identity(self, tmp_path):
+        ctx = self._make_ctx(top_workdir=tmp_path, main_worktree=tmp_path)
+        ctx.project_name = "team/repo"
+        assert ctx.is_related_to({"project_name": "old/name", "workdir": str(tmp_path)})
+        assert not ctx.is_related_to({
+            "project_name": "team/repo", "workdir": str(tmp_path / "other"),
+        })
 
     def test_accepts_dict(self, tmp_path):
         """Accepts a dict (like load_meta().to_dict() result)."""

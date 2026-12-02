@@ -1217,6 +1217,40 @@ class TestDoneUndoneFilter:
         assert "done-topic" in out
         assert "undone-topic" in out
 
+    def test_prefer_exact_crosses_project_only_for_literal_name(
+        self, tmp_path, monkeypatch, capsys,
+    ):
+        self._setup(tmp_path, monkeypatch)
+        remote = tmp_path / "specs" / "foreign-topic"
+        _setup_topic(remote, str(tmp_path / "project-b"))
+        _make_todo(remote, [_task("1", completed=False)])
+
+        def names(*flags):
+            main(["--json", "--must-undone", *flags])
+            return [item["spec_name"] for item in json.loads(capsys.readouterr().out)]
+
+        assert names("foreign-topic") == []
+        assert names("--prefer-exact", "foreign-topic") == ["foreign-topic"]
+        assert names("--prefer-exact", "foreign*") == []
+        assert names("--prefer-exact", "") == ["undone-topic"]
+        assert names("--prefer-exact", "undone") == ["undone-topic"]
+
+    def test_prefer_exact_uses_status_after_resolving_name(self, tmp_path, monkeypatch, capsys):
+        self._setup(tmp_path, monkeypatch)
+        local = tmp_path / "specs" / "copy-of-foreign-topic"
+        remote = tmp_path / "specs" / "foreign-topic"
+        _setup_topic(local, str(tmp_path / "project-a"))
+        _make_todo(local, [_task("1", completed=False)])
+        _setup_topic(remote, str(tmp_path / "project-b"))
+        _make_todo(remote, [_task("1")])
+
+        main(["--json", "--must-undone", "--prefer-exact", "foreign-topic"])
+        assert json.loads(capsys.readouterr().out) == []
+        main(["--json", "--must-done", "--prefer-exact", "foreign-topic"])
+        assert [item["spec_name"] for item in json.loads(capsys.readouterr().out)] == [
+            "foreign-topic",
+        ]
+
     def test_must_done_only_completed(self, tmp_path, monkeypatch, capsys):
         self._setup(tmp_path, monkeypatch)
 

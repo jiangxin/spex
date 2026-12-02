@@ -54,7 +54,6 @@ def _make_context(**overrides):
             "main_branch_name": "",
             "submit_method": "merge",
             "step_review": True,
-            "use_git_worktree": False,
             "inherit_config": True,
         },
         "spex_tomls": [Path("/test/repo/.spex.toml")],
@@ -334,7 +333,7 @@ class TestRunConfig:
         for key in ("branch", "remote_url", "user_name", "user_email",
                      "cwd", "top_workdir", "main_worktree", "spex_root",
                      "branch_management", "submit_method",
-                     "step_review", "use_git_worktree", "inherit_config"):
+                     "step_review", "inherit_config"):
             assert key in out, f"{key} not found in output"
 
     def test_get_subcommand_filters(self, capsys):
@@ -1140,7 +1139,8 @@ class TestTemporaryCreateLogs:
 
         info = json.loads(capsys.readouterr().out)
         meta = json.loads((Path(info["spec_path"]) / "meta.json").read_text())
-        assert meta["workdir"] == str(linked.resolve())
+        assert "workdir" not in meta
+        assert "main_worktree" not in meta
         assert meta["branch"] == "master"
         assert not logs.exists()
         clear_config_cache()

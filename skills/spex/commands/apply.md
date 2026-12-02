@@ -5,7 +5,7 @@ Apply a specification to implement code step by step.
 ## Usage
 
 ```text
-/spex apply [spec_name | --all]
+/spex apply [--worktree] [spec_name | --all]
 ```
 
 ## Preconditions
@@ -18,6 +18,8 @@ Apply a specification to implement code step by step.
   (never call the task prompt `$prompt`)
 - Bind `--all` anywhere in the redacted router remainder `$user_prompt`
   before resolving a spec name.
+- Bind and remove `--worktree` before name resolution. Pass the bound
+  option and batch mode to shared Phase 2 for each selected spec.
 - SCOPE: may edit project code/tests outside `$spex_root`. Do **not**
   stage/commit paths under `$spex_root/`. Phases 4–5 sub-agent may
   split the current todo under the shared split rules and persist
@@ -68,7 +70,7 @@ finalization. A STOP ends the entire invocation, including `--all`.
     Caller CMD:
 
     ```bash
-    $spex_skill_dir/scripts/spex list --json --must-undone "<probe>"
+    $spex_skill_dir/scripts/spex list --json --must-undone --prefer-exact -- "<probe>"
     ```
 
     where `<probe>` is `$first_word` or empty per that reference.
@@ -81,7 +83,7 @@ finalization. A STOP ends the entire invocation, including `--all`.
       re-check:
 
       ```bash
-      $spex_skill_dir/scripts/spex list --json --must-done "$spec_name"
+      $spex_skill_dir/scripts/spex list --json --prefer-exact --must-done "$spec_name"
       ```
 
       - IF hit (non-empty array) -> run the Todo status recovery gate in

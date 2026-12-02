@@ -4,10 +4,13 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 from dataclasses import dataclass, field
+from functools import cached_property
 from pathlib import Path
 from typing import TypedDict
+from urllib.parse import urlsplit
 
 import git_config
 
@@ -32,7 +35,6 @@ class SpexConfig(TypedDict, total=False):
     trace_file: str
     step_review: bool
     save_spec_versions: bool
-    use_git_worktree: bool
     multi_spec: bool
     inherit_config: bool
 
@@ -45,7 +47,6 @@ _CONFIG_SCHEMA: list[tuple[str, str | bool, str]] = [
     ("trace_file", "", "JSONL CLI span path (relative to SPEX_LOG_DIR or spex_root)"),
     ("step_review", True, "Review each apply step commit before marking it done"),
     ("save_spec_versions", True, "Save numbered snapshots of published specs"),
-    ("use_git_worktree", False, "Create a linked git worktree per spec for apply"),
     ("multi_spec", False, "Allow new specifications to register multiple Markdown documents"),
     ("inherit_config", True, "Inherit settings from ancestor config files"),
 ]
@@ -78,40 +79,29 @@ class _ProjectLocation:
         if self.top_workdir is None and self.main_worktree is None:
             return True
 
-        # Extract workdir and main_worktree from the spec parameter
         if isinstance(spec, Path):
-            meta = load_meta(spec)
-            if meta is None:
+            spec = load_meta(spec)
+            if spec is None:
                 return True
-            spec_workdir = meta.workdir
-            spec_main_worktree = meta.main_worktree
         elif hasattr(spec, "meta"):
-            # Spec instance with .meta attribute
-            spec_workdir = spec.meta.workdir
-            spec_main_worktree = spec.meta.main_worktree
-        elif isinstance(spec, dict):
-            spec_workdir = spec.get("workdir", "")
-            spec_main_worktree = spec.get("main_worktree", "")
-        else:
-            # Assume object with .workdir and .main_worktree attributes
-            spec_workdir = getattr(spec, "workdir", "")
-            spec_main_worktree = getattr(spec, "main_worktree", "")
+            spec = spec.meta
 
-        # No workdir record means matches any project
-        if not spec_workdir:
+        def field_value(key):
+            return spec.get(key, "") if isinstance(spec, dict) else getattr(spec, key, "")
+
+        workdir, main = field_value("workdir"), field_value("main_worktree")
+        if workdir or main:
+            return bool(
+                (workdir and self.top_workdir and same_path(self.top_workdir, workdir))
+                or (main and self.main_worktree and same_path(self.main_worktree, main))
+            )
+        name, remote = field_value("project_name"), field_value("remote_url")
+        if not (name or remote):
             return True
-
-        # Compare top_workdir
-        if self.top_workdir is not None and spec_workdir:
-            if same_path(str(self.top_workdir), spec_workdir):
-                return True
-
-        # Compare main_worktree
-        if self.main_worktree is not None and spec_main_worktree:
-            if same_path(str(self.main_worktree), spec_main_worktree):
-                return True
-
-        return False
+        ctx = self if isinstance(self, ProjectContext) else get_project_context(self.cwd)
+        return (not name or name == ctx.project_name) and (
+            not remote or any(remote_matches(remote, url) for url in ctx.discovery_remote_urls)
+        )
 
 
 @dataclass
@@ -136,6 +126,12 @@ class ProjectContext(_ProjectLocation):
     config: dict = field(default_factory=dict)
     spex_root: str = ""
     spex_roots: list[str] = field(default_factory=list)
+    project_name: str = ""
+
+    @cached_property
+    def discovery_remote_urls(self) -> tuple[str, ...]:
+        """Reuse the remote query across project-scoped spec lookups."""
+        return tuple(project_remote_urls(self))
 
 
 _SENTINEL = object()
@@ -328,6 +324,7 @@ def load_config(workdir: str | Path | None = None) -> dict:
     merged = _merge_configs(get_spex_tomls(workdir))
 
     result: dict = {**_DEFAULTS, **merged}
+    result.pop("use_git_worktree", None)
 
     _config_cache[key] = result
     return result
@@ -475,6 +472,69 @@ def _get_remote_url(cwd: str | Path | None = None) -> str:
     return ""
 
 
+def remote_identity(url: str) -> tuple[str, str] | None:
+    """Return a network Git remote's host and complete repository path."""
+    if "://" not in url:
+        match = re.fullmatch(r"(?:[^@/:]+@)?(\[[^\]]+\]|[^/:]+):(.+)", url)
+        if match is None:
+            return None
+        host, path = match.groups()
+        host = host.strip("[]")
+    else:
+        try:
+            parsed = urlsplit(url)
+            host, path = parsed.hostname, parsed.path
+        except ValueError:
+            return None
+    repository = path.strip("/").removesuffix(".git")
+    return (host.lower(), repository) if host and repository else None
+
+
+def remote_matches(url: str, candidate: str) -> bool:
+    """Compare network identities or use exact equality for local remotes."""
+    identity = remote_identity(url)
+    return identity == remote_identity(candidate) if identity else url == candidate
+
+
+def project_remote_urls(ctx: ProjectContext) -> list[str]:
+    """Return fetch URLs for every remote in the current repository."""
+    urls = [ctx.remote_url] if ctx.remote_url else []
+    if ctx.in_git_workdir():
+        names = _git_field(["git", "remote"], cwd=ctx.cwd).splitlines()
+        for name in names:
+            urls.extend(
+                _git_field(["git", "remote", "get-url", "--all", "--", name], cwd=ctx.cwd)
+                .splitlines()
+            )
+    return list(dict.fromkeys(urls))
+
+
+def _get_remote_repository_path(url: str) -> str:
+    identity = remote_identity(url)
+    if identity is not None:
+        return identity[1]
+    if url.startswith("file:///"):
+        url = urlsplit(url).path
+    elif "://" in url:
+        return ""
+    return url.strip("/").removesuffix(".git")
+
+
+def _get_project_name(storage: ProjectStorage, remote_url: str) -> str:
+    """Resolve the configured, remote-derived, or local project name."""
+    if storage.in_git_workdir():
+        try:
+            configured = (git_config.get_local("project.name", storage.cwd) or "").strip()
+        except git_config.GitConfigError:
+            configured = ""
+        if configured:
+            return configured
+        parts = _get_remote_repository_path(remote_url).rsplit("/", 2)[-2:]
+        if len(parts) == 2 and parts[0] not in {"", ".", ".."}:
+            return "/".join(parts)
+    return (storage.main_worktree or storage.top_workdir or storage.cwd).name
+
+
 def _get_git_identity(workdir: Path) -> tuple[str, str]:
     """Return configured user name and email with the metadata defaults."""
     try:
@@ -542,6 +602,7 @@ def get_project_context(workdir: str | Path | None = None) -> ProjectContext:
         config=storage.config,
         spex_root=storage.spex_root,
         spex_roots=storage.spex_roots,
+        project_name=_get_project_name(storage, remote_url),
     )
     _project_context_cache[cache_key] = ctx
     return ctx
@@ -590,7 +651,7 @@ def generate_updated_toml(
             rendered = _render_toml_value(default)
             lines.append(f"# {key} = {rendered}")
     for key, value in user_config.items():
-        if key in schema_keys:
+        if key in schema_keys or key == "use_git_worktree":
             continue
         lines.append("")
         lines.append("# Preserved (not in current schema)")

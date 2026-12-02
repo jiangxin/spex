@@ -226,6 +226,11 @@ def _build_parser() -> ArgumentParser:
         help="Show specs from all projects (disables project filter)",
     )
     parser.add_argument(
+        "--prefer-exact",
+        action="store_true",
+        help="Try an exact spec name across projects before matching within this project",
+    )
+    parser.add_argument(
         "--json",
         action="store_true",
         help="Output as JSON array",
@@ -285,6 +290,8 @@ def main(argv=None):
 
     if args.details and not args.json:
         parser.error("--details requires --json")
+    if args.prefer_exact and (len(args.patterns) != 1 or args.all_projects or args.archives):
+        parser.error("--prefer-exact requires one probe and excludes --all-projects and --archives")
     if args.include_unfinished_on_miss and (
         not args.json or not args.must_done or len(args.patterns) != 1 or args.details
     ):
@@ -293,13 +300,18 @@ def main(argv=None):
             "and exactly one pattern, and cannot be used with --details"
         )
 
-    specs, show_repo = gather_specs(
-        include_archives=args.archives,
-        all_projects=args.all_projects,
-        read_only=args.read_only,
-    )
-
-    specs = filter_specs(specs, args.patterns)
+    specs = []
+    show_repo = True
+    if args.prefer_exact and args.patterns[0]:
+        candidates, _ = gather_specs(all_projects=True, read_only=args.read_only)
+        specs = [spec for spec in candidates if spec.name == args.patterns[0]]
+    if not specs:
+        specs, show_repo = gather_specs(
+            include_archives=args.archives,
+            all_projects=args.all_projects,
+            read_only=args.read_only,
+        )
+        specs = filter_specs(specs, args.patterns)
     if args.include_unfinished_on_miss:
         print(_format_completion_lookup(specs, args.patterns[0]))
         return

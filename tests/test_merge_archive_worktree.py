@@ -293,7 +293,7 @@ class TestTemporaryMergeCheckout:
         bare = tmp_path / "bare.git"
         _git(tmp_path, "clone", "--bare", str(main), str(bare))
         caller = tmp_path / "bare-linked"
-        add_worktree(caller, "caller", cwd=bare)
+        _git(tmp_path, f"--git-dir={bare}", "worktree", "add", str(caller), "caller")
 
         plan = _plan_merge("main", caller)
 
