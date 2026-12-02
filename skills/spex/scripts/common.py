@@ -21,6 +21,9 @@ from config import (
     get_project_storage,
     safe_update_toml,
 )
+from spec_artifacts import META_FILE as META_FILE
+from spec_artifacts import TODO_FILE as TODO_FILE
+from spec_artifacts import ArtifactError, read_main_artifact
 from task_mode import SOFTWARE, TaskModeError, validate_task_mode
 
 logger = logging.getLogger("spex")
@@ -38,8 +41,6 @@ def setup_logging(verbose=False):
     return handler
 
 
-TODO_FILE = "todo.json"
-META_FILE = "meta.json"
 DEFAULT_SPEX_BRANCH_PREFIX = "spex/"
 TEMPLATE_DIR = "templates"
 EXAMPLES_TEMPLATE_DIR = "examples"
@@ -52,7 +53,8 @@ ICON_ARCHIVED = "\U0001f4e6"
 _SPEC_META_FIELD_ORDER = [
     "name", "workdir", "main_worktree", "remote_url", "branch",
     "user_name", "user_email", "created_at", "prompts", "description",
-    "spex_branch", "use_git_worktree", "spex_worktree", "task_mode", "version",
+    "spex_branch", "use_git_worktree", "spex_worktree", "task_mode", "version", "artifacts",
+    "multi_spec", "format",
 ]
 
 
@@ -76,6 +78,9 @@ class SpecMeta:
     extras: dict = field(default_factory=dict)
     task_mode: str = SOFTWARE
     version: int = 1
+    artifacts: list = field(default_factory=list)
+    multi_spec: bool | None = None
+    format: int | None = None
 
     def __post_init__(self):
         validate_task_mode(self.task_mode)
@@ -104,6 +109,10 @@ class SpecMeta:
         for key in _SPEC_META_FIELD_ORDER:
             value = getattr(self, key)
             if key in ("description", "spex_branch", "spex_worktree") and not value:
+                continue
+            if key == "artifacts" and value == []:
+                continue
+            if key in ("multi_spec", "format") and value is None:
                 continue
             result[key] = value
         result.update(self.extras)
@@ -186,7 +195,7 @@ class Spec:
 
     @property
     def description(self) -> str:
-        """Return meta description, falling back to spec.md front-matter."""
+        """Return meta description, falling back to main document front matter."""
         if self.meta.description:
             return self.meta.description
         return parse_front_matter_description(self.spec_content or "")
@@ -206,14 +215,16 @@ class Spec:
 
     @property
     def spec_content(self) -> str | None:
-        """Read and return spec.md content, or None if missing."""
-        spec_path = self.path / "spec.md"
-        if not spec_path.is_file():
-            return None
+        """Read the main document, allowing prepared stubs without a body."""
         try:
-            return spec_path.read_text(encoding="utf-8")
-        except OSError:
-            return None
+            return read_main_artifact(self.path, self.meta.artifacts)
+        except ArtifactError as exc:
+            if self.meta.multi_spec is not None and isinstance(exc.__cause__, FileNotFoundError):
+                from create_helper import is_incomplete_spec_stub
+
+                if is_incomplete_spec_stub(self.path):
+                    return None
+            raise
 
     @property
     def todo_data(self):
@@ -738,11 +749,16 @@ def find_completed_specs(
     return sorted(results)
 
 
+def atomic_json_text(data) -> str:
+    """Serialize JSON using the on-disk format of atomic JSON writes."""
+    return json.dumps(data, indent=2, ensure_ascii=False) + "\n"
+
+
 def atomic_write_json(path: Path, data) -> None:
     """Atomically write JSON data to a file using tempfile + os.replace."""
     import tempfile
 
-    content = json.dumps(data, indent=2, ensure_ascii=False) + "\n"
+    content = atomic_json_text(data)
     tmp_fd = tempfile.NamedTemporaryFile(
         mode="w",
         encoding="utf-8",
@@ -853,20 +869,10 @@ def get_spec_description(spec_dir: Path) -> str:
     """Return the spec's description.
 
     Reads from meta.json first (authoritative source). Falls back to
-    spec.md front-matter description for backwards compatibility.
+    the main document's front-matter description.
     """
     meta = load_meta(spec_dir)
-    if meta and meta.description:
-        return meta.description
-
-    spec_path = spec_dir / "spec.md"
-    if not spec_path.is_file():
-        return ""
-    try:
-        content = spec_path.read_text(encoding="utf-8")
-    except OSError:
-        return ""
-    return parse_front_matter_description(content)
+    return Spec(spec_dir.name, spec_dir, meta or SpecMeta()).description
 
 
 def _sync_builtin_template(

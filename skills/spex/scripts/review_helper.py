@@ -25,6 +25,7 @@ from common import (
     resolve_spec_dir,
     sha_from_commit_title,
 )
+from repo_artifacts import bound_git_environment
 from task_mode import GENERAL
 
 VALID_SEVERITIES = ("major", "minor")
@@ -90,11 +91,12 @@ def _is_amend_chain(
     """Verify contiguous amendments of the original commit at the coding tip."""
     meta = load_meta(path.parent)
     cwd = cwd or ((meta.spex_worktree or meta.workdir or None) if meta else None)
-    ref = f"refs/heads/{meta.spex_branch}" if meta and meta.spex_branch else "HEAD"
+    branch = meta.spex_branch.removeprefix("refs/heads/") if meta else ""
+    ref = f"refs/heads/{branch}" if branch else "HEAD"
     try:
         result = subprocess.run(
             ["git", "reflog", "show", "--format=%H%x09%gs", ref],
-            cwd=cwd, capture_output=True, text=True, check=False,
+            cwd=cwd, env=bound_git_environment(), capture_output=True, text=True, check=False,
         )
     except OSError:
         return False
@@ -289,7 +291,10 @@ def load_review(path: Path) -> dict:
 
 def save_review(path: Path, data: dict) -> None:
     """Atomically write the review JSON file (batch-state fields normalized)."""
-    atomic_write_json(path, normalize_review_state(data))
+    from spec_session import guard_spec_command
+
+    with guard_spec_command(path.parent, write=True):
+        atomic_write_json(path, normalize_review_state(data))
 
 
 def _count_open(findings: list) -> tuple[int, int]:
@@ -975,7 +980,9 @@ def evidence_is_successful(evidence: dict, expected_sha: str) -> bool:
     )
 
 
-def general_review_head(path: Path, original_sha: str, *, review_enabled: bool) -> str:
+def review_completion_head(
+    path: Path, original_sha: str, *, review_enabled: bool, general: bool,
+) -> str:
     """Return the step's accepted commit identity from its durable review batch."""
     if not path.is_file():
         return original_sha
@@ -990,7 +997,7 @@ def general_review_head(path: Path, original_sha: str, *, review_enabled: bool) 
         if data["commit_sha"] and not sha_matches(data["commit_sha"], original_sha):
             raise ValueError("the review does not match the step's recorded commit")
         return original_sha
-    evidence = normalize_check_evidence(data["check_evidence"], general=True)
+    evidence = normalize_check_evidence(data["check_evidence"], general=general)
     if not (
         sha_matches(data.get("original_commit_sha", ""), original_sha)
         and sha_matches(data["commit_sha"], fixed)
@@ -998,6 +1005,26 @@ def general_review_head(path: Path, original_sha: str, *, review_enabled: bool) 
     ):
         raise ValueError("the review amendment is not verified for the step's recorded commit")
     return fixed
+
+
+def matches_review_amendment(path: Path, original: str, head: str, cwd: str) -> bool:
+    """Recognize a completed batch or a recoverable pending general amendment."""
+    if not path.is_file():
+        return False
+    data = load_review(path)
+    if not sha_matches(data.get("original_commit_sha", ""), original):
+        return False
+    meta = load_meta(path.parent)
+    general = meta is not None and meta.task_mode == GENERAL
+    fixed = data["fixed_commit_sha"]
+    evidence = normalize_check_evidence(data["check_evidence"], general=general)
+    if sha_matches(data["commit_sha"], head) and sha_matches(fixed, head):
+        return bool(evidence and evidence_is_successful(evidence, head))
+    base = data["fix_base_commit_sha"]
+    return bool(
+        general and data["pending_findings"] and sha_matches(data["commit_sha"], base)
+        and _is_amend_chain(path, head, base, cwd=cwd)
+    )
 
 
 def _finding_ids_set(ids) -> set[str]:
@@ -1719,7 +1746,14 @@ def main(argv=None):
     if step_id.isascii() and step_id.isdecimal() and int(step_id) > 0:
         args.step = step_id = int(step_id)
     path = resolve_review_path(args.name, step_id)
+    from spec_session import guard_spec_command
 
+    # Commit validation can repair the review record even on status calls.
+    with guard_spec_command(path.parent, write=True):
+        _run_subcommand(path, step_id, args)
+
+
+def _run_subcommand(path, step_id, args):
     if args.subcmd != "init" and isinstance(step_id, int) and path.is_file():
         todo = load_todo(path.parent) or []
         if step_id <= len(todo):

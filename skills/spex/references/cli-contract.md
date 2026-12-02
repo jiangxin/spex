@@ -48,3 +48,7 @@ exact absolute `spec_path` from `list --read-only --json` and send focus
 as plain text with `--stdin`. The read-only helper outputs the prompt
 on stdout and accepts no output-file option. On failure it reports
 stderr with empty stdout. A blank render names the template in stderr.
+The prompt includes the main document, full supporting documents, and
+the task list even when a template override omits those inputs. The
+helper requires an idle specification and validates current repository
+references at one HEAD OID and historical references at their saved OIDs.

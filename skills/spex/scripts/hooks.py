@@ -15,6 +15,7 @@ from typing import Callable
 
 from common import _resolve_hook_roots, logger
 from config import get_project_context
+from spec_session import hook_lock_options
 
 
 def find_hook(hook_name: str, workdir=None) -> Path | None:
@@ -109,7 +110,8 @@ def _is_safe_to_execute(hook_path: Path, hook_name: str, workdir=None) -> bool:
 
 
 def run_hook(
-    hook_name: str, event_data: dict | Callable[[], dict], workdir=None,
+    hook_name: str, event_data: dict | Callable[[], dict], workdir=None, *,
+    before_execute=None,
 ) -> subprocess.CompletedProcess | None:
     """Find and execute a hook, piping JSON event data to stdin.
 
@@ -130,21 +132,27 @@ def run_hook(
     hook_path = find_hook(hook_name, workdir)
     if hook_path is None:
         return None
-    return _run_found_hook(hook_name, hook_path, event_data, workdir)
+    if before_execute is None:
+        return _run_found_hook(hook_name, hook_path, event_data, workdir)
+    return _run_found_hook(hook_name, hook_path, event_data, workdir, before_execute=before_execute)
 
 
-def _run_found_hook(hook_name, hook_path, event_data, workdir):
+def _run_found_hook(hook_name, hook_path, event_data, workdir, *, before_execute=None):
     if not _is_safe_to_execute(hook_path, hook_name, workdir):
         return None
 
     payload = json.dumps(event_data() if callable(event_data) else event_data)
-    result = subprocess.run(
-        [str(hook_path)],
-        input=payload,
-        capture_output=True,
-        text=True,
-        cwd=workdir,
-    )
+    with hook_lock_options() as lock_options:
+        if before_execute is not None:
+            before_execute()
+        result = subprocess.run(
+            [str(hook_path)],
+            input=payload,
+            capture_output=True,
+            text=True,
+            cwd=workdir,
+            **lock_options,
+        )
     if result.returncode != 0:
         logger.warning(
             "Hook '%s' exited with code %d:\nstderr: %s",
@@ -154,7 +162,8 @@ def _run_found_hook(hook_name, hook_path, event_data, workdir):
 
 
 def run_post_action(event_type: str, payload: dict, workdir=None,
-                    spec_name: str | None = None) -> bool:
+                    spec_name: str | None = None, *, before_execute=None,
+                    require_success: bool = False) -> bool:
     """Run post-action and report whether a hook was found.
 
     Args:
@@ -171,12 +180,23 @@ def run_post_action(event_type: str, payload: dict, workdir=None,
     if spec_name:
         payload = {**payload, "spec_name": spec_name}
     data = partial(_build_event_data, event_type, payload, workdir)
-    _run_found_hook(hook_name, hook_path, data, workdir)
+    if before_execute is None:
+        result = _run_found_hook(hook_name, hook_path, data, workdir)
+    else:
+        result = _run_found_hook(hook_name, hook_path, data, workdir, before_execute=before_execute)
+    if require_success and result is not None and result.returncode:
+        raise RuntimeError(f"post-action exited with status {result.returncode}")
     return True
 
 
+def has_post_action(workdir=None) -> bool:
+    """Report whether the configured post-action can execute."""
+    path = find_hook("post-action", workdir)
+    return path is not None and _is_safe_to_execute(path, "post-action", workdir)
+
+
 def run_pre_action(event_type: str, payload: dict, workdir=None,
-                   spec_name: str | None = None) -> None:
+                   spec_name: str | None = None, *, before_execute=None) -> bool:
     """Convenience wrapper to run the pre-action hook.
 
     If the hook exits with a non-zero return code, terminates the process
@@ -191,6 +211,8 @@ def run_pre_action(event_type: str, payload: dict, workdir=None,
     if spec_name:
         payload = {**payload, "spec_name": spec_name}
     data = partial(_build_event_data, event_type, payload, workdir)
-    result = run_hook("pre-action", data, workdir)
+    options = {} if before_execute is None else {"before_execute": before_execute}
+    result = run_hook("pre-action", data, workdir, **options)
     if result is not None and result.returncode != 0:
         sys.exit(1)
+    return result is not None

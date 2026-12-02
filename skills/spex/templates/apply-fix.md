@@ -150,6 +150,11 @@ prompt.
 <requirement>
 {{ spec_content_concise }}
 </requirement>
+{% if artifact_index or artifact_context -%}
+{{ artifact_index }}
+{{ artifact_context }}
+{{ artifact_recovery }}
+{% endif -%}
 {% if acceptance_criteria %}
 
 Acceptance criteria for this step:

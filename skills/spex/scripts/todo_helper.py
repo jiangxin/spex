@@ -425,13 +425,20 @@ def cmd_transaction(todo_path, action, *, publication_locked=False):
     """Start, commit, or roll back a todo file transaction."""
     import published_revision
     from modify_session import guard_modify
+    from modify_stage import editing_directory, staged_spec_directory
 
     backup_path = _backup_path(todo_path)
     try:
         lock = nullcontext()
+        stage_owner = staged_spec_directory(todo_path.parent.absolute())
+        stage_owner = stage_owner or staged_spec_directory(todo_path.parent.resolve())
         if todo_path.name == "todo.json" and not publication_locked:
-            lock = published_revision.publication_lock(todo_path.parent)
-        with lock:
+            lock = published_revision.publication_lock(stage_owner or todo_path.parent)
+        with lock as active:
+            if stage_owner and not publication_locked and (
+                editing_directory(stage_owner, active, write=True) != todo_path.parent.resolve()
+            ):
+                raise ValueError("Only the owned candidate todo is accessible")
             if action != "commit" and todo_path.name == "todo.json":
                 published_revision.guard_create(todo_path.parent)
                 guard_modify(todo_path.parent, editing_allowed=True)
@@ -1021,26 +1028,38 @@ def main(argv=None):
         sys.exit(0)
 
     todo_path = _resolve_todo_path(args)
+    from modify_session import guard_modify
+    from modify_stage import editing_directory, staged_spec_directory, staged_todo_path
+    from published_revision import guard_create
+    from spec_artifacts import TODO_FILE
+    from spec_session import guard_spec_command
 
-    if todo_path.name == "todo.json" and args.subcmd not in (
-        "validate", "show", "list", "transaction",
-    ):
-        from modify_session import guard_modify
-        from published_revision import guard_create, publication_lock
+    directory = todo_path.parent.resolve()
+    stage_owner = staged_spec_directory(todo_path.parent.absolute())
+    stage_owner = stage_owner or staged_spec_directory(directory)
+    spec_dir = stage_owner.resolve() if stage_owner else directory
+    write = args.subcmd not in ("validate", "show", "list")
+    with guard_spec_command(spec_dir, write=write) as active:
+        candidate = editing_directory(spec_dir, active, write=write)
+        if stage_owner and (candidate == spec_dir or directory != candidate):
+            sys.exit(f"{directory}: only the owned candidate todo is accessible")
+        if candidate != spec_dir:
+            if todo_path.name != TODO_FILE:
+                sys.exit(f"{directory}: staged modification requires {TODO_FILE}")
+            todo_path = staged_todo_path(candidate)
+        if candidate == spec_dir and todo_path.name == TODO_FILE and (
+            write and args.subcmd != "transaction"
+        ):
+            try:
+                guard_create(spec_dir)
+                guard_modify(spec_dir, editing_allowed=True)
+            except (OSError, ValueError) as exc:
+                logger.error("%s", exc)
+                sys.exit(1)
+        _run_subcommand(todo_path, args)
 
-        try:
-            with publication_lock(todo_path.parent):
-                guard_create(todo_path.parent)
-                guard_modify(todo_path.parent, editing_allowed=True)
-                _dispatch(todo_path, args)
-        except (OSError, ValueError) as exc:
-            logger.error("%s", exc)
-            sys.exit(1)
-        return
-    _dispatch(todo_path, args)
 
-
-def _dispatch(todo_path, args):
+def _run_subcommand(todo_path, args):
     if args.subcmd == "validate":
         cmd_validate(todo_path)
     elif args.subcmd == "append":

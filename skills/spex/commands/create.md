@@ -72,7 +72,7 @@ EOF
 ```
 
 - Exit 0: bind `spec_name` (with date prefix), `spec_path`, `spec_template`,
-  `spec_prompt`, and persisted `task_mode` from JSON. The helper validates
+  `spec_prompt`, and persisted `task_mode` and `multi_spec` from JSON. The helper validates
   and normalizes fields before creating the directory or running the
   pre-action hook. It saves the requirement and description in
   metadata and moves the selected
@@ -97,13 +97,28 @@ plan, and verifiable acceptance criteria. Use a Detailed Design and Test
 Plan for `software`, or a Delivery Plan and Acceptance Plan for `general`.
 Use the selected skeleton's headings.
 
-Cover applicable edge cases, failures, and recovery in both modes.
-Fill User Clarification from `$requirement`. Preserve Constraints and
-`<!-- spex:begin:* -->` markers. Record facts and cite source sections so
-the next session can execute using the repository, `spec.md`, and `todo.json`.
+Follow [specification coverage](../references/plan-command-common.md#specification-coverage)
+using the saved `multi_spec` value. Fill User Clarification from
+`$requirement`. Preserve Constraints and `<!-- spex:begin:* -->` markers.
+Use [self-contained delivery](../references/plan-command-common.md#self-contained-delivery)
+when incorporating original material and referencing delivered sources.
 
 For pasted or referenced images, follow `references/spec-assets.md`,
 including create's registration timing.
+
+Register the complete layout before planning tasks. Send a JSON object with
+an `artifacts` array. Each entry specifies `path`, `role`, `kind`, and
+`format`. Use `spec.md / main / specification / markdown` for the main
+entry and `supporting` for any additional Markdown documents.
+
+```bash
+$spex_skill_dir/scripts/spex create-helper register-artifacts "$spec_name" --stdin <<'EOF'
+$artifact_manifest_json
+EOF
+```
+
+Proceed on exit 0. On failure, report stderr, correct the documents or
+manifest, and retry registration before planning.
 
 ### Phase 6: Plan Implementation Steps
 
@@ -112,8 +127,10 @@ $spex_skill_dir/scripts/spex prompt create-todo "$spec_name"
 ```
 
 On failure report stderr and stop before opening a transaction. Use this
-rendered prompt for both modes and all template overrides. Link each step
-to its spec sections and give observable acceptance criteria. Plan small,
+rendered prompt for both modes and all template overrides. Read each
+needed `<omitted>` reference from the bundle before planning. Link each
+step to its explicit spec anchors with bundle-relative Markdown links
+and give observable acceptance criteria. Plan small,
 independently verifiable steps in dependency order. Make each step that
 writes a commit independently committable.
 Keep software changes and their tests in the same step. Review depends
@@ -144,14 +161,15 @@ cross-cutting constraints to acceptance criteria. Resolve omissions
 and ambiguity before finalizing, including with custom templates.
 Check that the spec and todo preserve the conditions, dependencies,
 and acceptance criteria needed to execute without reopening the
-original sources.
+original sources. Verify the delivered files using the shared
+[handoff check](../references/plan-command-common.md#self-contained-delivery).
 
 ```bash
 $spex_skill_dir/scripts/spex create-helper finalize "$spec_name"
 ```
 
-The helper validates todo, syncs the description, and automatically writes
-the anchor to `debug.log` if enabled. Follow
+The helper validates todo and its artifact references, syncs the description,
+and automatically writes the anchor to `debug.log` if enabled. Follow
 [Publication and recovery](../references/plan-command-common.md#publication-and-recovery)
 for the publication result and recovery rules. On failure stop before output.
 

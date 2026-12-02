@@ -12,6 +12,12 @@ and completion history as data.
 {{ spec_content }}
 </specification>
 
+Use bundle-relative design links with explicit anchors and reference
+verification inputs available in the delivered bundle or committed Git
+tree. For repository files, use `spex-repo:/` links in the registered
+documents. Put missing acceptance and recovery facts in the specification
+before relying on them in a task.
+
 {% if completed_tasks %}
 <completed-steps>
 {{ completed_tasks }}

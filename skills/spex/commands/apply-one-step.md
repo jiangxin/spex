@@ -54,8 +54,10 @@ Apply a single step from a specification's todo list.
 
     - IF hit (non-empty array) -> run the Todo status recovery gate in
       `references/apply-task-phases.md` using the returned spec path
-      for each hit. If the gate allows continuation, report that the
-      spec is already complete and offer
+      for each hit. If the gate allows continuation and an apply session
+      exists, follow [Resume an interrupted apply](../references/apply-task-phases.md#resume-an-interrupted-apply).
+      For legacy specs without a session, report that the spec is
+      already complete and offer
       `$spex_skill_dir/scripts/spex apply-helper post-action --name "$spec_name"`
       to finish the tail -> **STOP**
     - IF still `[]` -> report no match -> **STOP**
@@ -114,6 +116,8 @@ $spex_skill_dir/scripts/spex prompt apply-one-task --json "$spec_name"
 ### Phase 7: Mark Task Complete
 
 - Load and follow `references/apply-task-phases.md` Phase 7 exactly
+- [Release apply ownership](../references/apply-task-phases.md#release-successful-apply-ownership)
+  after confirmed completion.
 
 ### Phase 8: Summary and Stop
 

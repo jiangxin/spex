@@ -481,7 +481,8 @@ class TestCreatePlanOnlySop:
         phase5 = _h3_section(text, "Phase 5: Design Specification")
         _index(phase5, "For pasted or referenced images, follow `references/spec-assets.md`")
         timing = " ".join(_h2_section(_read(SPEC_ASSETS), "Timing Notes").split())
-        _index(timing, "then register after saving the spec")
+        _index(timing, "after saving the documents and before validating the artifact manifest")
+        assert _index(phase5, "spec-assets.md") < _index(phase5, "register-artifacts")
         phase6 = _h3_section(text, "Phase 6: Plan Implementation Steps")
         sections = "`skip_commit Conventions`, `details Formatting`, and `Append`"
         _index(
@@ -528,7 +529,12 @@ class TestCreatePlanOnlySop:
         _index(design, "Detailed Design and Test Plan for `software`")
         _index(design, "Delivery Plan and Acceptance Plan for `general`")
         _index(design, "selected skeleton's headings")
-        _index(design, "applicable edge cases, failures, and recovery in both modes")
+        _index(design, "plan-command-common.md#specification-coverage")
+        coverage = " ".join(
+            _h2_section(_read(PLAN_COMMAND_COMMON), "Specification coverage").split()
+        )
+        _index(coverage, "edge cases, failure and recovery behavior")
+        _index(coverage, "observable acceptance in either document layout")
         plan = " ".join(_h3_section(text, "Phase 6: Plan Implementation Steps").split())
         _index(plan, "independently verifiable steps")
         _index(plan, "each step that writes a commit independently committable")
@@ -667,7 +673,7 @@ class TestModifyPlanOnlySop:
     def test_modify_save_precedes_assets_and_prompt_render(self):
         text = _read(MODIFY_MD)
         phase3 = _h3_section(text, "Phase 3: Save Request")
-        save = _index(phase3, """create-helper begin-modify "$spec_name" --stdin <<'EOF'""")
+        save = _index(phase3, """begin-modify "$spec_name" --staged --stdin <<'EOF'""")
         stop = _index(phase3, "STOP before asset registration")
         assets = _index(phase3, "`references/spec-assets.md`")
         assert save < stop < assets
@@ -704,7 +710,7 @@ class TestModifyPlanOnlySop:
         _index(targeted, "Keep unaffected entries and their relative order")
         _index(phase7, "Refresh positions with")
         _index(phase7, "Preserve review recovery")
-        _index(phase7, "alter its contents or position")
+        _index(phase7, "keep its contents and position")
 
     def test_completed_review_slots_are_preserved(self):
         phase7 = _h3_section(_read(MODIFY_MD), "Phase 7: Update Development Steps")
@@ -717,9 +723,10 @@ class TestModifyPlanOnlySop:
         _index(completed, "including a rebuild")
         _index(_read(MODIFY_TODO), "Keep the contents and positions of completed steps")
 
-    def test_phase5_readonly_updates_spec_md_only(self):
-        phase5 = _h3_section(_read(MODIFY_MD), "Phase 5: Modify spec.md")
-        _index(phase5, "update **only** `$spec_path/spec.md`")
+    def test_phase5_edits_candidate_documents(self):
+        phase5 = _h3_section(_read(MODIFY_MD), "Phase 5: Edit Candidate Documents")
+        _index(phase5, "update the candidate main and affected supporting")
+        _index(phase5, "Register the complete candidate manifest")
         _index(phase5, "Read-only explore")
         _index(phase5, "ON_FAIL")
         lower = phase5.lower()
@@ -747,7 +754,8 @@ class TestModifyPlanOnlySop:
         section = _h2_section(_read(MODIFY_MD), "Failure Handling")
         _index(section, "plan-command-common.md")
         _index(section, "immediate STOP")
-        _index(section, "publication rules linked in Phase 8")
+        _index(section, "shared todo transaction rollback for editing failures")
+        _index(section, "`rollback-modify` to abandon the entire unpublished revision")
         assert "git restore" not in section
         shared = _read(PLAN_COMMAND_COMMON)
         recovery = _h2_section(shared, "Todo transaction failure handling")
@@ -767,7 +775,10 @@ class TestModifyPlanOnlySop:
         _index(recovery, "spex create-helper rollback-modify <spec-name>")
         _index(recovery, "Rollback refuses to remove an installed revision")
         phase8 = _h3_section(_read(MODIFY_MD), "Phase 8: Post-Action")
-        _index(phase8, "plan-command-common.md#interrupted-modify")
+        _index(phase8, "modify-staging.md#recover-an-interrupted-revision")
+        staged = _read(PLAN_COMMAND_COMMON.with_name("modify-staging.md"))
+        _index(staged, "without sending another notification")
+        _index(staged, "before the numbered snapshot is atomically installed")
         _index(shared, "`$spec_path`")
 
 

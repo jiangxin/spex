@@ -52,10 +52,16 @@ def _next_version(spec_dir, record):
     return version + 1
 
 
-def begin(spec_dir):
+def begin(spec_dir, *, baseline_version=None):
     """Keep a private copy of the live files without publishing a version."""
     pending = _pending(spec_dir)
     if _present(pending):
+        record = _read(pending)
+        if (
+            baseline_version == record.get("version") and "publication" not in record
+            and fingerprint(_baseline(spec_dir)) == record.get("baseline")
+        ):
+            return
         raise ValueError(
             f"Modification is pending: {pending}. "
             "Finish or roll back the existing modification first."
@@ -67,6 +73,8 @@ def begin(spec_dir):
     version = meta.get("version", 1)
     if type(version) is not int or version < 1:
         raise ValueError(f"Invalid spec version in {spec_dir / 'meta.json'}")
+    if baseline_version is not None and version != baseline_version:
+        raise ValueError(f"{spec_dir}: version changed since the modify session started")
     baseline = _baseline(spec_dir)
     _remove_tree(baseline)
     expected = fingerprint(spec_dir)

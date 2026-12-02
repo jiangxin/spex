@@ -1314,6 +1314,8 @@ class TestDoneUndoneFilter:
     def test_must_undone_or_locked_retains_pending_local_specs(
         self, tmp_path, monkeypatch, capsys,
     ):
+        from spec_session import start_session
+
         self._setup(tmp_path, monkeypatch)
         specs = tmp_path / "specs"
         for name, project in [
@@ -1325,9 +1327,14 @@ class TestDoneUndoneFilter:
             _make_todo(spec_dir, [_task("1")])
             (spec_dir / "todo.json.lock").touch()
 
+        finalizing = specs / "finalizing"
+        _setup_topic(finalizing, str(tmp_path / "project-a"))
+        _make_todo(finalizing, [_task("1")])
+        start_session(finalizing, "apply", phase="finalizing")
         main(["--json", "--must-undone-or-locked"])
         result = json.loads(capsys.readouterr().out)
-        assert {t["spec_name"] for t in result} == {"locked-topic", "undone-topic"}
+        expected = {"locked-topic", "undone-topic", "finalizing"}
+        assert {t["spec_name"] for t in result} == expected
 
         main(["--json", "--must-undone"])
         result = json.loads(capsys.readouterr().out)
@@ -1335,7 +1342,7 @@ class TestDoneUndoneFilter:
 
         main(["--json", "--details", "--must-undone-or-locked"])
         result = json.loads(capsys.readouterr().out)
-        assert {t["spec_name"] for t in result} == {"locked-topic", "undone-topic"}
+        assert {t["spec_name"] for t in result} == expected
         undone = next(t for t in result if t["spec_name"] == "undone-topic")
         assert undone["next_step"] is not None
         assert undone["next_step"]["id"] == 2

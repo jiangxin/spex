@@ -7,9 +7,14 @@ Shared PLAN-only rules for `/spex create` and `/spex modify`.
 - Spec writes are limited to `$spec_path` (`spec.md`, `todo.json`,
   `meta.json`, the `todo.json.lock` backup and its temporary file
   managed by todo-helper, optional `assets/`).
+- Create may also write supporting Markdown paths that it will register
+  when the prepared spec has `multi_spec=true`.
 - The publication helpers also manage `versions/`, `create-pending.json`,
-  `modify-pending.json`, and `.modify-baseline/` under `$spec_path`,
+  `modify-pending.json`, `.spex-session.json` and `.modify-baseline/` under `$spec_path`,
   including temporary files used for atomic writes.
+- For an owned staged modification, write documents and copy assets only
+  under the returned candidate path. Use the guarded helpers for
+  candidate metadata and todo. Keep the baseline read-only.
 - The modify post-action helper may update or restore
   `branch.<spex_branch>.description` in the spec's bound repository's local
   Git configuration. This is the only permitted Git configuration write.
@@ -54,6 +59,54 @@ Shared PLAN-only rules for `/spex create` and `/spex modify`.
 - Ask all questions in one message (not back-and-forth)
 - Limit 2–4 questions; prioritize those most affecting design
 
+## Specification coverage
+
+Identify applicable design topics before allocating sections. Cover the
+same decisions, rationale, dependencies, constraints, edge cases, failure and
+recovery behavior, and observable acceptance in either document layout.
+Keep goals, scope, cross-cutting constraints, decision summaries,
+open questions, and acceptance in the main document. With
+`multi_spec=false`, keep all design there. With `multi_spec=true`,
+split only topics that need an independent review into supporting
+Markdown, such as interaction, architecture, data, security, or operations.
+Creation saves the effective `multi_spec` value in `meta.json`. Use the
+specification's registered artifacts for subsequent operations. Changes
+to `.spex.toml` affect new specifications only.
+
+New specifications created with `multi_spec=true` record
+`"format": 1` in their metadata. Keep the main document at `spec.md`,
+place supporting Markdown under `design/`, and place attachments under
+`assets/`. Both directories may contain subdirectories. Register every
+file under `design/`. Registration and publication enforce this layout
+even when version saving is disabled. Specs without a format version
+continue to use their registered paths.
+
+Put a stable explicit ID before each referenced heading, for example
+`<a id="backfill"></a>`. Use lowercase ASCII IDs with an initial letter
+and optional subsequent digits and hyphens. Link from one document to
+another relative to the source document. Write task references relative
+to the bundle root, for example `[Backfill](design/data.md#backfill)`.
+
+## Self-contained delivery
+
+Apply these rules in both modes, including with custom templates.
+Extract the applicable scope, confirmed decisions and rationale, interfaces,
+data and operational constraints, failure and recovery behavior, and observable
+acceptance from the original sources. Record those facts in the main
+specification or registered supporting documents so the repository and spec
+bundle suffice to execute the plan.
+
+For a source outside the delivered files, preserve provenance as plain text
+with the source name and section. Remove links and instructions that require
+author-local absolute paths, untracked files, or other undelivered material.
+Link delivered design and assets relative to the source document. Use
+`spex-repo:/` for committed repository files and their explicit anchors.
+
+Link each task's design and verification evidence to available sources.
+Before finalization, trace the resulting tasks and acceptance criteria against
+the delivered bundle and bound Git tree. Resolve missing facts, dependencies,
+and links before handing off the plan.
+
 ## Out-of-whitelist write → STOP
 
 - Any write **outside the whitelist** -> **immediate STOP**;
@@ -66,6 +119,10 @@ Shared PLAN-only rules for `/spex create` and `/spex modify`.
   files. With `save_spec_versions` enabled (the default), it verifies the
   atomically installed snapshot before returning success. The snapshot is
   stored at `versions/1/` for create or the new version number for modify.
+  The snapshot keeps the original paths of the metadata, tasks, registered
+  Markdown, and every regular file under `assets/`, including unlinked
+  attachments. The publication helper verifies paths and contents before
+  installing the numbered directory.
   Recovery uses the recorded setting. A post-action
   hook is notification only. Report its warnings without blocking
   publication. Recovery skips notification.

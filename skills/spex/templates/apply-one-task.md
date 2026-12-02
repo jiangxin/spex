@@ -52,13 +52,21 @@ constraints and dependencies beyond the excerpt.
 {% endif %}
 
 <specification>
-{% if implementation_spec_excerpt -%}
+{% if artifact_scoped -%}
+{{ spec_content_concise }}
+{% elif implementation_spec_excerpt -%}
 {{ implementation_spec_excerpt }}
 {% else -%}
 {{ spec_content }}
 {% endif -%}
 </specification>
 
+{% if artifact_index or artifact_context -%}
+{{ artifact_index }}
+{{ artifact_context }}
+{{ artifact_recovery }}
+
+{% endif -%}
 {% if completed_tasks_concise -%}
 ## Completed Steps
 

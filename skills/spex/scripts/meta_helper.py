@@ -83,6 +83,8 @@ def _add_images_only(meta, images, meta_path):
 
 def _set_key(meta, key, value, meta_path, images=None, *, display=True):
     """Set a key in SpecMeta and write back."""
+    if key in ("multi_spec", "format"):
+        raise ValueError(f"{key} is fixed when the specification is created")
     if key == "prompts":
         from common import local_iso_timestamp
         if not isinstance(meta.prompts, list):
@@ -163,7 +165,7 @@ def _read_meta(meta_path):
     return SpecMeta.from_dict(data)
 
 
-def _run_pre_action(spec_dir, meta, event_type):
+def run_metadata_pre_action(spec_dir, meta, event_type, *, before_execute=None):
     import hooks
     from config import get_project_context
 
@@ -171,20 +173,32 @@ def _run_pre_action(spec_dir, meta, event_type):
     workdir = meta.workdir or (
         str(ctx.top_workdir) if ctx.in_git_workdir() else None
     )
-    hooks.run_pre_action(
+    options = {} if before_execute is None else {"before_execute": before_execute}
+    return hooks.run_pre_action(
         event_type,
         {"spex_branch": meta.spex_branch or ""},
         workdir=workdir,
         spec_name=spec_dir.name,
+        **options,
     )
 
 
-def save_modify_request(spec_dir):
+def save_modify_request(spec_dir, request=None, *, target_dir=None):
     """Run the modify pre-action and atomically append the stdin request."""
-    meta_path = spec_dir / "meta.json"
-    meta = _read_meta(meta_path)
-    _run_pre_action(spec_dir, meta, "modify")
-    _set_key(meta, "prompts", sys.stdin.read(), meta_path, display=False)
+    from spec_session import guard_spec_command
+
+    with guard_spec_command(spec_dir, write=True):
+        meta_path = (target_dir or spec_dir) / "meta.json"
+        meta = _read_meta(meta_path)
+        run_metadata_pre_action(spec_dir, meta, "modify")
+        if request is None:
+            request = sys.stdin.read()
+        _set_key(meta, "prompts", request, meta_path, display=False)
+
+
+def write_modify_request(meta, request, target_dir):
+    """Append the staged request after pre-action has been recorded."""
+    _set_key(meta, "prompts", request, target_dir / "meta.json", display=False)
 
 
 def main(argv=None):
@@ -192,33 +206,35 @@ def main(argv=None):
     args = parser.parse(argv)
 
     spec_dir = resolve_spec_dir(args.spec_name)
-    if args.key is not None and (
-        args.value is not None or args.stdin_flag or (args.key == "prompts" and args.add_images)
-    ):
-        from modify_session import guard_modify
-        from published_revision import guard_create, publication_lock
+    from modify_session import guard_modify
+    from modify_stage import editing_directory
+    from published_revision import guard_create
+    from spec_session import guard_spec_command
 
+    write = bool(args.pre_action or args.value is not None or args.stdin_flag or args.add_images)
+    with guard_spec_command(spec_dir, write=write) as active:
         try:
-            with publication_lock(spec_dir):
+            if write:
                 guard_create(spec_dir)
                 guard_modify(spec_dir, editing_allowed=True)
-                _execute(args, spec_dir)
+            candidate = editing_directory(spec_dir, active, write=write)
+            _run_subcommand(spec_dir, candidate, args)
         except (OSError, ValueError) as exc:
             logger.error("%s", exc)
             sys.exit(1)
-        return
-    _execute(args, spec_dir)
 
 
-def _execute(args, spec_dir):
-    meta_path = spec_dir / "meta.json"
-    meta = _read_meta(meta_path)
+def _run_subcommand(spec_dir, candidate, args):
+    from modify_stage import read_staged_meta
+
+    meta_path = candidate / "meta.json"
+    meta = _read_meta(meta_path) if candidate == spec_dir else read_staged_meta(candidate)
     key = args.key
     value = args.value
     add_images = args.add_images
 
     if args.pre_action:
-        _run_pre_action(spec_dir, meta, args.pre_action)
+        run_metadata_pre_action(spec_dir, meta, args.pre_action)
 
     if key is None:
         _display_all(meta.to_dict())

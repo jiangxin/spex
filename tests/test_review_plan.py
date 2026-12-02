@@ -4,9 +4,13 @@ import json
 import shutil
 import subprocess
 import sys
+from dataclasses import asdict
 from pathlib import Path
 
 import pytest
+from execution_snapshot import freeze_execution_snapshot
+from spec_artifacts import DEFAULT_MAIN
+from spec_session import SESSION_ENV, start_session, update_session
 
 SPEX_DIR = Path(__file__).resolve().parents[1] / "skills" / "spex"
 
@@ -41,10 +45,9 @@ def test_review_plan_requires_a_read_only_probe_and_manual_handoff():
     assert "stderr with empty stdout" in review_contract
     assert "Pass redacted `$review_focus` as the heredoc body, empty when absent." in sop
     assert "Use a quoted delimiter that does not appear alone on a line in the focus." in sop
-    assert "After exit 0, read `spec.md` and `todo.json` directly" in sop
-    assert "`$spec_path` regardless of template content." in sop
-    assert "stop if either file is unreadable, the task list is malformed" in sop
-    assert "`todo.json.lock` exists." in sop
+    assert "captured main document, supporting documents" in sop
+    assert "under one shared read guard" in sop
+    assert "stop on any helper failure" in sop
     assert "Use the rendered prompt as guidance" in sop
     assert "unfinished steps with a recorded `commit_title`" in sop
     assert "`/spex modify <spec-name> <suggested changes>`" in sop
@@ -189,7 +192,9 @@ def test_review_plan_builtin_and_mode_specific_override(plan_prompt_project, mod
     (caller / "templates" / name).write_text("Custom {{ task_mode }} review for {{ spec_name }}")
     result = run(args)
     assert result.returncode == 0, result.stderr
-    assert result.stdout.strip() == f"Custom {mode or 'software'} review for review-target"
+    assert result.stdout.startswith(f"Custom {mode or 'software'} review for review-target")
+    assert "# caller specification" in result.stdout
+    assert '"name": "caller step 91"' in result.stdout
 
 
 @pytest.mark.slow
@@ -221,3 +226,155 @@ def test_review_plan_failures_are_read_only(plan_prompt_project, target, content
     if "empty prompt" in error:
         assert str(template) in result.stderr
     assert snapshot() == before
+
+
+@pytest.mark.slow
+def test_review_plan_resolves_main_nested_links_and_full_conflicting_design(plan_prompt_project):
+    (caller, other), run, snapshot = plan_prompt_project
+    spec = other / "specs" / "review-target"
+    (spec / "design").mkdir()
+    (spec / "design" / "main.md").write_text(
+        "# Delivery\nUse the local path only. See [constraints](policy.md#access).",
+    )
+    policy = spec / "design" / "policy.md"
+    policy.write_text(
+        '<a id="access"></a>\n## Access\nRemote access is required. '
+        'See [details](../details.md#introduced).',
+    )
+    details = spec / "details.md"
+    details.write_text("# Missing the declared anchor")
+    meta = {
+        "artifacts": [
+            {**asdict(DEFAULT_MAIN), "path": "design/main.md"},
+            {**asdict(DEFAULT_MAIN), "path": "design/policy.md", "role": "supporting"},
+            {**asdict(DEFAULT_MAIN), "path": "details.md", "role": "supporting"},
+        ],
+    }
+    (spec / "meta.json").write_text(json.dumps(meta))
+    (spec / "spec.md").unlink()
+    args = ["prompt", "review-plan", str(spec)]
+    before = snapshot()
+    result = run(args)
+    assert result.returncode == 1 and result.stdout == ""
+    assert "design/policy.md" in result.stderr and "../details.md#introduced" in result.stderr
+    assert snapshot() == before
+
+    details.write_text('<a id="introduced"></a>\n## Requirement\nRemote consumers need it.')
+    before = snapshot()
+    result = run(args)
+    assert result.returncode == 0, result.stderr
+    assert 'path="design/main.md" role="main"' in result.stdout
+    assert "Use the local path only." in result.stdout
+    assert "Remote access is required." in result.stdout
+    assert "Remote consumers need it." in result.stdout
+    assert "cite both artifact paths and the conflicting sections" in result.stdout
+    assert snapshot() == before
+
+    template = caller / "templates" / "review-plan.md"
+    template.write_text("Review the selected bundle.")
+    before = snapshot()
+    result = run(args)
+    assert result.returncode == 0, result.stderr
+    assert 'ref="design/policy.md"' in result.stdout
+    assert "Use the local path only." in result.stdout
+    assert '"name": "other step 91"' in result.stdout
+    assert snapshot() == before
+
+
+@pytest.mark.slow
+def test_review_plan_rejects_incomplete_publication_even_for_owner(
+    plan_prompt_project, monkeypatch,
+):
+    (_, other), run, snapshot = plan_prompt_project
+    spec = other / "specs" / "review-target"
+    active = start_session(spec, "modify", phase="publishing")
+    update_session(spec, active["owner"], staged=True)
+    monkeypatch.setenv(SESSION_ENV, active["owner"])
+    before = snapshot()
+    result = run(["prompt", "review-plan", str(spec)])
+    assert result.returncode == 1 and result.stdout == ""
+    assert str(spec / ".spex-session.json") in result.stderr
+    assert "resume-modify" in result.stderr and "rollback-modify" in result.stderr
+    assert snapshot() == before
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("completed", [True, False])
+def test_review_plan_uses_bound_checkout_and_reads_historical_git_oid(
+    plan_prompt_project, completed,
+):
+    (_, other), run, snapshot = plan_prompt_project
+    project = other.with_name("project")
+    bound = other.with_name("bound")
+
+    def git(cwd, *args):
+        return subprocess.check_output(["git", "-C", str(cwd), *args], text=True).strip()
+
+    git(project, "config", "user.name", "Plan Review Test")
+    git(project, "config", "user.email", "test@example.invalid")
+    (project / "reference.md").write_text('<a id="old"></a>\n## Old\nPrior design')
+    git(project, "add", "reference.md")
+    git(project, "commit", "-m", "Original design")
+    baseline_oid = git(project, "rev-parse", "HEAD")
+    git(project, "worktree", "add", "-b", "bound", str(bound))
+    (bound / "reference.md").write_text('<a id="current"></a>\n## Current\nLatest design')
+    git(bound, "add", "reference.md")
+    git(bound, "commit", "-m", "Replace the old design")
+    assert git(bound, "rev-parse", "HEAD") != baseline_oid
+
+    spec = other / "specs" / "review-target"
+    metadata = {"workdir": str(project), "spex_worktree": str(bound)}
+    (spec / "meta.json").write_text(json.dumps(metadata))
+    (spec / "spec.md").write_text(
+        '<a id="legacy"></a>\n## Legacy\n[Old design](spex-repo:/reference.md#old)',
+    )
+    todo = spec / "todo.json"
+    tasks = json.loads(todo.read_text())
+    tasks[0]["details"] = "[Legacy](spec.md#legacy)"
+    if not completed:
+        # A prior execution can leave a binding without a commit or completion.
+        tasks[0]["completed_at"] = ""
+    todo.write_text(json.dumps(tasks))
+    binding = freeze_execution_snapshot(spec, spec, baseline_oid)
+    current = spec / ("current.md" if completed else "spec.md")
+    if completed:
+        (spec / "spec.md").rename(current)
+    current_text = '<a id="legacy"></a>\n## Current\n[Design](spex-repo:/reference.md#current)'
+    current.write_text(current_text)
+    metadata.update({
+        "execution_bindings": {tasks[0]["id"]: binding},
+        "artifacts": [{**asdict(DEFAULT_MAIN), "path": current.name}],
+    })
+    (spec / "meta.json").write_text(json.dumps(metadata))
+    args = ["prompt", "review-plan", str(spec)]
+    before = snapshot()
+    result = run(args)
+    assert result.returncode == 0, result.stderr
+    assert before == snapshot()
+
+    if not completed:
+        current.write_text(current_text.replace('"legacy"', '"renamed"'))
+        before = snapshot()
+        result = run(args)
+        assert result.returncode == 1 and result.stdout == ""
+        assert "step-1/91" in result.stderr and "missing explicit anchor #legacy" in result.stderr
+        assert before == snapshot()
+        current.write_text(current_text)
+
+    unavailable = bound.with_name("unavailable")
+    bound.rename(unavailable)
+    before = snapshot()
+    result = run(args)
+    assert result.returncode == 1 and result.stdout == ""
+    assert "spex-repo:/reference.md#current" in result.stderr
+    assert str(bound) in result.stderr
+    assert before == snapshot()
+    unavailable.rename(bound)
+
+    # Remove the loose commit object while retaining the current worktree tip.
+    (project / ".git" / "objects" / baseline_oid[:2] / baseline_oid[2:]).unlink()
+    before = snapshot()
+    result = run(args)
+    assert result.returncode == 1 and result.stdout == ""
+    assert "spex-repo:/reference.md#old" in result.stderr and baseline_oid in result.stderr
+    assert before == snapshot()

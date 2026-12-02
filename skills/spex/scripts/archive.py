@@ -30,6 +30,8 @@ from common import (
 )
 from config import get_project_context
 from debug_log import DEBUG_LOG_NAME, spec_debug_log_path, spec_logs_only
+from spec_artifacts import TODO_LOCK
+from spec_session import SessionError, guard_spec, guard_spec_command
 
 
 @dataclass(frozen=True)
@@ -129,14 +131,15 @@ def remove_debug_orphan_stub(
     """
     if not is_debug_orphan_stub(spec_dir):
         return False
-    if not (archives_dir / spec_dir.name).is_dir():
-        return False
-    if dry_run:
-        logger.info("Would remove orphan stub: %s", spec_dir.name)
+    with guard_spec_command(spec_dir, write=not dry_run):
+        if not is_debug_orphan_stub(spec_dir) or not (archives_dir / spec_dir.name).is_dir():
+            return False
+        if dry_run:
+            logger.info("Would remove orphan stub: %s", spec_dir.name)
+            return True
+        shutil.rmtree(spec_dir)
+        logger.info("Removed orphan stub: %s", spec_dir.name)
         return True
-    shutil.rmtree(spec_dir)
-    logger.info("Removed orphan stub: %s", spec_dir.name)
-    return True
 
 
 def move_spec_with_conflict(source_dir: Path, dest_dir: Path) -> Path:
@@ -216,9 +219,29 @@ def _archive_one(
     dry_run: bool = False,
     *,
     preserve_worktree: Path | None = None,
+    preview_branch_checked: bool = False,
 ) -> ArchiveItem:
     """Archive a single spec; return a structured outcome."""
     spec_dir = resolve_spec_dir(spec_name, specs_dir)
+    try:
+        with guard_spec(spec_dir, write=not dry_run) as active:
+            if active:
+                raise SessionError(
+                    f"{spec_dir}: cannot archive during {active['kind']} session {active['owner']}",
+                )
+            backup = spec_dir / TODO_LOCK
+            if backup.exists() or backup.is_symlink():
+                raise SessionError(f"{spec_dir}: open todo transaction at {backup}")
+            return _archive_path(
+                spec_dir, archives_dir, force, dry_run, preserve_worktree,
+                check_branch=not (dry_run and preview_branch_checked),
+            )
+    except SessionError as exc:
+        logger.warning("Skipping: %s", exc)
+        return ArchiveItem("skipped", spec_dir.name, spec_dir, detail=str(exc))
+
+
+def _archive_path(spec_dir, archives_dir, force, dry_run, preserve_worktree, *, check_branch):
     if remove_debug_orphan_stub(spec_dir, archives_dir, dry_run=dry_run):
         dest = archives_dir / spec_dir.name
         if dry_run:
@@ -244,7 +267,7 @@ def _archive_one(
             spec_dir,
             detail="not completed",
         )
-    if not force and has_active_branch(spec_dir):
+    if not force and check_branch and has_active_branch(spec_dir):
         meta = load_meta(spec_dir)
         spex_branch = meta.spex_branch if meta else ""
         logger.info(
@@ -335,6 +358,13 @@ def _restore_one(
         sys.exit(1)
 
     src = matches[0]
+    with guard_spec_command(src, write=not dry_run) as active:
+        if active:
+            sys.exit(f"{src}: cannot restore during {active['kind']} session {active['owner']}")
+        return _restore_path(src, specs_dir, dry_run)
+
+
+def _restore_path(src, specs_dir, dry_run):
     if dry_run:
         logger.info("Would restore: %s", src.name)
         return ArchiveItem(
@@ -478,19 +508,9 @@ def main(argv=None):
             logger.info("Would archive %d spec(s):", len(completed))
             for spec_dir in completed:
                 logger.info("  %s", spec_dir.name)
-                spex_wt, wt_cwd, wt_cmd, would_remove = (
-                    worktree_remove_plan(spec_dir, force=args.force)
-                )
-                if would_remove:
-                    _log_worktree_remove_dry_run(spex_wt, wt_cwd, wt_cmd)
-                results.append(ArchiveItem(
-                    "would_archive",
-                    spec_dir.name,
-                    archives_dir / spec_dir.name,
-                    spex_worktree=spex_wt,
-                    worktree_remove_cwd=wt_cwd,
-                    worktree_remove_cmd=wt_cmd,
-                    would_remove_worktree=would_remove,
+                results.append(_archive_one(
+                    spec_dir.name, specs_dir, archives_dir, args.force, dry_run=True,
+                    preview_branch_checked=True,
                 ))
         else:
             logger.info("No completed specs to archive.")
@@ -530,12 +550,8 @@ def main(argv=None):
             _emit_json(False, results)
         return
 
-    archives_dir.mkdir(parents=True, exist_ok=True)
     for spec_dir in completed:
-        _remove_spex_worktree(spec_dir, force=args.force)
-        dest = move_spec(spec_dir, archives_dir)
-        logger.info("Archived: %s -> %s", spec_dir.name, dest)
-        results.append(ArchiveItem("archived", spec_dir.name, dest))
+        results.append(_archive_one(spec_dir.name, specs_dir, archives_dir, args.force))
 
     if args.json_mode:
         _emit_json(False, results)

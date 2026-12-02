@@ -1,6 +1,12 @@
-# Spec Assets (Images)
+# Spec Assets
 
 Shared image handling for `/spex create` and `/spex modify`.
+
+Put other local attachments under `assets/` as well. Link to registered
+documents for Markdown design, and use `spex-repo:/` for repository
+references. Execution snapshots retain registered documents and local
+attachments in `assets/`. Spex stores immutable execution snapshots in
+`.executions/` independently of numbered publication snapshots.
 
 ## Discovery
 
@@ -12,10 +18,12 @@ Supported extensions are `.png`, `.jpg`, `.jpeg`, `.gif`, `.svg`,
 
 ## Copy + Register
 
-- Create `$spec_path/assets/` and copy images there with their original
-  filenames.
-- Link images in `spec.md` as `![description](assets/filename.png)`.
-- Register paths relative to `$spec_path` at the time specified below:
+- Copy images with their original filenames into the bundle's `assets/`
+  directory. Use `$spec_path` for create and `$staging_path` for modify.
+- Link images using a path relative to the document containing the link.
+  From a root document use `![description](assets/filename.png)`.
+- Register paths relative to that bundle at the time specified below.
+  For modify, prefix the command with `SPEX_SPEC_SESSION="$modify_owner"`.
 
    ```bash
    $spex_skill_dir/scripts/spex meta-helper "$spec_name" prompts \
@@ -24,7 +32,8 @@ Supported extensions are `.png`, `.jpg`, `.jpeg`, `.gif`, `.svg`,
 
 ## Timing Notes
 
-- **create**: copy before or while writing `spec.md` with the links,
-  then register after saving the spec.
-- **modify**: copy and register when saving the request. Add the links
-  when updating `spec.md`.
+- **create**: copy before or while writing the linked documents.
+  Register image paths after saving the documents and before validating
+  the artifact manifest.
+- **modify**: copy and register after preparing the candidate. Add the links
+  when updating the candidate documents.

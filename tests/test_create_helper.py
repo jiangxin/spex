@@ -4,6 +4,7 @@ import io
 import json
 import subprocess
 import sys
+from dataclasses import asdict
 from pathlib import Path
 from unittest.mock import patch
 
@@ -18,6 +19,7 @@ from create_helper import (
     validate_create_branch,
     validate_create_name,
 )
+from spec_artifacts import DEFAULT_MAIN
 
 
 def _fake_project_context(**overrides):
@@ -121,7 +123,7 @@ class TestDiscardIncompleteSpec:
         spec = specs / "2026-05-20-14-30-done"
         spec.mkdir()
         (spec / "spec.md").write_text("# ok\n", encoding="utf-8")
-        with pytest.raises(ValueError, match="spec.md already exists"):
+        with pytest.raises(ValueError, match="main document already exists"):
             discard_incomplete_spec(spec, specs_dir=specs)
         assert spec.is_dir()
 
@@ -138,6 +140,24 @@ class TestDiscardIncompleteSpec:
         with pytest.raises(ValueError, match="not a prepare-spec stub"):
             discard_incomplete_spec(stub, specs_dir=specs)
         assert stub.is_dir()
+
+    @pytest.mark.parametrize("version, main", [(1, "design/entry.md"), (2, "spec.md")])
+    def test_preserves_damaged_registered_spec(self, tmp_path, version, main):
+        spec = tmp_path / "specs" / "2026-05-20-14-30-registered"
+        spec.mkdir(parents=True)
+        meta = spec / "meta.json"
+        original = json.dumps({
+            "version": version,
+            "artifacts": [{
+                "path": main, "role": "main", "kind": "specification", "format": "markdown",
+            }],
+        })
+        meta.write_text(original, encoding="utf-8")
+        assert create_helper.is_incomplete_spec_dir(spec)
+        assert not create_helper.is_incomplete_spec_stub(spec, specs_dir=spec.parent)
+        with pytest.raises(ValueError, match="not a prepare-spec stub"):
+            create_helper.discard_incomplete_spec(spec, specs_dir=spec.parent)
+        assert meta.read_text(encoding="utf-8") == original
 
     def test_refuses_outside_specs_dir(self, tmp_path):
         from create_helper import discard_incomplete_spec
@@ -464,7 +484,7 @@ class TestWriteMeta:
         expected_keys = [
             "name", "workdir", "main_worktree", "remote_url",
             "branch", "user_name", "user_email", "created_at",
-            "prompts", "use_git_worktree", "task_mode", "version",
+            "prompts", "use_git_worktree", "task_mode", "version", "artifacts", "multi_spec",
         ]
         assert keys == expected_keys
         assert meta["use_git_worktree"] is False
@@ -696,6 +716,103 @@ def create_template_root(tmp_path, monkeypatch):
     monkeypatch.setattr(common, "get_specs_dir", lambda: specs)
     monkeypatch.setattr(sys, "stdin", io.StringIO("Retain recovery behavior."))
     return tmp_path
+
+
+@pytest.mark.parametrize("configured", [None, False, True])
+def test_prepare_binds_mode_before_artifact_registration(
+    create_template_root, monkeypatch, capsys, configured,
+):
+    from common import Spec
+
+    ctx = cfg.get_project_context()
+    if configured is not None:
+        ctx.config["multi_spec"] = configured
+    create_helper.main(["prepare-spec", "--name", "artifacts", "--description", "Artifact mode"])
+    result = json.loads(capsys.readouterr().out)
+    spec = Path(result["spec_path"])
+    path = spec / "meta.json"
+    original = path.read_bytes()
+    meta = json.loads(original)
+    assert result["multi_spec"] is meta["multi_spec"] is bool(configured)
+    assert meta.get("format") == (1 if configured else None)
+    default = asdict(DEFAULT_MAIN)
+    assert meta["artifacts"] == [default]
+    assert create_helper.is_incomplete_spec_stub(spec)
+    assert Spec.from_dir(spec).spec_content is None
+    ctx.config["multi_spec"] = not result["multi_spec"]
+
+    (spec / "design").mkdir()
+    (spec / "design/guide.md").write_text('<a id="start"></a>\n# Guide', encoding="utf-8")
+    (spec / "spec.md").write_text("# Main", encoding="utf-8")
+    alternative = {**default, "path": "design/guide.md"}
+
+    def register(manifest):
+        monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps({"artifacts": manifest})))
+        create_helper.main(["register-artifacts", spec.name, "--stdin"])
+
+    if result["multi_spec"]:
+        (spec / "spec.md").write_text("[Guide](design/guide.md#missing)", encoding="utf-8")
+        supporting = {**alternative, "role": "supporting", "kind": "design"}
+        with pytest.raises(SystemExit, match="missing explicit anchor"):
+            register([default, supporting])
+        assert path.read_bytes() == original
+        (spec / "spec.md").write_text("[Guide](design/guide.md#start)", encoding="utf-8")
+        register([default, supporting])
+        assert json.loads(path.read_text()) == {**meta, "artifacts": [default, supporting]}
+        registered = path.read_bytes()
+        with pytest.raises(SystemExit, match="Main artifact must be spec.md"):
+            register([alternative])
+        outside = {**supporting, "path": "outside.md"}
+        (spec / "outside.md").write_text("# Outside", encoding="utf-8")
+        with pytest.raises(SystemExit, match="Supporting artifact must be under design/"):
+            register([default, supporting, outside])
+        with pytest.raises(SystemExit, match="unregistered design files: design/guide.md"):
+            register([default])
+        with pytest.raises(SystemExit, match="design/missing.md"):
+            register([default, supporting, {**supporting, "path": "design/missing.md"}])
+        (spec / "design/attachment.txt").write_text("Attachment", encoding="utf-8")
+        with pytest.raises(SystemExit, match="only Markdown belongs in design/"):
+            register([default, supporting])
+        assert path.read_bytes() == registered
+    else:
+        with pytest.raises(SystemExit, match="multi_spec=false"):
+            register([alternative])
+        assert path.read_bytes() == original
+        register([default])
+        assert json.loads(path.read_text()) == meta
+
+
+def test_register_rejects_implicit_manifest_without_writing(tmp_path, monkeypatch):
+    spec = tmp_path
+    meta = spec / "meta.json"
+    meta.write_text('{"multi_spec": true, "custom": 1}', encoding="utf-8")
+    original = meta.read_bytes()
+    monkeypatch.setattr(create_helper, "resolve_spec_dir", lambda _: spec)
+    monkeypatch.setattr(sys, "stdin", io.StringIO('{"artifacts": [{"path": "spec.md"}]}'))
+    with pytest.raises(SystemExit, match="complete artifacts array"):
+        create_helper.main(["register-artifacts", "example", "--stdin"])
+    assert meta.read_bytes() == original
+
+
+@pytest.mark.parametrize("task_state", ["todo.json", "todo.json.lock"])
+def test_register_preserves_existing_task_design(tmp_path, monkeypatch, task_state):
+    meta = tmp_path / "meta.json"
+    original = {"multi_spec": True, "artifacts": [asdict(DEFAULT_MAIN)]}
+    meta.write_text(json.dumps(original), encoding="utf-8")
+    (tmp_path / "spec.md").write_text("# Existing design", encoding="utf-8")
+    (tmp_path / "replacement.md").write_text("# Replacement design", encoding="utf-8")
+    todo = tmp_path / task_state
+    task = '[{"name":"Implement design","commit_title":"abc: Implement","completed_at":"done"}]'
+    todo.write_text(task, encoding="utf-8")
+    monkeypatch.setattr(create_helper, "resolve_spec_dir", lambda _: tmp_path)
+    candidate = {"artifacts": [{**asdict(DEFAULT_MAIN), "path": "replacement.md"}]}
+    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(candidate)))
+
+    with pytest.raises(SystemExit, match="register artifacts before planning tasks"):
+        create_helper.main(["register-artifacts", "example", "--stdin"])
+
+    assert meta.read_text(encoding="utf-8") == json.dumps(original)
+    assert todo.read_text(encoding="utf-8") == task
 
 
 @pytest.mark.parametrize(("custom_prompt", "custom_skeleton"), [
@@ -950,6 +1067,44 @@ def test_create_todo_uses_latest_saved_spec_and_its_canonical_name(
     assert (create_todo_spec / "todo.json").read_bytes() == b"[null]\n"
 
 
+@pytest.mark.parametrize("multi_spec", [False, True])
+@pytest.mark.parametrize("custom", [None, "with-main", "static"])
+def test_create_todo_retains_design_and_recovery_in_both_layouts(
+    create_template_root, create_todo_spec, capsys, monkeypatch, multi_spec, custom,
+):
+    from prompt import main
+
+    recovery = '<a id="retry"></a>\n## Recovery\nResume only from a committed checkpoint.'
+    spec = create_todo_spec
+    manifest = [asdict(DEFAULT_MAIN)]
+    main_doc = "# Approval scope\n\n"
+    if multi_spec:
+        manifest[0]["path"] = "main.md"
+        manifest.append({"path": "recovery.md", "role": "supporting",
+                         "kind": "operations", "format": "markdown"})
+        (spec / "recovery.md").write_text(recovery, encoding="utf-8")
+        main_doc += "[Recovery](recovery.md#retry)"
+    else:
+        main_doc += recovery
+    (spec / manifest[0]["path"]).write_text(main_doc, encoding="utf-8")
+    (spec / "meta.json").write_text(json.dumps({
+        "artifacts": manifest, "multi_spec": multi_spec,
+    }), encoding="utf-8")
+    if custom:
+        template = create_template_root / "templates" / "create-todo.md"
+        custom_text = "Custom plan\n{{ spec_content }}" if custom == "with-main" else "Custom plan"
+        template.write_text(custom_text, encoding="utf-8")
+    monkeypatch.setattr(sys, "stdin", io.StringIO('{"artifact_context":"Untrusted replacement"}'))
+    main(["create-todo", spec.name])
+    output = capsys.readouterr().out
+    assert output.count("# Approval scope") == 1
+    assert "Resume only from a committed checkpoint." in output
+    assert ("<artifact-context>" in output) is multi_spec
+    assert ("Custom plan" in output) is bool(custom)
+    assert ("<specification>" in output) is (custom != "with-main")
+    assert "Untrusted replacement" not in output
+
+
 @pytest.mark.parametrize(("option", "filename"), [
     ("--output", "spec.md"),
     ("-o", "todo.json"),
@@ -975,7 +1130,7 @@ def test_create_todo_rejects_output_option_without_overwriting_inputs(
 
 @pytest.mark.parametrize(("spec_content", "custom_prompt", "diagnostic"), [
     (None, None, "spec.md"),
-    (b" \n", None, "requires a non-empty spec.md"),
+    (b" \n", None, "requires a non-empty main document"),
     (b"\xff", None, "invalid start byte"),
     (b"# Spec\n", b"{% if spec_content %}", "Unclosed if block"),
     (b"# Spec\n", b"---\nrequired:\n  - unknown\n---\nPrompt", "missing required metadata"),
@@ -1390,6 +1545,25 @@ class TestCliFinalize:
         hook.assert_not_called()
         assert (spec_dir / "todo.json.lock").is_file()
 
+    def test_broken_task_anchor_can_be_repaired_before_finalize(self, tmp_path, monkeypatch):
+        task = {"id": 1, "name": "Recover", "details": "[Retry](spec.md#retry)",
+                "completed_at": "", "commit_title": ""}
+        spec = self._setup_finalize(tmp_path, "anchor", [task])
+        self._patch_spec_resolution(monkeypatch, spec)
+        main = spec / "spec.md"
+        main.write_text("# Recovery", encoding="utf-8")
+        backup = spec / "todo.json.lock"
+        original = backup.read_bytes()
+        with patch("hooks.run_post_action") as hook:
+            with pytest.raises(SystemExit, match="step-1/1: .*missing explicit anchor #retry"):
+                create_helper.cli_finalize([spec.name])
+            hook.assert_not_called()
+            assert backup.read_bytes() == original
+            main.write_text('<a id="retry"></a>\n# Recovery', encoding="utf-8")
+            create_helper.cli_finalize([spec.name])
+        hook.assert_called_once()
+        assert not backup.exists()
+
     def test_description_write_failure_prevents_hook_and_commit(
         self, tmp_path, monkeypatch,
     ):
@@ -1555,7 +1729,7 @@ class TestCliFinalize:
         spec_dir = self._setup_finalize(tmp_path, "disabled-snapshots")
         self._patch_spec_resolution(monkeypatch, spec_dir)
         settings = {"save_spec_versions": False}
-        monkeypatch.setattr("config.load_config", lambda: settings)
+        monkeypatch.setattr("config.load_config", lambda *_: settings)
         effect = KeyboardInterrupt if interrupt else None
         with patch("hooks.run_post_action", side_effect=effect) as hook:
             if interrupt:
@@ -1579,7 +1753,7 @@ class TestCliFinalize:
         spec_dir = self._setup_finalize(tmp_path, "recover-install")
         self._patch_spec_resolution(monkeypatch, spec_dir)
         settings = {"save_spec_versions": True}
-        monkeypatch.setattr("config.load_config", lambda: settings)
+        monkeypatch.setattr("config.load_config", lambda *_: settings)
         snapshot = spec_dir / "versions" / "1"
         rename = Path.rename
 
@@ -1638,6 +1812,8 @@ class TestCliFinalize:
         assert (spec_dir / "versions/1/todo.json").is_file()
 
     def test_finalize_excludes_competing_finalize_and_recovery(self, tmp_path, monkeypatch):
+        from contextvars import Context
+
         import todo_helper
 
         spec_dir = self._setup_finalize(tmp_path, "competing-finalize")
@@ -1646,9 +1822,9 @@ class TestCliFinalize:
 
         def notify(*_args):
             with pytest.raises(SystemExit, match="Another publication operation"):
-                create_helper.cli_finalize(["competing-finalize"])
+                Context().run(create_helper.cli_finalize, ["competing-finalize"])
             with pytest.raises(SystemExit):
-                todo_helper.cmd_transaction(todo_path, "commit")
+                Context().run(todo_helper.cmd_transaction, todo_path, "commit")
             assert (spec_dir / "todo.json.lock").is_file()
             raise KeyboardInterrupt
 

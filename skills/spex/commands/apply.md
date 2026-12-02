@@ -48,8 +48,8 @@ finalization. A STOP ends the entire invocation, including `--all`.
 - IF the `--all` flag was bound:
   - CMD: `$spex_skill_dir/scripts/spex list --json --must-undone-or-locked`
   - Parse stdout as JSON array `$specs` of objects (`spec_name`,
-    `spec_path`). A spec with an open todo transaction reaches the
-    Phase 2 recovery gate even if its task list appears complete.
+    `spec_path`). An open todo transaction or apply session reaches
+    Phase 2 recovery even when its task list is complete.
   - **Hard rule:** do **not** re-run `list` inside the `--all`
     loop — only iterate this Phase 1 `$specs` array. Branch base
     is guaranteed by Phase 2 precheck (`meta.branch`); the loop
@@ -59,7 +59,7 @@ finalization. A STOP ends the entire invocation, including `--all`.
     commits. Dependent specs must be applied and merged one at a time
   - For each entry in `$specs`: set `$spec_name` / `$spec_path` ->
     Phases 2–9. On a new invocation the same filter skips completed
-    specs without a lock, including a spec whose finalization is unknown.
+    specs without a lock or an apply session.
     Use the standalone recovery from the prior diagnostic for that spec.
   - After Phase 9 for one spec -> next `$specs` item at Phase 2.
     IF none remain -> **STOP**
@@ -86,8 +86,10 @@ finalization. A STOP ends the entire invocation, including `--all`.
 
       - IF hit (non-empty array) -> run the Todo status recovery gate in
         `references/apply-task-phases.md` using the returned spec path
-        for each hit. If the gate allows continuation, report that the
-        spec is already complete and offer
+        for each hit. If the gate allows continuation and an apply session
+        exists, follow [Resume an interrupted apply](../references/apply-task-phases.md#resume-an-interrupted-apply).
+        For legacy specs without a session, report that the spec is
+        already complete and offer
         `$spex_skill_dir/scripts/spex apply-helper post-action --name "$spec_name"`
         to finish the tail -> **STOP**
       - IF still `[]` -> report no match -> **STOP**
@@ -154,7 +156,8 @@ $spex_skill_dir/scripts/spex prompt apply-one-task --json "$spec_name"
 - If `$remaining` > 0, return to Phase 3. Use a fresh sub-agent
   for Phases 4–5 when `resume_phase` is `implement`.
 - If `$remaining` == 0 and Phase 7 confirmed finalization, go directly
-  to Phase 9. Phase 7 already ran post-action.
+  to Phase 9 after [releasing apply ownership](../references/apply-task-phases.md#release-successful-apply-ownership).
+  Phase 7 already ran post-action.
 
 ### Phase 9: Summary
 

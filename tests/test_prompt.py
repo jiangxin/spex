@@ -5,10 +5,12 @@ import json
 import logging
 import re
 import subprocess
+from dataclasses import asdict
 
 import pytest
 from common import clear_spex_root_cache
 from config import clear_config_cache
+from spec_artifacts import DEFAULT_MAIN
 
 
 def _init_git_repo(path):
@@ -336,6 +338,198 @@ def test_create_todo_section_reference_drives_apply_prompt(
     override.write_text("Custom prompt:\n{{ spec_content }}", encoding="utf-8")
     main(["apply-one-task", name, "--json"])
     assert json.loads(capsys.readouterr().out)["prompt"] == f"Custom prompt:\n{spec}"
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("mode", ["general", "software"])
+@pytest.mark.parametrize("multi_spec", [False, True])
+def test_apply_templates_preserve_layout_after_config_change(
+    tmp_path, monkeypatch, capsys, mode, multi_spec,
+):
+    import review_helper
+    from config import load_config
+    from execution_snapshot import bind_execution_snapshot
+    from prompt import main
+
+    name = "bound-design"
+    relative = "data.md" if multi_spec else "spec.md"
+    details = f"[Checkpoint]({relative}#backfill) and [Stop policy]({relative}#stop)"
+    repo, spec_dir = _setup_topic(tmp_path, name, [_make_task(1, details=details)])
+    monkeypatch.chdir(repo)
+    config = repo / ".spex.toml"
+    settings = '[spex]\nspex_root = ".spex"\nstep_review = true\n'
+    monkeypatch.setenv("SPEX_CONFIG_FILE", str(config))
+    config.write_text(settings + f"multi_spec = {str(multi_spec).lower()}\n")
+    meta = spec_dir / "meta.json"
+    stored = json.loads(meta.read_text())
+    stored["task_mode"] = mode
+    stored["multi_spec"] = multi_spec
+    stored["artifacts"] = [asdict(DEFAULT_MAIN)]
+    substantive = (
+        '<a id="backfill"></a>\n## Backfill\nOnly fill empty values. Save each checkpoint.\n'
+        '<a id="stop"></a>\n## Stop condition\nStop and record the batch on validation failure.\n'
+    )
+    (spec_dir / relative).write_text(substantive)
+    if multi_spec:
+        (spec_dir / "unrelated.md").write_text(
+            "# Unrelated mechanism\n" + "unrelated payload " * 4000,
+        )
+        stored["artifacts"].extend([
+            {**asdict(DEFAULT_MAIN), "path": relative, "role": "supporting"},
+            {**asdict(DEFAULT_MAIN), "path": "unrelated.md", "role": "supporting"},
+        ])
+    meta.write_text(json.dumps(stored))
+    bind_execution_snapshot(spec_dir, 1, "a" * 40)
+    main(["apply-one-task", name, "--json"])
+    implementation = _parse_json_stdout(capsys.readouterr().out)["prompt"]
+    monkeypatch.setattr("sys.stdin", io.StringIO(""))
+    main(["apply-commit", name, "--json"])
+    commit_prompt = _parse_json_stdout(capsys.readouterr().out)["prompt"]
+    assert "<requirement>" in commit_prompt
+    assert "<current-task>" in commit_prompt
+    assert details in commit_prompt
+
+    config.write_text(settings + f"multi_spec = {str(not multi_spec).lower()}\n")
+    clear_config_cache()
+    assert load_config()["multi_spec"] is (not multi_spec)
+    main(["apply-one-task", name, "--json"])
+    assert _parse_json_stdout(capsys.readouterr().out)["prompt"] == implementation
+    main(["apply-commit", name, "--json"])
+    assert _parse_json_stdout(capsys.readouterr().out)["prompt"] == commit_prompt
+
+    moved = spec_dir / "renamed.md"
+    (spec_dir / relative).rename(moved)
+    moved.write_text("# Revised design\nChanged after binding.")
+    stored = json.loads(meta.read_text())
+    if multi_spec:
+        stored["artifacts"][1]["path"] = moved.name
+    else:
+        stored["artifacts"] = [{**asdict(DEFAULT_MAIN), "path": moved.name}]
+    meta.write_text(json.dumps(stored))
+
+    review_helper.main(["init", name, "--step", "1", "--commit", "abc1234"])
+    review_helper.main([
+        "append", name, "--step", "1", "--id", "r1-f1", "--severity", "major",
+        "--category", "tests", "--title", "Exercise retry", "--details", "Verify the checkpoint.",
+    ])
+    capsys.readouterr()
+    main(["apply-review", name, "--commit", "abc1234", "--json"])
+    review = _parse_json_stdout(capsys.readouterr().out)["prompt"]
+    main(["apply-fix", name, "--commit", "abc1234", "--json"])
+    fix = _parse_json_stdout(capsys.readouterr().out)["prompt"]
+    for rendered in (implementation, review, fix):
+        assert f'ref="{relative}#backfill"' in rendered
+        assert f'ref="{relative}#stop"' in rendered
+        assert "Only fill empty values. Save each checkpoint." in rendered
+        assert "Stop and record the batch on validation failure." in rendered
+        assert "Changed after binding." not in rendered
+        assert "unrelated payload" not in rendered
+    main(["task-source", name, "--ref", f"{relative}#backfill"])
+    assert "Only fill empty values." in capsys.readouterr().out
+
+    del stored["execution_bindings"]
+    meta.write_text(json.dumps(stored))
+    tasks = [_make_task(1, details="Legacy task with no explicit reference.")]
+    (spec_dir / "todo.json").write_text(json.dumps(tasks))
+    main(["apply-one-task", name, "--json"])
+    legacy = _parse_json_stdout(capsys.readouterr().out)["prompt"]
+    expected_main = "# Test Spec" if multi_spec else "Changed after binding."
+    assert expected_main in legacy
+    assert "Only fill empty values." not in legacy
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("legacy_owned", [False, True])
+def test_task_source_reads_omitted_bound_repository_material_after_head_moves(
+    tmp_path, monkeypatch, capsys, legacy_owned,
+):
+    import apply_session
+    from execution_snapshot import bind_execution_snapshot
+    from prompt import main
+    from spec_session import SESSION_ENV, read_session
+
+    name = "omitted-source"
+    details = "[Design](spec.md#local)"
+    repo, spec_dir = _setup_topic(
+        tmp_path, name, [_make_task(1, details=details)],
+    )
+    monkeypatch.chdir(repo)
+    ref = "spex-repo:/manual.md#manual"
+    (spec_dir / "spec.md").write_text(
+        f'[procedure]: {ref}\n\n<a id="local"></a>\n## Local\nRead [the procedure][procedure].',
+    )
+    guide = repo / "manual.md"
+    guide.write_text('<a id="manual"></a>\n## Procedure\n' + "Original procedure. " * 250)
+    subprocess.run(["git", "add", "manual.md"], check=True, capture_output=True)
+    subprocess.run(["git", "commit", "-m", "Document procedure"], check=True, capture_output=True)
+    oid = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+
+    def advance_head():
+        guide.write_text('<a id="manual"></a>\n## Procedure\nReplacement procedure.')
+        subprocess.run(
+            ["git", "commit", "-am", "Replace procedure"], check=True, capture_output=True,
+        )
+
+    if legacy_owned:
+        task = _make_task(1, details=details, commit_title=f"{oid[:12]}: Document procedure")
+        (spec_dir / "todo.json").write_text(json.dumps([task]))
+        monkeypatch.setenv(SESSION_ENV, apply_session.start(spec_dir)["owner"])
+    else:
+        bind_execution_snapshot(spec_dir, 1, oid)
+        advance_head()
+
+    override = repo / ".spex" / "templates" / "apply-one-task.md"
+    override.parent.mkdir()
+    override.write_text("Custom implementation prompt.")
+    main(["apply-one-task", name, "--json"])
+    rendered = _parse_json_stdout(capsys.readouterr().out)["prompt"]
+    assert rendered.startswith("Custom implementation prompt.")
+    assert f'<omitted ref="{ref}">' in rendered
+    assert f"spex prompt task-source {name}" in rendered
+    assert "Original procedure." not in rendered and "Replacement procedure." not in rendered
+    if legacy_owned:
+        assert read_session(spec_dir)["git"]["base_head"] == oid
+        assert "execution_bindings" not in json.loads((spec_dir / "meta.json").read_text())
+        advance_head()
+    main(["task-source", name, "--ref", ref])
+    returned = capsys.readouterr().out
+    assert "Original procedure." in returned
+    assert "Replacement procedure." not in returned
+
+
+@pytest.mark.slow
+def test_binary_repository_dependency_is_rendered_and_available_as_exact_bytes(
+    tmp_path, monkeypatch, capsysbinary,
+):
+    from artifact_links import validate_document_links
+    from execution_snapshot import bind_execution_snapshot
+    from prompt import main
+
+    name = "binary-source"
+    repo, spec_dir = _setup_topic(tmp_path, name, [_make_task(1)])
+    monkeypatch.chdir(repo)
+    reference = "spex-repo:/fixture.bin"
+    (spec_dir / "spec.md").write_text(f"# Task\n[Fixture]({reference})")
+    blob = b"\x00\xff\x81\r\n"
+    fixture = repo / "fixture.bin"
+    fixture.write_bytes(blob)
+    subprocess.run(["git", "add", "fixture.bin"], check=True, capture_output=True)
+    subprocess.run(["git", "commit", "-m", "Add fixture"], check=True, capture_output=True)
+    oid = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+    validate_document_links(spec_dir, (DEFAULT_MAIN,), worktree=repo)
+    bind_execution_snapshot(spec_dir, 1, oid)
+    fixture.write_bytes(b"different bytes")
+    subprocess.run(["git", "commit", "-am", "Replace fixture"], check=True, capture_output=True)
+
+    main(["apply-one-task", name, "--json"])
+    rendered = _parse_json_stdout(capsysbinary.readouterr().out.decode())["prompt"]
+    assert f'<artifact ref="{reference}">Binary repository file.</artifact>' in rendered
+    assert "add `--raw` and direct stdout to a file" in rendered
+    with pytest.raises(SystemExit, match="binary repository file; read with --raw"):
+        main(["task-source", name, "--ref", reference])
+    assert capsysbinary.readouterr().out == b""
+    main(["task-source", name, "--ref", reference, "--raw"])
+    assert capsysbinary.readouterr().out == blob
 
 
 @pytest.mark.slow
@@ -1138,10 +1332,10 @@ class TestApplyCommitWithTopic:
 
 @pytest.mark.slow
 class TestApplyCommitUserIdentity:
-    """Test apply-commit template renders user identity in git command."""
+    """Test apply-commit guidance routes identity through the owned helper."""
 
     def test_user_identity_in_commit_command(self, tmp_path, monkeypatch):
-        """When meta.json has user_name and user_email, commit uses -c flags."""
+        """A saved identity is handled by the owned helper."""
         tasks = [
             _make_task("step-1", name="First step", completed=True),
             _make_task("step-2", name="Add feature", details="Implement X"),
@@ -1163,11 +1357,12 @@ class TestApplyCommitUserIdentity:
         from prompt import render_prompt
 
         rendered = render_prompt("apply-commit", "test-topic")
-        assert 'git -c user.name="John Doe"' in rendered
-        assert '-c user.email="john@example.com"' in rendered
+        assert "Phase 5 commit helper" in rendered
+        assert "John Doe" not in rendered
+        assert "john@example.com" not in rendered
 
     def test_no_user_identity_uses_default(self, tmp_path, monkeypatch):
-        """When meta.json has no user_name/user_email, uses plain git commit."""
+        """An unspecified identity also routes through the owned helper."""
         tasks = [
             _make_task("step-1", name="First step", completed=True),
             _make_task("step-2", name="Add feature", details="Implement X"),
@@ -1178,13 +1373,13 @@ class TestApplyCommitUserIdentity:
         from prompt import render_prompt
 
         rendered = render_prompt("apply-commit", "test-topic")
-        assert "git commit -F-" in rendered
+        assert "Phase 5 commit helper" in rendered
         assert "-c user.name" not in rendered
 
     def test_user_identity_skipped_when_matches_runtime(
         self, tmp_path, monkeypatch
     ):
-        """When meta.json user matches runtime config, skip -c flags."""
+        """The prompt needs no Git options when saved and current settings agree."""
         tasks = [
             _make_task("step-1", name="First step", completed=True),
             _make_task("step-2", name="Add feature", details="Implement X"),
@@ -1223,7 +1418,7 @@ class TestApplyCommitUserIdentity:
 
             rendered = render_prompt("apply-commit", "test-topic")
 
-        assert "git commit -F-" in rendered
+        assert "Phase 5 commit helper" in rendered
         assert "-c user.name" not in rendered
         assert "-c user.email" not in rendered
 
@@ -1260,7 +1455,9 @@ class TestModifySpecTemplate:
         assert "Deliver report" in spec_prompt
         assert "Software override" not in render_prompt("modify-todo", "test-topic")
         (templates / "general-modify-todo.md").write_text("General override", encoding="utf-8")
-        assert render_prompt("modify-todo", "test-topic") == "General override"
+        rendered = render_prompt("modify-todo", "test-topic")
+        assert rendered.startswith("General override")
+        assert "# Test Spec" in rendered
         assert todo_path.read_bytes() == before
 
     def test_modify_spec_renders_with_prompt_context(self, tmp_path, monkeypatch):

@@ -103,11 +103,6 @@ Options:
 _CONFIG_SECTIONS = [
     ("Git", "kv", ["branch", "remote_url", "user_name", "user_email"]),
     ("Paths", "kv", ["cwd", "top_workdir", "main_worktree", "spex_root"]),
-    ("Config", "kv", [
-        "spex_root", "branch_management", "main_branch_name", "submit_method",
-        "step_review", "use_git_worktree", "inherit_config",
-    ]),
-    ("Config Files", "list", "spex_tomls"),
 ]
 
 
@@ -132,33 +127,15 @@ def _build_config_sections(ctx):
     For "kv" sections, entries is a list of (key, value) tuples.
     For "list" sections, entries is a list of items.
     """
-    # Attribute lookup for Git and Paths sections
-    attr_map = {
-        "branch": ctx.branch,
-        "remote_url": ctx.remote_url,
-        "user_name": ctx.user_name,
-        "user_email": ctx.user_email,
-        "cwd": ctx.cwd,
-        "top_workdir": ctx.top_workdir,
-        "main_worktree": ctx.main_worktree,
-        "spex_root": ctx.spex_root,
-    }
+    from config import config_keys
 
-    sections = []
-    for name, kind, keys in _CONFIG_SECTIONS:
-        if kind == "kv":
-            entries = []
-            for key in keys:
-                if name == "Config":
-                    value = ctx.config.get(key)
-                else:
-                    value = attr_map.get(key)
-                entries.append((key, value))
-            sections.append((name, "kv", entries))
-        else:  # list
-            items = getattr(ctx, keys)
-            sections.append((name, "list", list(items)))
-    return sections
+    return [
+        (name, kind, [(key, getattr(ctx, key)) for key in keys])
+        for name, kind, keys in _CONFIG_SECTIONS
+    ] + [
+        ("Config", "kv", [(key, ctx.config.get(key)) for key in config_keys()]),
+        ("Config Files", "list", list(ctx.spex_tomls)),
+    ]
 
 
 def _print_config_sections(sections, requested=None):
@@ -171,17 +148,16 @@ def _print_config_sections(sections, requested=None):
     use_color = sys.stdout.isatty()
 
     if requested:
-        # Build variable name mapping: var_name -> (section_name, kind, key/None)
         var_map = {}
-        for sec_name, kind, keys in _CONFIG_SECTIONS:
+        for sec_name, kind, entries in sections:
             if kind == "kv":
-                for key in keys:
+                for key, value in entries:
+                    entry = (key, value)
                     if sec_name == "Config":
-                        var_map[f"config.{key}"] = (sec_name, "kv", key)
-                    else:
-                        var_map[key] = (sec_name, "kv", key)
+                        var_map[f"config.{key}"] = ("kv", entry)
+                    var_map.setdefault(key, ("kv", entry))
             else:  # list
-                var_map[keys] = (sec_name, "list", None)
+                var_map["spex_tomls"] = ("list", (sec_name, entries))
 
         unknown = [n for n in requested if n not in var_map]
         if unknown:
@@ -194,21 +170,11 @@ def _print_config_sections(sections, requested=None):
         kv_entries = []
         list_sections = []
         for var_name in requested:
-            sec_name, kind, key = var_map[var_name]
+            kind, entry = var_map[var_name]
             if kind == "kv":
-                # Find the value from sections
-                for sn, sk, entries in sections:
-                    if sn == sec_name and sk == "kv":
-                        for k, v in entries:
-                            if k == key:
-                                kv_entries.append((k, v))
-                                break
-                        break
-            else:  # list
-                for sn, sk, entries in sections:
-                    if sn == sec_name and sk == "list":
-                        list_sections.append((sec_name, entries))
-                        break
+                kv_entries.append(entry)
+            else:
+                list_sections.append(entry)
 
         # Print kv entries with aligned keys
         if kv_entries:
@@ -630,7 +596,7 @@ def main(argv=None):
     read_only_list = args.command == "list" and "--read-only" in options
     read_only_prompt = (
         args.command == "prompt" and remaining
-        and remaining[0].replace("_", "-") == "review-plan"
+        and remaining[0].replace("_", "-") in ("review-plan", "task-source")
     )
     if not (read_only_list or read_only_prompt) and (enabled or trace_enabled()):
         log_path = resolve_debug_log_path(full_argv) if enabled and temporary is None else None

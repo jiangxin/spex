@@ -713,11 +713,11 @@ class TestPrecheckWorktreeOutput:
         }
 
 
-def test_precheck_json_emits_no_result_when_hook_rejects(monkeypatch, capsys):
+def test_precheck_json_emits_no_result_when_hook_rejects(monkeypatch, capsys, tmp_path):
     from apply_helper import cli_precheck
 
     monkeypatch.setattr("apply_helper.validate_apply_branch", lambda *args, **kwargs: None)
-    monkeypatch.setattr("common.resolve_spec_dir", lambda name: Path(name))
+    monkeypatch.setattr("common.resolve_spec_dir", lambda _name: tmp_path)
     monkeypatch.setattr("common.load_meta", lambda path: SpecMeta())
     with patch("hooks.run_pre_action", side_effect=SystemExit(1)), \
          pytest.raises(SystemExit, match="1"):

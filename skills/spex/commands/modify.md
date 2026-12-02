@@ -39,8 +39,18 @@ $spex_skill_dir/scripts/spex list --read-only --json -- "<probe>"
 - On skip-confirm paths S1/S2/S3, adopt non-empty `$request` without
   another confirmation. If empty after selection, ask for the changes
   and use the full reply as `$request`.
-- Read `$spec_path/spec.md`. Limit exploration to relevant references
-  and patterns under the shared read-only whitelist.
+- Acquire ownership before reading the baseline:
+
+```bash
+$spex_skill_dir/scripts/spex create-helper start-modify "$spec_name"
+```
+
+- On exit 0 bind `$modify_owner` from JSON `owner`. STOP on other failures.
+  Prefix each spec-specific CLI call through Phase 8 with
+  `SPEX_SPEC_SESSION="$modify_owner"`, including image and todo helpers.
+- Resolve the [baseline main document](../references/modify-staging.md#resolve-the-main-document).
+  Limit exploration to relevant references and patterns under the shared
+  read-only whitelist.
 - Keep the saved `task_mode` in `meta.json` (missing means `software`).
   Report an invalid value and STOP. If the primary deliverable needs a
   different mode, direct the user to a new spec and STOP.
@@ -49,20 +59,22 @@ $spex_skill_dir/scripts/spex list --read-only --json -- "<probe>"
 
 ### Phase 3: Save Request
 
-- Redact secrets in `$request`. The helper freezes the live spec and todo
-  for rollback, runs pre-action when configured, then atomically
-  records the request in `meta.json`.
+- Redact secrets in `$request`. The helper freezes the baseline, prepares
+  the next version in an isolated candidate, and records the request there
+  after pre-action.
 
 ```bash
-$spex_skill_dir/scripts/spex create-helper begin-modify "$spec_name" --stdin <<'EOF'
+SPEX_SPEC_SESSION="$modify_owner" $spex_skill_dir/scripts/spex create-helper begin-modify "$spec_name" --staged --stdin <<'EOF'
 $request
 EOF
 ```
 
 - On failure or interruption, report stderr or the unknown save state
   and STOP before asset registration. Do not automatically rerun the
-  command. If a pending record exists, follow
-  [Interrupted modify](../references/plan-command-common.md#interrupted-modify).
+  command. Follow [recovery](../references/modify-staging.md#recover-an-interrupted-revision).
+- On success, bind `$staging_path` and `$main_path` from JSON. Follow
+  [staged modify editing](../references/modify-staging.md#edit-an-owned-candidate)
+  for the document, metadata, and todo paths.
 - For pasted or referenced images, load and follow
   `references/spec-assets.md` (modify timing). Copy into `assets/`,
   register with `meta-helper --add-images`, and link them in Phase 5.
@@ -73,7 +85,7 @@ EOF
 - CMD:
 
 ```bash
-$spex_skill_dir/scripts/spex prompt modify-spec \
+SPEX_SPEC_SESSION="$modify_owner" $spex_skill_dir/scripts/spex prompt modify-spec \
   "$spec_name" --json --stdin <<'EOF'
 $request
 EOF
@@ -81,9 +93,14 @@ EOF
 
 - On success, bind `$modify_prompt` from JSON `prompt`. On failure, STOP.
 
-### Phase 5: Modify spec.md
+### Phase 5: Edit Candidate Documents
 
-- Use `$modify_prompt` to update **only** `$spec_path/spec.md`.
+- Use `$modify_prompt` to update the candidate main and affected supporting
+  documents. Register the complete candidate manifest if document paths or
+  membership change, following the staged editing reference from Phase 3.
+- Incorporate request sources using the
+  [self-contained delivery rules](../references/plan-command-common.md#self-contained-delivery)
+  for all templates, including custom overrides.
 - Read-only explore within the shared whitelist only to confirm
   referenced names and locations. ON_FAIL -> STOP before Phase 6.
 
@@ -92,7 +109,7 @@ EOF
 - CMD:
 
 ```bash
-$spex_skill_dir/scripts/spex prompt modify-todo --json "$spec_name"
+SPEX_SPEC_SESSION="$modify_owner" $spex_skill_dir/scripts/spex prompt modify-todo --json "$spec_name"
 ```
 
 - On success, bind `$todo_prompt` from JSON `prompt`. On failure, STOP.
@@ -121,11 +138,9 @@ $spex_skill_dir/scripts/spex prompt modify-todo --json "$spec_name"
     shifts a completed step is unsafe, including a rebuild that would
     remove unfinished entries before it. Use targeted edits that keep
     those positions, or stop before editing if none fit.
-  - Preserve review recovery: an unfinished step with a recorded
-    `commit_title` is pending review. If the planned changes would
-    alter its contents or position, including any rebuild that would
-    remove it, STOP before editing the list. Resume its review via
-    `/spex apply-one-step`, then retry the plan update.
+  - Preserve review recovery: for each step with `commit_title` and no
+    `completed_at`, keep its contents and position. Phase 8 checks
+    whether the revised design affects the pending review.
   - Small batches: each new step is a minimal, independently verifiable
     increment. Steps that produce commits are independently committable.
   - Self-contained: production code + tests in same step — never split
@@ -142,7 +157,7 @@ $spex_skill_dir/scripts/spex prompt modify-todo --json "$spec_name"
 - Before editing, start one transaction (writes the todo backup):
 
 ```bash
-$spex_skill_dir/scripts/spex todo-helper transaction start "$spec_name"
+SPEX_SPEC_SESSION="$modify_owner" $spex_skill_dir/scripts/spex todo-helper transaction start "$spec_name"
 ```
 
 - IF non-zero exit -> follow the start failure rule in
@@ -150,7 +165,7 @@ $spex_skill_dir/scripts/spex todo-helper transaction start "$spec_name"
 - For a rebuild only, remove unfinished entries before appending:
 
 ```bash
-$spex_skill_dir/scripts/spex todo-helper remove-undone "$spec_name"
+SPEX_SPEC_SESSION="$modify_owner" $spex_skill_dir/scripts/spex todo-helper remove-undone "$spec_name"
 ```
 
 - Use current positions for every operation. Refresh positions with
@@ -162,32 +177,40 @@ $spex_skill_dir/scripts/spex todo-helper remove-undone "$spec_name"
 
 ### Phase 8: Post-Action
 
+- Check that the candidate and revised todo meet the shared
+  [handoff check](../references/plan-command-common.md#self-contained-delivery).
 - Run finalization. It validates todo, syncs the description including
   the bound branch when present, and publishes the next version. Follow
   [Publication and recovery](../references/plan-command-common.md#publication-and-recovery).
 
 ```bash
-$spex_skill_dir/scripts/spex create-helper finalize-modify "$spec_name"
+SPEX_SPEC_SESSION="$modify_owner" $spex_skill_dir/scripts/spex create-helper finalize-modify "$spec_name"
 ```
 
-- Exit `0` -> proceed to Phase 9.
-- Exit `1` -> report the pre-commit failure. Correct recoverable
-  errors and retry finalize-modify. Apply any todo fixes under Phase 7
-  using the existing transaction if open and publication has not started.
-  On abandonment, follow the shared modify rollback rule.
-- Exit `3` -> the helper retried the commit or snapshot installation
-  once and both attempts failed.
-  Report stderr, the backup path if present, and the commit-only recovery
-  command, then STOP before output.
+- If `todo.json.lock` exists in the candidate, the helper commits after post-action.
+- Exit `0` releases ownership. Proceed to Phase 9.
+- Exit `1` -> report the failure and inspect the session phase.
+  If publication rejected a pending-review design change and released
+  the session, use its `/spex apply-one-step` command to report how to
+  recover the review, then STOP. Retry modify from the resulting baseline.
+  In `editing`, correct validation errors in the candidate and retry
+  finalization. Use Phase 7 for todo fixes. Once publication starts,
+  follow the staged recovery reference.
+- Exit `3` -> the helper retried the todo commit once and both attempts failed.
+  Follow the shared commit
+  failure rule: report stderr, the backup path, and the recovery
+  `resume-modify` command, then STOP before output. Recovery uses
+  the same owner and retries the todo commit without notifying again.
 - Other exit or process interruption -> report unknown state, preserve
   any backup for inspection, and STOP before output. Follow
-  [Interrupted modify](../references/plan-command-common.md#interrupted-modify)
+  [staged recovery](../references/modify-staging.md#recover-an-interrupted-revision)
   to choose the recovery command.
 
 ### Phase 9: Output
 
 - Follow `references/plan-command-common.md` output format (human
   summary + trailing `json spex-result`)
+- Link the published main document using its path in the final manifest.
 - `spec_name` MUST be the resolved directory name (with
   `YYYY-MM-DD-HH-MM-` prefix when present)
 - Callers that need a machine result MUST parse the last fenced
@@ -201,9 +224,15 @@ $spex_skill_dir/scripts/spex create-helper finalize-modify "$spec_name"
 
 ## Failure Handling
 
+- If abandoning before Phase 3 starts, release ownership:
+
+```bash
+SPEX_SPEC_SESSION="$modify_owner" $spex_skill_dir/scripts/spex create-helper cancel-modify "$spec_name"
+```
+
+- After Phase 3 starts, follow the staged recovery reference.
 - Follow `references/cli-contract.md` for diagnostics.
 - Out-of-scope write -> immediate STOP and rollback when possible
   per `references/plan-command-common.md`.
-- Follow the shared todo transaction failure rules for todo batch edits.
-  For publication recovery or abandonment, follow the shared
-  publication rules linked in Phase 8.
+- Use the shared todo transaction rollback for editing failures within Phase 7.
+  Use `rollback-modify` to abandon the entire unpublished revision.

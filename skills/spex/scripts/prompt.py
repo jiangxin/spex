@@ -7,18 +7,25 @@ import argparse
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 from pathlib import Path
 from typing import Optional
 
+from apply_session import bind_task, guard_apply
+from artifact_context import (
+    TASK_ARTIFACT_CONTEXT_BYTES,
+    append_missing_artifact_context,
+    build_artifact_context,
+    read_artifact_source,
+)
 from cli import ArgumentParser, nonempty_spec_name
 from common import (
     find_template_path,
     get_spec_description,
     get_spex_root,
     get_template,
-    load_and_validate_todo_json,
     load_meta,
     load_todo,
     local_iso_timestamp,
@@ -27,16 +34,21 @@ from common import (
     sha_from_commit_title,
     strip_front_matter,
     todo_step_label,
-    validate_unique_ids,
 )
 from config import get_project_context
-from task_mode import GENERAL, SOFTWARE, TaskModeError, template_filename
+from execution_snapshot import bind_execution_snapshot, resolve_execution_snapshot
+from plan_review import build_plan_review_context
+from repo_artifacts import bound_repository_worktree
+from spec_artifacts import DEFAULT_MAIN, ArtifactError, manifest_entries, read_main_artifact
+from spec_session import guard_spec_command
+from task_mode import GENERAL, SOFTWARE, template_filename
 from template import TemplateError
 from template import render as render_template
-from todo_helper import normalize_skip_commit, validate_todo_fields
+from todo_helper import normalize_skip_commit
 
 # Review/fix prompt context (Phase 6 compact payloads).
 VALID_REVIEW_MODES = ("full", "delta")
+_TASK_DESIGN_PROMPTS = ("apply-one-task", "apply-review", "apply-fix")
 DEFAULT_REVIEW_PROMPT_MAX_BYTES = 16_384
 # Keep at least this many leading bytes when truncating a diff.
 _CRITICAL_DIFF_HEAD_BYTES = 4_096
@@ -674,7 +686,9 @@ def _spec_excerpt(content, references):
     return "\n\n".join(sections)
 
 
-def _build_task_context(spec_dir, verbose_items=20, *, include_scope=False):
+def _build_task_context(
+    spec_dir, verbose_items=20, *, include_scope=False, manifest=None, design_dir=None,
+):
     """Extract task context from a spec directory.
 
     Reads spec.md and todo.json, computes completed/current/future task info.
@@ -690,12 +704,16 @@ def _build_task_context(spec_dir, verbose_items=20, *, include_scope=False):
         current_task_description, current_commit_title, resume_phase,
         skip_commit, future_tasks.
     """
-    spec_path = spec_dir / "spec.md"
-    if spec_path.exists():
+    design_dir = design_dir or spec_dir
+    spec_path = design_dir / DEFAULT_MAIN.path
+    if manifest is not None:
+        spec_path = design_dir / manifest_entries(manifest)[0].path
+        spec_content = read_main_artifact(design_dir, manifest) or ""
+    elif spec_path.exists():
         spec_content = spec_path.read_text(encoding="utf-8")
     else:
         spec_content = ""
-    spec_content_concise = _trim_spec_content(spec_content, get_spec_description(spec_dir))
+    spec_content_concise = _trim_spec_content(spec_content, get_spec_description(design_dir))
 
     todo = load_todo(spec_dir)
     count = len(todo or [])
@@ -800,18 +818,90 @@ def _build_task_context(spec_dir, verbose_items=20, *, include_scope=False):
 
 
 
+def _current_task(spec_dir):
+    return next((item for item in load_todo(spec_dir) or [] if not item.get("completed_at")), {})
+
+
+def _task_snapshot(spec_dir, task_id):
+    stored = load_meta(spec_dir)
+    return resolve_execution_snapshot(spec_dir, task_id, stored.extras if stored else {})
+
+
+def _task_worktree(meta, checkout):
+    if checkout.get("worktree"):
+        return Path(checkout["worktree"])
+    return bound_repository_worktree(meta.to_dict() if meta else {}, get_project_context())
+
+
+def _task_repository(spec_dir, snapshot, meta, checkout):
+    historical = snapshot is not None and snapshot.directory != spec_dir
+    oid = snapshot.commit_oid if historical else checkout.get("base_head")
+    return _task_worktree(meta, checkout), oid, historical
+
+
 def _build_metadata(template_name, spec_name=None):
     """Build the metadata dict for template rendering.
 
     Different template names may produce different metadata.
     """
+    if template_name in ("modify-spec", "modify-todo") and spec_name:
+        from modify_stage import editing_directory, staged_todo_path
+
+        spec_dir = resolve_spec_dir(spec_name)
+        with guard_spec_command(spec_dir) as active:
+            candidate = editing_directory(spec_dir, active)
+            staged = candidate != spec_dir
+            if staged:
+                staged_todo_path(candidate)
+            metadata = _build_spec_metadata(template_name, spec_dir.name, candidate, staged=staged)
+            metadata["spec_name"] = spec_dir.name
+            return metadata
+    if template_name.startswith("apply-") and spec_name:
+        spec_dir = resolve_spec_dir(spec_name)
+        select_task = template_name == "apply-one-task"
+        with guard_apply(spec_dir, write=select_task) as active:
+            try:
+                snapshot = None
+                task = None
+                checkout = (active or {}).get("git") or {}
+                if template_name in _TASK_DESIGN_PROMPTS:
+                    task = _current_task(spec_dir)
+                    task_id = task.get("id")
+                    if task_id:
+                        snapshot = _task_snapshot(spec_dir, task_id)
+                    if select_task and active and task_id:
+                        title = (task.get("commit_title") or "").strip()
+                        phase = "review" if title else "implement"
+                        checkout = {**checkout, **bind_task(spec_dir, active, task_id, phase)}
+                        if phase == "implement" and snapshot.directory == spec_dir:
+                            snapshot = bind_execution_snapshot(
+                                spec_dir, task_id, checkout["base_head"],
+                            )
+                return _build_spec_metadata(
+                    template_name, spec_name, spec_dir, snapshot=snapshot, task=task,
+                    checkout=checkout,
+                )
+            except (OSError, ValueError) as exc:
+                raise SystemExit(f"{spec_dir}: {exc}") from exc
+    return _build_spec_metadata(template_name, spec_name)
+
+
+def _build_spec_metadata(
+    template_name, spec_name, spec_dir=None, *,
+    staged=False, snapshot=None, task=None, checkout=None,
+):
     if template_name == "create-todo" and not spec_name:
         raise TemplateError("create-todo.md requires a spec name")
     metadata = {}
     if spec_name:
-        spec_dir = resolve_spec_dir(spec_name)
+        spec_dir = spec_dir if spec_dir is not None else resolve_spec_dir(spec_name)
         metadata["spec_name"] = spec_dir.name
-        meta = load_meta(spec_dir)
+        if staged:
+            from modify_stage import read_staged_meta
+
+            meta = read_staged_meta(spec_dir)
+        else:
+            meta = load_meta(spec_dir)
         if meta:
             metadata.update(meta.to_dict())
     if not metadata:
@@ -844,12 +934,61 @@ def _build_metadata(template_name, spec_name=None):
             metadata["user_email"] = ""
     if template_name == "create-todo" and spec_name:
         metadata["spec_name"] = spec_dir.name
-        spec_path = spec_dir / "spec.md"
-        metadata["spec_content"] = spec_path.read_bytes().decode("utf-8")
+        manifest = meta.artifacts if meta else []
+        metadata["spec_content"] = read_main_artifact(spec_dir, manifest)
+        if metadata["spec_content"] is None:
+            raise FileNotFoundError(f"{spec_dir / DEFAULT_MAIN.path} not found")
+        context = build_artifact_context(spec_dir, manifest, source=spec_dir.name)
+        metadata.update(
+            artifact_index=context.artifact_index, artifact_context=context.artifact_context,
+        )
     elif template_name != "spec-template" and spec_name:
+        modify = template_name in ("modify-spec", "modify-todo")
+        manifest = (meta.artifacts if meta else []) if modify or snapshot else None
+        design_dir = spec_dir
+        if snapshot and snapshot.directory != spec_dir:
+            design_dir = snapshot.directory
+            manifest = load_meta(design_dir).artifacts
+            metadata.update(
+                execution_snapshot_path=str(design_dir),
+                execution_repository_oid=snapshot.commit_oid,
+            )
         metadata.update(_build_task_context(
             spec_dir, include_scope=template_name == "apply-one-task",
+            manifest=manifest, design_dir=design_dir,
         ))
+        if modify:
+            context = build_artifact_context(spec_dir, manifest, source=spec_name)
+            metadata.update(
+                artifact_index=context.artifact_index, artifact_context=context.artifact_context,
+            )
+        elif task and template_name in _TASK_DESIGN_PROMPTS:
+            worktree, oid, historical = _task_repository(spec_dir, snapshot, meta, checkout or {})
+            details = task.get("details") or ""
+            context = build_artifact_context(
+                design_dir, manifest or [], details=details,
+                source=f"step-{task['id']}", max_bytes=TASK_ARTIFACT_CONTEXT_BYTES,
+                repository=(worktree, oid), require_repository_pin=historical,
+            )
+            metadata.update(
+                artifact_index=context.artifact_index, artifact_context=context.artifact_context,
+                artifact_scoped=context.scoped,
+            )
+            if context.scoped:
+                metadata["spec_content_concise"] = _truncate_utf8(
+                    metadata["spec_content_concise"], 768,
+                )
+            if context.omitted or context.artifact_index or context.binary:
+                name = shlex.quote(spec_dir.name)
+                metadata["artifact_recovery"] = (
+                    "Read each omitted source before acting. Use the exact reference with "
+                    f"`spex prompt task-source {name} --ref '<reference>'` "
+                    "under the current apply session."
+                )
+                if context.binary:
+                    metadata["artifact_recovery"] += (
+                        " For binary repository files, add `--raw` and direct stdout to a file."
+                    )
 
     metadata["spex_skill_dir"] = str(Path(__file__).resolve().parent.parent)
     return metadata
@@ -983,7 +1122,7 @@ def render_prompt(name, spec_name=None, extra_vars=None, metadata=None):
     if name == "create-todo":
         spec_content = metadata.get("spec_content")
         if not isinstance(spec_content, str) or not spec_content.strip():
-            raise TemplateError("create-todo.md requires a non-empty spec.md")
+            raise TemplateError("create-todo.md requires a non-empty main document")
 
     # All-done detection for task-based templates.
     # apply-one-task / apply-commit: empty description means no current task.
@@ -1005,9 +1144,14 @@ def render_prompt(name, spec_name=None, extra_vars=None, metadata=None):
         rendered = render_template(strip_front_matter(content), metadata)
         if not rendered.strip():
             raise TemplateError("create-todo.md rendered an empty prompt")
-        return rendered
-    rendered = render_template(content, metadata)
-    return strip_front_matter(rendered)
+        return append_missing_artifact_context(rendered, metadata, include_main=True)
+    if name in ("modify-spec", "modify-todo"):
+        rendered = render_template(strip_front_matter(content), metadata)
+        return append_missing_artifact_context(rendered, metadata, include_main=True)
+    rendered = strip_front_matter(render_template(content, metadata))
+    if name in _TASK_DESIGN_PROMPTS:
+        return append_missing_artifact_context(rendered, metadata)
+    return rendered
 
 
 def _output_rendered(rendered, output_path):
@@ -1137,6 +1281,11 @@ def _build_parser():
         "-o", "--output", help="Output file path (default: stdout)",
     )
 
+    source = subs.add_parser("task-source", help="Read a source bound to the current task")
+    source.add_argument("name", type=nonempty_spec_name, metavar="<spec-name>")
+    source.add_argument("--ref", required=True, help="Exact document or repository reference")
+    source.add_argument("--raw", action="store_true", help="Write exact unanchored Git file bytes")
+
     # modify-spec
     p = subs.add_parser(
         "modify-spec",
@@ -1185,36 +1334,39 @@ def _build_parser():
 # Known subcommands for routing (fallback to cli_render for others)
 _KNOWN_SUBCMDS = {
     "apply-one-task", "apply-commit", "apply-review", "apply-fix",
-    "modify-spec", "modify-todo", "review-plan",
+    "modify-spec", "modify-todo", "review-plan", "task-source",
 }
 
 
-def _build_plan_review_context(spec_path, focus):
-    lock_path = spec_path / "todo.json.lock"
-    if lock_path.exists():
-        raise TemplateError(f"Unfinished todo transaction: {lock_path}")
-    spec_text = (spec_path / "spec.md").read_text(encoding="utf-8")
-    todos = load_and_validate_todo_json(spec_path / "todo.json", allow_empty=True)
-    validate_unique_ids(todos)
-    validate_todo_fields(todos)
-    meta = load_meta(spec_path)
-    if meta is None and (spec_path / "meta.json").exists():
-        raise TemplateError(f"Invalid spec metadata: {spec_path / 'meta.json'}")
-    if lock_path.exists():
-        raise TemplateError(f"Unfinished todo transaction: {lock_path}")
-    return {
-        "spec_name": spec_path.name,
-        "task_mode": meta.task_mode if meta else SOFTWARE,
-        "spec_content": spec_text,
-        "todo_json": json.dumps(todos, ensure_ascii=False, indent=2),
-        "prompt_context": focus,
-    }
+def _do_task_source(args):
+    spec_dir = resolve_spec_dir(args.name)
+    with guard_apply(spec_dir) as active:
+        try:
+            task = _current_task(spec_dir)
+            if not task:
+                raise ArtifactError("no unfinished task")
+            snapshot = _task_snapshot(spec_dir, task["id"])
+            stored = load_meta(spec_dir)
+            design = load_meta(snapshot.directory)
+            worktree, oid, historical = _task_repository(
+                spec_dir, snapshot, stored, (active or {}).get("git") or {},
+            )
+            contents = read_artifact_source(
+                snapshot.directory, design.artifacts if design else [], args.ref,
+                worktree=worktree, commit_oid=oid, require_pin=historical, raw=args.raw,
+            )
+        except (OSError, ValueError) as exc:
+            sys.exit(f"{spec_dir}: {args.ref}: {exc}")
+    if isinstance(contents, bytes):
+        sys.stdout.buffer.write(contents)
+    else:
+        print(contents)
 
 
 def _do_review_plan(args):
     try:
         focus = sys.stdin.read() if args.stdin_flag else ""
-        context = _build_plan_review_context(args.spec_path, focus)
+        context = build_plan_review_context(args.spec_path, focus)
         template_path = find_template_path(
             template_filename("review-plan", context["task_mode"]),
         )
@@ -1223,7 +1375,11 @@ def _do_review_plan(args):
         rendered = render_template(strip_front_matter(content), context)
         if not rendered.strip():
             raise TemplateError(f"{template_path} rendered an empty prompt")
-    except (OSError, UnicodeError, TaskModeError, TemplateError) as exc:
+        rendered = append_missing_artifact_context(rendered, context, include_main=True)
+        todo = context["todo_json"]
+        if todo not in rendered:
+            rendered = f"{rendered.rstrip()}\n\n<development-plan>\n{todo}\n</development-plan>"
+    except (OSError, ValueError, TemplateError) as exc:
         logger.error("Error rendering review-plan prompt: %s", exc)
         sys.exit(1)
     print(rendered)
@@ -1632,28 +1788,7 @@ def cli_apply_fix(argv=None):
 
 def _do_modify_spec(args):
     """Handle modify-spec subcommand."""
-    import json
-
-
-    extra_vars = _read_stdin_extra_vars(args.stdin_flag)
-
-    try:
-        metadata = _build_metadata("modify-spec", args.name)
-        if extra_vars:
-            metadata.update(extra_vars)
-
-        rendered = render_prompt("modify-spec", args.name, metadata=metadata)
-    except FileNotFoundError as e:
-        logger.error("Error: %s", e)
-        sys.exit(1)
-    except TemplateError as e:
-        logger.error("Error rendering template: %s", e)
-        sys.exit(1)
-
-    if args.json_mode:
-        _output_rendered(json.dumps({"prompt": rendered}), args.output)
-    else:
-        _output_rendered(rendered, args.output)
+    _render_modify_prompt(args, "modify-spec")
 
 
 def cli_modify_spec(argv=None):
@@ -1664,18 +1799,25 @@ def cli_modify_spec(argv=None):
 
 def _do_modify_todo(args):
     """Handle modify-todo subcommand."""
-    import json
+    _render_modify_prompt(args, "modify-todo")
 
 
+def _render_modify_prompt(args, template_name):
     extra_vars = _read_stdin_extra_vars(args.stdin_flag)
 
     try:
-        metadata = _build_metadata("modify-todo", args.name)
+        metadata = _build_metadata(template_name, args.name)
         if extra_vars:
-            metadata.update(extra_vars)
+            protected = {
+                "spec_name", "spec_content", "completed_tasks", "current_task_description",
+                "future_tasks", "artifact_index", "artifact_context",
+            }
+            metadata.update(
+                (key, value) for key, value in extra_vars.items() if key not in protected
+            )
 
-        rendered = render_prompt("modify-todo", args.name, metadata=metadata)
-    except FileNotFoundError as e:
+        rendered = render_prompt(template_name, args.name, metadata=metadata)
+    except (OSError, UnicodeError, ArtifactError) as e:
         logger.error("Error: %s", e)
         sys.exit(1)
     except TemplateError as e:
@@ -1725,13 +1867,14 @@ def _do_render(args):
     try:
         metadata = _build_metadata(args.template, args.name)
         if extra_vars:
-            if args.template == "create-todo":
-                extra_vars.pop("spec_content", None)
-                extra_vars.pop("spec_name", None)
-            metadata.update(extra_vars)
+            protected = {"spec_content", "spec_name", "artifact_index", "artifact_context"}
+            metadata.update({
+                key: value for key, value in extra_vars.items()
+                if args.template != "create-todo" or key not in protected
+            })
 
         rendered = render_prompt(args.template, args.name, metadata=metadata)
-    except (OSError, UnicodeError) as e:
+    except (OSError, UnicodeError, ArtifactError) as e:
         logger.error("Error loading %s prompt input: %s", args.template, e)
         sys.exit(1)
     except TemplateError as e:
@@ -1768,6 +1911,8 @@ def main(argv=None):
         _do_render(args)
     elif args.subcmd == "review-plan":
         _do_review_plan(args)
+    elif args.subcmd == "task-source":
+        _do_task_source(args)
     elif args.subcmd == "apply-one-task":
         _do_apply_one_task(args)
     elif args.subcmd == "apply-commit":

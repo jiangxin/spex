@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import os
 import re
 import secrets
 import shlex
@@ -11,6 +10,7 @@ import shutil
 import subprocess
 import sys
 from contextlib import nullcontext
+from dataclasses import asdict
 from datetime import datetime
 from pathlib import Path
 
@@ -20,10 +20,31 @@ from common import (
     SpecMeta,
     atomic_write_json,
     get_spex_root,
+    load_meta,
     logger,
     resolve_spec_dir,
     strip_date_prefix,
     wrap_text,
+)
+from repo_artifacts import bound_git_environment, bound_repository_worktree, pin_repository_head
+from spec_artifacts import (
+    DEFAULT_MAIN,
+    DESIGN_FORMAT,
+    META_FILE,
+    TODO_FILE,
+    TODO_LOCK,
+    ArtifactError,
+    manifest_entries,
+    read_main_artifact,
+    resolve_artifacts,
+    validate_artifact_layout,
+)
+from spec_session import (
+    finish_session,
+    guard_spec,
+    guard_spec_command,
+    start_session,
+    update_session,
 )
 from task_mode import SOFTWARE, TASK_MODES, template_filename
 
@@ -35,29 +56,186 @@ MAX_CREATE_NAME_BYTES = 31
 MAX_SPEC_NAME_BYTES = 64
 
 
+def _modify_spec_dir(name):
+    specs_dir = Path(get_spex_root(auto_init=False)) / "specs"
+    return resolve_spec_dir(name, specs_dir=specs_dir)
+
+
+def _start_modify(args):
+    from modify_session import guard_modify
+    from published_revision import guard_create
+
+    spec_dir = _modify_spec_dir(args.name)
+    with guard_spec_command(spec_dir, write=True):
+        try:
+            guard_create(spec_dir)
+            guard_modify(spec_dir)
+        except ValueError as exc:
+            sys.exit(str(exc))
+        backup = spec_dir / TODO_LOCK
+        if backup.exists() or backup.is_symlink():
+            sys.exit(f"Unfinished todo transaction: {backup}")
+        record = start_session(spec_dir, "modify", phase="selected")
+        print(json.dumps({"owner": record["owner"]}))
+
+
+def _cancel_modify(args):
+    spec_dir = _modify_spec_dir(args.name)
+    with guard_spec_command(spec_dir, write=True) as active:
+        if not active or active["kind"] != "modify" or active.get("phase") != "selected":
+            sys.exit(f"{spec_dir}: only a modify session before preparation can be canceled")
+        finish_session(spec_dir, active["owner"])
+
+
+def _prepare_owned_modify(spec_dir, active, request):
+    import modify_session
+    from meta_helper import save_modify_request
+
+    phase = active.get("phase")
+    if active["kind"] != "modify" or phase not in ("selected", "snapshot", "saving-request"):
+        sys.exit(f"{spec_dir}: cannot begin modify during {active['kind']} phase {phase}")
+    owner = active["owner"]
+    meta = load_meta(spec_dir)
+    if meta is None or type(meta.version) is not int or meta.version < 1:
+        sys.exit(f"{spec_dir}: expected metadata with a valid baseline version")
+    prompts = meta.prompts if isinstance(meta.prompts, list) else []
+    if phase == "selected":
+        active = update_session(spec_dir, owner, phase="snapshot", baseline_version=meta.version)
+    if phase == "saving-request":
+        saved = prompts[-1] if prompts else None
+        if (request is None or len(prompts) != active.get("request_count")
+                or not isinstance(saved, dict) or saved.get("text") != request):
+            sys.exit(f"{spec_dir}: request save is unverified; inspect the pre-action and metadata")
+    else:
+        modify_session.begin(spec_dir, baseline_version=active["baseline_version"])
+        if request is not None:
+            update_session(spec_dir, owner, phase="saving-request", request_count=len(prompts) + 1)
+            save_modify_request(spec_dir, request)
+    update_session(spec_dir, owner, phase="editing")
+
+
 def _do_modify_session(args):
     import modify_session
     from published_revision import guard_create, publication_lock
 
     try:
-        specs_dir = Path(get_spex_root(auto_init=False)) / "specs"
-        spec_dir = resolve_spec_dir(args.name, specs_dir=specs_dir)
-        with publication_lock(spec_dir):
+        spec_dir = _modify_spec_dir(args.name)
+        with publication_lock(spec_dir) as active:
             guard_create(spec_dir)
-            if args.subcmd == "rollback-modify":
-                modify_session.rollback(spec_dir, _restore_branch_description)
-                return
-            modify_session.begin(spec_dir)
-            if args.stdin_flag:
-                from meta_helper import save_modify_request
+            if args.staged:
+                if not active or active["kind"] != "modify":
+                    sys.exit("Staged modify preparation requires an owned modify session")
+                request = sys.stdin.read() if args.stdin_flag else None
+                _prepare_staged_modify(spec_dir, active, request)
+            elif active and active.get("staged"):
+                sys.exit("This owned modification requires --staged")
+            elif active:
+                request = sys.stdin.read() if args.stdin_flag else None
+                _prepare_owned_modify(spec_dir, active, request)
+            else:
+                modify_session.begin(spec_dir)
+                if args.stdin_flag:
+                    from meta_helper import save_modify_request
 
-                save_modify_request(spec_dir)
+                    save_modify_request(spec_dir)
     except KeyboardInterrupt:
         if not args.stdin_flag:
             raise
         sys.exit("Modify request save interrupted. Check the spec state before starting again.")
     except (OSError, RuntimeError, ValueError) as exc:
         sys.exit(str(exc))
+
+
+def _prepare_staged_modify(spec_dir, active, request):
+    from config import get_project_context
+    from modify_stage import materialize, read_bundle_metadata, read_staged_meta, verify_baseline
+
+    phase = active.get("phase")
+    owner = active["owner"]
+    if phase == "selected":
+        repository = bound_repository_worktree(
+            read_bundle_metadata(spec_dir), get_project_context(),
+        )
+        oid = pin_repository_head(repository) if repository else None
+        active = update_session(
+            spec_dir, owner, phase="stage-copy", staged=True, baseline_repository_oid=oid,
+        )
+        phase = "stage-copy"
+    if not active.get("staged") or phase not in (
+        "stage-copy", "stage-ready", "stage-request-saving", "editing",
+    ):
+        raise ValueError(f"{spec_dir}: cannot prepare staged modify in phase {phase}")
+    if phase == "stage-copy":
+        _, files = materialize(spec_dir, active)
+        active = update_session(spec_dir, owner, phase="stage-ready", baseline_files=files)
+        phase = "stage-ready"
+    baseline, candidate = verify_baseline(spec_dir, active)
+    meta = read_staged_meta(candidate)
+    if phase == "stage-ready":
+        if request is None:
+            update_session(spec_dir, owner, phase="editing", pre_action="not_needed")
+        else:
+            active = _run_staged_pre_action(spec_dir, active, meta, request)
+            phase = "stage-request-saving"
+            meta = read_staged_meta(candidate)
+    if phase == "stage-request-saving":
+        from meta_helper import write_modify_request
+
+        if request is None or _request_digest(request) != active.get("request_digest"):
+            raise ValueError(f"{candidate / META_FILE}: retry with the original staged request")
+        recorded = _staged_request(baseline, meta)
+        if recorded is None:
+            write_modify_request(meta, request, candidate)
+        elif not isinstance(recorded, dict) or recorded.get("text") != request:
+            raise ValueError(f"{candidate / META_FILE}: request differs from staged preparation")
+        update_session(spec_dir, owner, phase="editing")
+    elif request:
+        recorded = _staged_request(baseline, meta)
+        if not isinstance(recorded, dict) or recorded.get("text") != request:
+            raise ValueError(f"{candidate / META_FILE}: request differs from staged preparation")
+    main = manifest_entries(meta.artifacts)[0]
+    print(json.dumps({"staging_path": str(candidate), "main_path": main.path}))
+
+
+def _request_digest(request):
+    import hashlib
+
+    return hashlib.sha256(request.encode("utf-8")).hexdigest()
+
+
+def _staged_request(baseline, meta):
+    from modify_stage import read_staged_meta
+
+    previous = read_staged_meta(baseline).prompts
+    index = len(previous) if isinstance(previous, list) else 0
+    prompts = meta.prompts if isinstance(meta.prompts, list) else []
+    return prompts[index] if index < len(prompts) else None
+
+
+def _run_staged_pre_action(spec_dir, active, meta, request):
+    from meta_helper import run_metadata_pre_action
+
+    owner = active["owner"]
+    started = False
+
+    def before_execute():
+        nonlocal started
+        update_session(
+            spec_dir, owner, phase="stage-request-running", pre_action="started",
+            request_digest=_request_digest(request),
+        )
+        started = True
+
+    try:
+        ran = run_metadata_pre_action(spec_dir, meta, "modify", before_execute=before_execute)
+    except (Exception, SystemExit):
+        if started:
+            update_session(spec_dir, owner, pre_action="failed")
+        raise
+    return update_session(
+        spec_dir, owner, phase="stage-request-saving",
+        pre_action="succeeded" if ran else "not_needed", request_digest=_request_digest(request),
+    )
 
 
 def validate_create_name(name: str, description: str) -> dict:
@@ -239,13 +417,18 @@ def create_spec(spec, specs_dir, auto_prefix=True):
 
 
 def is_incomplete_spec_dir(spec_dir: Path) -> bool:
-    """True when a directory exists but has no ``spec.md`` yet.
+    """True when a directory exists but has no main document yet.
 
     Prefer :func:`is_incomplete_spec_stub` before deleting; this helper only
-    answers whether ``spec.md`` is missing.
+    answers whether the main document is missing.
     """
     path = Path(spec_dir)
-    return path.is_dir() and not (path / "spec.md").is_file()
+    if not path.is_dir():
+        return False
+    meta = load_meta(path)
+    main = manifest_entries(meta.artifacts if meta else [])[0]
+    main_path = path / main.path
+    return not (main_path.exists() or main_path.is_symlink())
 
 
 def is_incomplete_spec_stub(
@@ -255,11 +438,11 @@ def is_incomplete_spec_stub(
     """True for a prepare-spec stub that is safe to discard.
 
     Requires a dated spec directory name, no ``spec.md``, and either an empty
-    directory or only stub allowlist files with ``meta.json`` present. When
+    directory or only stub allowlist files with prepare-stage metadata. When
     ``specs_dir`` is set, the path must be a direct child of that directory.
     """
     path = Path(spec_dir)
-    if path.is_symlink() or not path.is_dir() or (path / "spec.md").is_file():
+    if path.is_symlink() or not is_incomplete_spec_dir(path):
         return False
     if not SPEC_NAME_PATTERN.match(path.name):
         return False
@@ -273,8 +456,13 @@ def is_incomplete_spec_stub(
         return True
     from debug_log import spec_logs_only
 
-    meta = path / "meta.json"
-    return meta.is_file() and not meta.is_symlink() and spec_logs_only(
+    meta_path = path / "meta.json"
+    if not meta_path.is_file() or meta_path.is_symlink():
+        return False
+    meta = load_meta(path)
+    if meta is None or meta.version != 1 or manifest_entries(meta.artifacts) != (DEFAULT_MAIN,):
+        return False
+    return spec_logs_only(
         [entry for entry in entries if entry.name != "meta.json"],
     )
 
@@ -294,9 +482,14 @@ def discard_incomplete_spec(
         return False
     if not path.is_dir():
         raise ValueError(f"Not a spec directory: {path}")
-    if (path / "spec.md").is_file():
+    with guard_spec(path, write=True):
+        return _discard_stub(path, specs_dir)
+
+
+def _discard_stub(path, specs_dir):
+    if not is_incomplete_spec_dir(path):
         raise ValueError(
-            f"Refusing to discard '{path.name}': spec.md already exists"
+            f"Refusing to discard '{path.name}': main document already exists"
         )
     if not is_incomplete_spec_stub(path, specs_dir=specs_dir):
         raise ValueError(
@@ -310,6 +503,9 @@ def discard_incomplete_spec(
 
 def _write_meta(spec_dir, ctx, prompt, timestamp, description="", *, task_mode=SOFTWARE):
     """Write meta.json into spec_dir with project context and prompt."""
+    multi_spec = ctx.config.get("multi_spec", False)
+    if not isinstance(multi_spec, bool):
+        raise ValueError("[spex].multi_spec must be a boolean")
     workdir = str(ctx.top_workdir) if ctx.in_git_workdir() else ""
     main_worktree = str(ctx.main_worktree) if ctx.main_worktree else workdir
     meta = SpecMeta(
@@ -325,9 +521,13 @@ def _write_meta(spec_dir, ctx, prompt, timestamp, description="", *, task_mode=S
         description=wrap_text(description) if description else "",
         use_git_worktree=bool(ctx.config.get("use_git_worktree", False)),
         task_mode=task_mode,
+        artifacts=[asdict(DEFAULT_MAIN)],
+        multi_spec=multi_spec,
+        format=DESIGN_FORMAT if multi_spec else None,
     )
     meta_path = Path(spec_dir) / "meta.json"
     atomic_write_json(meta_path, meta.to_dict())
+    return meta
 
 
 def list_working_tree_dirty_paths(
@@ -501,7 +701,7 @@ def _prepare_spec(args, log_route=None):
     try:
         ctx = cfg.get_project_context()
         timestamp = local_iso_timestamp()
-        _write_meta(
+        meta = _write_meta(
             spec_dir, ctx, prompt, timestamp, validated["description"],
             task_mode=args.mode,
         )
@@ -535,6 +735,7 @@ def _prepare_spec(args, log_route=None):
             "spec_template": prompt_mod.render_prompt("spec-template", spec_name),
             "spec_prompt": spec_prompt,
             "task_mode": args.mode,
+            "multi_spec": meta.multi_spec,
         }
         rendered = json.dumps(result, indent=2)
         with log_route.handoff(spec_dir) if log_route is not None else nullcontext():
@@ -595,20 +796,6 @@ def _git_diagnostic(exc):
     return str(exc)
 
 
-def _description_git_env() -> dict[str, str]:
-    # Match Git's repository-local environment, plus ref namespace and
-    # discovery controls. Keep ordinary environment and user Git config.
-    overrides = {
-        "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_CEILING_DIRECTORIES",
-        "GIT_COMMON_DIR", "GIT_CONFIG", "GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS",
-        "GIT_DIR", "GIT_DISCOVERY_ACROSS_FILESYSTEM", "GIT_GRAFT_FILE",
-        "GIT_IMPLICIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_NAMESPACE",
-        "GIT_NO_REPLACE_OBJECTS", "GIT_OBJECT_DIRECTORY", "GIT_PREFIX",
-        "GIT_REPLACE_REF_BASE", "GIT_SHALLOW_FILE", "GIT_WORK_TREE",
-    }
-    return {name: value for name, value in os.environ.items() if name not in overrides}
-
-
 def _description_worktree(meta: SpecMeta, env: dict[str, str]) -> Path:
     errors = []
     for recorded in dict.fromkeys((meta.main_worktree, meta.workdir)):
@@ -634,7 +821,7 @@ def _description_worktree(meta: SpecMeta, env: dict[str, str]) -> Path:
 def _restore_branch_description(worktree, branch, value):
     from branch import get_branch_description, set_branch_description, unset_branch_description
 
-    env = _description_git_env()
+    env = bound_git_environment()
     cwd = _description_worktree(SpecMeta(workdir=worktree), env)
     try:
         if get_branch_description(branch, cwd, env=env) != value:
@@ -657,7 +844,7 @@ def _sync_modified_description(
     )
 
     branch = meta.spex_branch
-    env = _description_git_env()
+    env = bound_git_environment()
     cwd = _description_worktree(meta, env) if branch else None
     changed_git = False
     try:
@@ -693,17 +880,86 @@ def _sync_modified_description(
         raise
 
 
-def _do_post_action(args, *, spec_dir=None, before_notify=None):
+def _do_register_artifacts(args):
+    spec_dir = resolve_spec_dir(args.name)
+    with guard_spec_command(spec_dir, write=True):
+        _register_artifacts(spec_dir)
+
+
+def _read_manifest():
+    payload = json.load(sys.stdin)
+    manifest = payload.get("artifacts") if isinstance(payload, dict) else None
+    if not isinstance(manifest, list) or not manifest or any(
+        not isinstance(entry, dict) or not {"path", "role", "kind", "format"} <= entry.keys()
+        for entry in manifest
+    ):
+        raise ValueError("Expected a complete artifacts array with path, role, kind, and format")
+    return manifest
+
+
+def _do_stage_artifacts(args):
+    from modify_stage import editing_directory, replace_manifest
+
+    spec_dir = _modify_spec_dir(args.name)
+    with guard_spec_command(spec_dir, write=True) as active:
+        candidate = editing_directory(spec_dir, active, write=True)
+        if candidate == spec_dir:
+            sys.exit("stage-artifacts requires an owned staged modification")
+        try:
+            replace_manifest(candidate, _read_manifest())
+        except (OSError, ValueError) as exc:
+            sys.exit(str(exc))
+
+
+def _register_artifacts(spec_dir):
+    from artifact_links import validate_document_links
+    from config import get_project_context
+
+    meta_path = spec_dir / META_FILE
+    try:
+        for name in (TODO_FILE, TODO_LOCK):
+            path = spec_dir / name
+            if path.exists() or path.is_symlink():
+                raise ValueError(f"{path}: register artifacts before planning tasks; use modify")
+        if spec_dir.is_symlink() or meta_path.is_symlink() or not meta_path.is_file():
+            raise ValueError(f"Expected regular spec metadata at {meta_path}")
+        data = json.loads(meta_path.read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            raise ValueError(f"{meta_path}: expected a metadata object")
+        multi_spec = data.get("multi_spec", False)
+        if not isinstance(multi_spec, bool):
+            raise ValueError(f"{meta_path}: multi_spec must be a boolean")
+        ctx = get_project_context()
+        if not ctx.is_related_to(data):
+            raise ValueError(f"Spec {spec_dir.name!r} is bound to a different Git checkout")
+        artifacts = resolve_artifacts(spec_dir, _read_manifest())
+        if not multi_spec and artifacts != (DEFAULT_MAIN,):
+            raise ValueError("multi_spec=false allows only the default spec.md main document")
+        validate_artifact_layout(spec_dir, artifacts, data.get("format"))
+        worktree = ctx.top_workdir if data.get("workdir") else None
+        validate_document_links(spec_dir, artifacts, worktree=worktree)
+        atomic_write_json(meta_path, {**data, "artifacts": [asdict(item) for item in artifacts]})
+    except (OSError, ValueError) as exc:
+        sys.exit(str(exc))
+
+
+def _do_post_action(args, *, spec_dir=None, before_notify=None, validate_references=False):
+    spec_dir = spec_dir or resolve_spec_dir(args.name)
+    with guard_spec_command(spec_dir, write=True):
+        _post_action(
+            args, spec_dir, before_notify=before_notify, validate_references=validate_references,
+        )
+
+
+def _post_action(
+    args, spec_dir, *, validate_references, before_notify=None, before_execute=None,
+    sync_description=True,
+):
     """Validate todo.json and trigger post-action hook."""
-    from common import (
-        SpecMeta,
-        load_meta,
-        parse_front_matter_description,
-    )
+    from common import parse_front_matter_description
     from config import get_project_context
     from todo_helper import validate_todo
 
-    spec_dir = spec_dir or resolve_spec_dir(args.name)
     json_path = spec_dir / "todo.json"
 
     if not json_path.is_file():
@@ -713,14 +969,27 @@ def _do_post_action(args, *, spec_dir=None, before_notify=None):
     data = validate_todo(json_path, allow_empty=False)
     logger.info(f"OK: {len(data)} step(s) validated.")
 
-    # Update description from spec.md front-matter
-    spec_path = spec_dir / "spec.md"
-    if spec_path.is_file():
-        spec_content = spec_path.read_text(encoding="utf-8")
+    # Synchronize the main document's description.
+    meta_data = load_meta(spec_dir)
+    try:
+        if validate_references:
+            from artifact_context import validate_task_references
+
+            validate_task_references(spec_dir, meta_data.artifacts if meta_data else [], data)
+            if meta_data and meta_data.format is not None:
+                from artifact_links import validate_document_links
+
+                artifacts = resolve_artifacts(spec_dir, meta_data.artifacts)
+                validate_artifact_layout(spec_dir, artifacts, meta_data.format)
+                worktree = bound_repository_worktree(meta_data.to_dict(), get_project_context())
+                validate_document_links(spec_dir, artifacts, worktree=worktree)
+        spec_content = read_main_artifact(spec_dir, meta_data.artifacts if meta_data else [])
+    except ArtifactError as exc:
+        sys.exit(str(exc))
+    if sync_description and spec_content is not None:
         desc = parse_front_matter_description(spec_content)
         if desc:
             meta_path = spec_dir / "meta.json"
-            meta_data = load_meta(spec_dir)
             description = wrap_text(desc)
             if args.event_type == "modify":
                 if meta_data is None:
@@ -764,12 +1033,16 @@ def _do_post_action(args, *, spec_dir=None, before_notify=None):
 
     if before_notify is not None and not before_notify(data):
         return
+    options = {}
+    if before_execute is not None:
+        options = {"before_execute": before_execute, "require_success": True}
     try:
         hooks.run_post_action(
             args.event_type,
             {"spex_branch": spex_branch, "done": done, "undone": undone},
             workdir or None,
             spec_name,
+            **options,
         )
     except Exception as exc:
         if before_notify is None:
@@ -784,7 +1057,7 @@ def cli_post_action(argv=None):
     _do_post_action(args)
 
 
-def _commit_finalized_todo(spec_name, todo_path, backup_path, *, modify=False):
+def _commit_finalized_todo(spec_name, todo_path, backup_path, *, modify=False, session=None):
     """Commit the todo transaction with a commit-only recovery diagnostic."""
     import todo_helper
 
@@ -801,13 +1074,178 @@ def _commit_finalized_todo(spec_name, todo_path, backup_path, *, modify=False):
                 continue
             if modify:
                 logger.error("Todo transaction backup: %s", backup_path)
-            logger.error(
-                "Recovery command: spex todo-helper transaction commit %s",
-                shlex.quote(spec_name),
-            )
+            if session:
+                recovery = "resume-modify" if session.get("staged") else "finalize-modify"
+                logger.error(
+                    "Recovery command with the same SPEX_SPEC_SESSION: "
+                    "spex create-helper %s %s",
+                    recovery, shlex.quote(spec_name),
+                )
+            else:
+                logger.error(
+                    "Recovery command: spex todo-helper transaction commit %s",
+                    shlex.quote(spec_name),
+                )
             if modify:
                 sys.exit(3)
             raise
+
+
+def capture_branch_description(plan):
+    """Capture the prepublication Git branch description for rollback."""
+    from branch import get_branch_description, has_local_branch
+
+    meta = SpecMeta.from_dict(plan.metadata)
+    if not plan.frontmatter_description or not meta.spex_branch:
+        return None
+    env = bound_git_environment()
+    worktree = _description_worktree(meta, env)
+    if not has_local_branch(meta.spex_branch, worktree, env=env):
+        return None
+    return {
+        "worktree": str(worktree), "branch": meta.spex_branch,
+        "before": get_branch_description(meta.spex_branch, worktree, env=env),
+        "after": plan.metadata["description"],
+    }
+
+
+def sync_staged_branch_description(spec_dir, state, *, restore=False):
+    """Sync only the branch recorded in the durable publication intent."""
+    from branch import (
+        get_branch_description,
+        has_local_branch,
+        set_branch_description,
+        unset_branch_description,
+    )
+
+    if state is None:
+        return
+    meta = load_meta(spec_dir)
+    env = bound_git_environment()
+    worktree = _description_worktree(meta, env)
+    branch = state["branch"]
+    if (str(worktree) != state["worktree"] or meta.spex_branch != branch
+            or not has_local_branch(branch, worktree, env=env)):
+        raise ValueError(f"{spec_dir}: staged description branch changed: {branch}")
+    previous = get_branch_description(branch, worktree, env=env)
+    if previous not in (state["before"], state["after"]):
+        raise ValueError(f"{spec_dir}: branch description changed outside the modification")
+    desired = state["before" if restore else "after"]
+    if previous != desired:
+        if desired is None:
+            unset_branch_description(branch, worktree, env=env)
+        else:
+            set_branch_description(branch, desired, worktree, env=env)
+        if get_branch_description(branch, worktree, env=env) != desired:
+            raise ValueError(f"{spec_dir}: could not verify the branch description")
+
+
+def _resume_modify(spec_dir, args, active):
+    phase = active["phase"]
+    owner = active["owner"]
+    if phase == "stage-request-running":
+        from modify_stage import verify_baseline
+
+        if active.get("pre_action") not in ("started", "failed"):
+            raise ValueError("invalid pre-action state for interrupted request")
+        if not args.confirm_hook_succeeded:
+            raise ValueError(
+                "pre-action may have external side effects; verify its outcome before "
+                "using resume-modify --confirm-hook-succeeded with --stdin",
+            )
+        request = sys.stdin.read() if args.stdin_flag else None
+        if request is None or _request_digest(request) != active.get("request_digest"):
+            raise ValueError("supply the original request using --stdin")
+        verify_baseline(spec_dir, active)
+        active = update_session(
+            spec_dir, owner, phase="stage-request-saving", pre_action="succeeded",
+        )
+        _prepare_staged_modify(spec_dir, active, request)
+    elif phase in ("selected", "stage-copy", "stage-ready", "stage-request-saving", "editing"):
+        if args.confirm_hook_succeeded:
+            raise ValueError(f"no pre-action or post-action to confirm during {phase}")
+        if args.stdin_flag or phase == "editing":
+            request = sys.stdin.read() if args.stdin_flag else None
+            _prepare_staged_modify(spec_dir, active, request)
+        else:
+            print(json.dumps({"phase": phase}))
+    elif phase in ("publishing", "publish-hook", "publish-commit", "published"):
+        if args.stdin_flag:
+            raise ValueError(f"unexpected request input during {phase}")
+        if args.confirm_hook_succeeded:
+            raise ValueError(f"no pre-action to confirm during {phase}")
+        _finalize_staged(spec_dir, args, active, recover=True)
+    else:
+        raise ValueError(f"cannot resume during {phase}; use rollback-modify")
+
+
+def _recover_modify(args, *, rollback=False):
+    import modify_session
+    from modify_publish import rollback as rollback_publication
+    from spec_session import SESSION_FILE
+
+    spec_dir = _modify_spec_dir(args.name)
+    with guard_spec_command(spec_dir, write=True, allow_finished=True) as active:
+        pending = spec_dir / modify_session.PENDING_NAME
+        if rollback and (pending.exists() or pending.is_symlink()) and (
+            not active or active["kind"] == "modify" and not active.get("staged")
+        ):
+            try:
+                modify_session.rollback(spec_dir, _restore_branch_description)
+                if active:
+                    finish_session(spec_dir, active["owner"])
+            except (OSError, ValueError) as exc:
+                sys.exit(str(exc))
+            return
+        if active is None:
+            print(json.dumps({"already_clean": True}))
+            return
+        if active["kind"] != "modify" or (
+            not active.get("staged") and active["phase"] not in ("selected", "rolled-back")
+        ):
+            sys.exit(f"{spec_dir}: expected an owned staged modification")
+        try:
+            if rollback:
+                rollback_publication(
+                    spec_dir, active,
+                    restore_branch=lambda path, state: sync_staged_branch_description(
+                        path, state, restore=True,
+                    ),
+                )
+            else:
+                _resume_modify(spec_dir, args, active)
+        except (OSError, RuntimeError, ValueError, subprocess.CalledProcessError) as exc:
+            sys.exit(f"{spec_dir / SESSION_FILE}: {exc}")
+
+
+def _finalize_staged(spec_dir, args, active, *, recover=False):
+    from modify_publish import publish, rollback
+    from publication_bindings import PendingReviewDesignError
+
+    args.event_type = "modify"
+
+    def run_hook(session, before_execute):
+        _post_action(
+            args, spec_dir, validate_references=False,
+            before_execute=before_execute, sync_description=False,
+        )
+
+    def commit_todo(todo_path, backup_path, session):
+        _commit_finalized_todo(args.name, todo_path, backup_path, modify=True, session=session)
+
+    try:
+        publish(
+            spec_dir, active, capture_branch=capture_branch_description,
+            sync_branch=sync_staged_branch_description,
+            run_post_action=run_hook, commit_todo=commit_todo,
+        )
+    except PendingReviewDesignError as exc:
+        rollback(spec_dir, active, restore_branch=sync_staged_branch_description)
+        sys.exit(str(exc))
+    except (OSError, RuntimeError, ValueError, subprocess.CalledProcessError) as exc:
+        if recover:
+            raise
+        sys.exit(str(exc))
 
 
 def _do_finalize(args, *, modify=False):
@@ -817,7 +1255,19 @@ def _do_finalize(args, *, modify=False):
 
     spec_dir = resolve_spec_dir(args.name)
     try:
-        with published_revision.publication_lock(spec_dir):
+        with published_revision.publication_lock(spec_dir) as active:
+            if active:
+                if active.get("staged"):
+                    if not modify or active["kind"] != "modify":
+                        sys.exit(f"{spec_dir}: expected finalize-modify for the staged candidate")
+                    _finalize_staged(spec_dir, args, active)
+                    return
+                phase = active.get("phase")
+                if (
+                    not modify or active["kind"] != "modify"
+                    or phase not in ("editing", "committing")
+                ):
+                    sys.exit(f"{spec_dir}: cannot finalize during {active['kind']} phase {phase}")
             try:
                 if modify:
                     published_revision.guard_create(spec_dir)
@@ -825,7 +1275,7 @@ def _do_finalize(args, *, modify=False):
                     guard_modify(spec_dir)
             except ValueError as exc:
                 sys.exit(str(exc))
-            _finalize(args, spec_dir, modify=modify)
+            _finalize(spec_dir, args, modify=modify, session=active)
     except published_revision.PublicationBusyError as exc:
         sys.exit(str(exc))
     except (OSError, ValueError) as exc:
@@ -834,7 +1284,7 @@ def _do_finalize(args, *, modify=False):
         sys.exit(str(exc))
 
 
-def _finalize(args, spec_dir, *, modify):
+def _finalize(spec_dir, args, *, modify, session):
     import modify_session
     import published_revision
     from config import load_config
@@ -860,9 +1310,16 @@ def _finalize(args, spec_dir, *, modify):
         def before_notify(data):
             return prepare(spec_dir, data, has_transaction, save_versions=save_versions)
 
-        _do_post_action(args, spec_dir=spec_dir, before_notify=before_notify)
+        _do_post_action(
+            args, spec_dir=spec_dir, before_notify=before_notify,
+            validate_references=not modify,
+        )
+    if session and session["phase"] != "committing":
+        update_session(spec_dir, session["owner"], phase="committing")
     if has_transaction or pending.exists() or pending.is_symlink():
-        _commit_finalized_todo(args.name, todo_path, backup_path, modify=modify)
+        _commit_finalized_todo(args.name, todo_path, backup_path, modify=modify, session=session)
+    if session:
+        finish_session(spec_dir, session["owner"])
 
 
 def cli_finalize(argv=None):
@@ -933,10 +1390,20 @@ def _build_parser():
         ),
         help="Discard an incomplete (no spec.md) spec directory",
     )
+
     p_discard.add_argument(
         "--name", required=True,
         help="Spec name or path fragment to resolve under specs/",
     )
+
+    p_register = subs.add_parser("register-artifacts", help="Validate and replace the manifest")
+    p_register.add_argument("name", type=nonempty_spec_name, metavar="<spec-name>")
+    p_register.add_argument(
+        "--stdin", action="store_true", required=True, help="Read JSON manifest",
+    )
+    p_stage = subs.add_parser("stage-artifacts", help="Replace the owned candidate manifest")
+    p_stage.add_argument("name", type=nonempty_spec_name, metavar="<spec-name>")
+    p_stage.add_argument("--stdin", action="store_true", required=True, help="Read JSON manifest")
 
     p_post = subs.add_parser(
         "post-action",
@@ -976,7 +1443,24 @@ def _build_parser():
         "--stdin", action="store_true", dest="stdin_flag",
         help="Run pre-action and save the modification request from stdin",
     )
-    rollback = subs.add_parser("rollback-modify", help="Restore an unpublished modification")
+    snapshot.add_argument("--staged", action="store_true", help="Prepare an isolated candidate")
+    for action, help_text in (
+        ("start-modify", "Acquire ownership before reading a modification baseline"),
+        ("cancel-modify", "Release ownership before preparing a modification"),
+    ):
+        subs.add_parser(action, help=help_text).add_argument(
+            "name", type=nonempty_spec_name, metavar="<spec-name>",
+        )
+    resume = subs.add_parser("resume-modify", help="Resume an owned staged modification")
+    resume.add_argument("name", type=nonempty_spec_name, metavar="<spec-name>")
+    resume.add_argument(
+        "--stdin", action="store_true", dest="stdin_flag", help="Read original request",
+    )
+    resume.add_argument(
+        "--confirm-hook-succeeded", action="store_true",
+        help="Record an independently verified pre-action or post-action success",
+    )
+    rollback = subs.add_parser("rollback-modify", help="Restore an owned unpublished baseline")
     rollback.add_argument("name", type=nonempty_spec_name, metavar="<spec-name>")
 
     return parser
@@ -1002,11 +1486,21 @@ def main(argv=None, *, log_route=None):
         _do_prepare_spec(args, log_route)
     elif args.subcmd == "discard-incomplete":
         _do_discard_incomplete(args)
+    elif args.subcmd == "register-artifacts":
+        _do_register_artifacts(args)
+    elif args.subcmd == "stage-artifacts":
+        _do_stage_artifacts(args)
     elif args.subcmd == "post-action":
         _do_post_action(args)
     elif args.subcmd == "finalize":
         _do_finalize(args)
     elif args.subcmd == "finalize-modify":
         _do_finalize(args, modify=True)
-    elif args.subcmd in ("begin-modify", "rollback-modify"):
+    elif args.subcmd == "begin-modify":
         _do_modify_session(args)
+    elif args.subcmd == "start-modify":
+        _start_modify(args)
+    elif args.subcmd == "cancel-modify":
+        _cancel_modify(args)
+    elif args.subcmd in ("resume-modify", "rollback-modify"):
+        _recover_modify(args, rollback=args.subcmd == "rollback-modify")

@@ -10,9 +10,9 @@ import shutil
 from contextlib import contextmanager
 
 from common import atomic_write_json
-
-CREATE_PENDING = "create-pending.json"
-BUNDLE_FILES = ("spec.md", "meta.json", "todo.json")
+from modify_stage import bundle_files
+from modify_stage import fingerprint as fingerprint_files
+from spec_artifacts import CREATE_PENDING as CREATE_PENDING
 
 
 class PublicationBusyError(OSError):
@@ -22,17 +22,13 @@ class PublicationBusyError(OSError):
 @contextmanager
 def publication_lock(spec_dir):
     """Exclude competing publication and metadata operations for a spec."""
-    directory_fd = os.open(spec_dir, os.O_RDONLY | os.O_DIRECTORY)
+    from spec_session import SessionError, guard_spec
+
     try:
-        try:
-            fcntl.flock(directory_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError as exc:
-            raise PublicationBusyError(
-                f"Another publication operation is active: {spec_dir}"
-            ) from exc
-        yield
-    finally:
-        os.close(directory_fd)
+        with guard_spec(spec_dir, write=True) as active:
+            yield active
+    except SessionError as exc:
+        raise PublicationBusyError(f"Another publication operation is active: {exc}") from exc
 
 
 def guard_create(spec_dir):
@@ -45,24 +41,15 @@ def guard_create(spec_dir):
         )
 
 
-def _file_digest(path):
-    if path.is_symlink() or not path.is_file():
-        raise ValueError(f"Expected a regular revision file: {path}")
-    return hashlib.sha256(path.read_bytes()).hexdigest()
-
-
 def fingerprint(directory):
     """Return the digests of the specification and its managed assets."""
     if directory.is_symlink() or not directory.is_dir():
         raise ValueError(f"Expected a revision directory: {directory}")
-    result = {name: _file_digest(directory / name) for name in BUNDLE_FILES}
-    assets = directory / "assets"
-    if assets.is_symlink() or (assets.exists() and not assets.is_dir()):
-        raise ValueError(f"Expected a revision assets directory: {assets}")
-    for path in sorted(assets.rglob("*")):
-        if path.is_symlink() or not path.is_dir():
-            result[path.relative_to(directory).as_posix()] = _file_digest(path)
-    return result
+    try:
+        files = bundle_files(directory, allow_legacy_reserved_assets=True)
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"Revision metadata does not match JSON: {directory}") from exc
+    return fingerprint_files(directory, files)
 
 
 def revision_path(spec_dir, version):
