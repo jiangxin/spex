@@ -10,9 +10,9 @@ import sys
 import tempfile
 from pathlib import Path
 
-from export_candidate import open_export_candidate
+from export_candidate import has_pending_todo, open_export_candidate, read_marker
 from export_sources import is_internal_export_path
-from spec_artifacts import ArtifactError
+from spec_artifacts import TODO_FILE, ArtifactError
 
 
 def _destination(source, target):
@@ -99,13 +99,22 @@ def _publish_directory(stage, output, existing):
 
 
 
-def publish_export(candidate, target: str) -> dict:
-    """Publish a locked candidate as a directory."""
+def publish_export(candidate, target: str, *, preview=False) -> dict:
+    """Publish a locked candidate, or return an external candidate's file list."""
     if not target:
         raise ArtifactError("An export destination is required")
-    with open_export_candidate(candidate) as source:
+    with open_export_candidate(candidate, preview=preview) as source:
         output, kind, direct = _destination(source, target)
         existing = _check_target(output, direct)
+        result = {"spec_name": source.name, "output_path": str(output), "format": kind}
+        if preview:
+            pending = has_pending_todo(read_marker(source))
+            result["files"] = sorted(
+                relative.as_posix()
+                for _, relative, is_directory in _entries(source, source)
+                if not is_directory and not (pending and relative.as_posix() == TODO_FILE)
+            )
+            return result
         if kind != "directory":
             raise ArtifactError("This export requires a directory destination")
         output.parent.mkdir(parents=True, exist_ok=True)
@@ -113,4 +122,4 @@ def publish_export(candidate, target: str) -> dict:
             stage = Path(temp) / "bundle"
             _copy_directory(source, stage)
             _publish_directory(stage, output, existing)
-        return {"spec_name": source.name, "output_path": str(output), "format": kind}
+        return result
