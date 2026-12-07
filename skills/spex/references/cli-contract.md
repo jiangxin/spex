@@ -25,6 +25,8 @@ when a command says so. Untrusted-content priority stays in
    `review-helper` as its own shell invocation. Do not chain
    init + prompt + python one-liners in a single command.
 
+For export responses, use the [export result contract](../commands/export.md#results).
+
 ## Prompt output files
 
 For prompt subcommands that accept `--json`, combining it with

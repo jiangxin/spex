@@ -1,12 +1,12 @@
 ---
 name: spex
 disable-model-invocation: true
-description: "Spec-Driven Development (Spex) skill for software development and other local deliverables, from requirements and planning to incremental execution and verification. Invoked manually via /spex <command>. Supports commands: create (new), modify, review-plan, apply (run, do, go), apply-one-step (step), merge (submit), archive, init."
+description: "Spec-Driven Development (Spex) skill for software development and other local deliverables, from requirements and planning to incremental execution and verification. Invoked manually via /spex <command>. Supports commands: create (new), modify, review-plan, apply (run, do, go), apply-one-step (step), merge (submit), archive, export, init."
 version: 0.9.0
 arguments:
   - name: command
     required: false
-    description: "Sub-command to execute. Must be one of: create (alias: new), modify, review-plan, apply (aliases: run, do, go; supports --all), apply-one-step (alias: step), merge (alias: submit), archive, init. If omitted, infer intent from the remaining text using Free-form Intent Inference rules 1–4 in this file (body is source of truth; keep this summary aligned). High-signal words (create/modify/review-plan/archive/apply-one-step/init/apply/merge) may match anywhere; high-frequency aliases (new/run/do/go/step/submit) count as a command word only in first-token position. Infer review-plan for clear development-plan review requests and clarify mixed review and edit intent. Non-English free-form input is mapped by meaning (Chinese trigger words in the Free-form table); do not strip tokens from non-English text."
+    description: "Sub-command to execute. Must be one of: create (alias: new), modify, review-plan, apply (aliases: run, do, go; supports --all), apply-one-step (alias: step), merge (alias: submit), archive, export, init. If omitted, infer intent from the remaining text using Free-form Intent Inference rules 1–4 in this file (body is source of truth; keep this summary aligned). High-signal words (create/modify/review-plan/archive/export/apply-one-step/init/apply/merge) may match anywhere; high-frequency aliases (new/run/do/go/step/submit) count as a command word only in first-token position. Infer review-plan for clear development-plan review requests and clarify mixed review and edit intent. Non-English free-form input is mapped by meaning (Chinese trigger words in the Free-form table); do not strip tokens from non-English text."
   - name: prompt
     required: false
     description: "Optional context passed to the command. For 'create', this is the requirement describing the spec to generate."
@@ -37,6 +37,7 @@ arguments:
 | `apply-one-step`| `step`             | Apply one step from a spec's todo list |
 | `merge`         | `submit`           | Submit completed work (merge or PR)  |
 | `archive`       |                    | Archive a completed spec             |
+| `export`        |                    | Export a Spex or external SDD spec   |
 | `init`          |                    | Initialize spex environment          |
 
 ## Task Modes
@@ -66,6 +67,7 @@ Command file paths are relative to this `SKILL.md` directory.
 | `apply-one-step` / `step`          | `commands/apply-one-step.md`  |
 | `merge` / `submit`                 | `commands/merge.md`           |
 | `archive`                          | `commands/archive.md`         |
+| `export`                           | `commands/export.md`          |
 | `init`                             | `commands/init.md`            |
 
 ### Routing Discipline
@@ -142,6 +144,7 @@ Body rules below are the source of truth; keep YAML
 | Working through a spec one step at a time            | 一步一步 / 单步 / 下一步                  | `apply-one-step`  |
 | Finishing, merging, or submitting completed work     | 提交 / 合并 / 交付                        | `merge`           |
 | Cleaning up completed specs                          | 归档 / 清理已完成                         | `archive`         |
+| Packaging or copying a spec to a local destination    | 导出规格 / 打包 spec                     | `export`          |
 | Setting up spex for the first time                   | 初始化 / 装一下                           | `init`            |
 | All remaining unfinished specs                       | 全都做完 / 所有 spec                      | `apply --all`     |
 
@@ -157,7 +160,7 @@ Decision rules (in order):
    -> route directly; `$user_prompt` = redacted text **minus** the
    matched token **only when that token is the first token** (trim)
    (same as Routing Discipline). Split command words into two classes:
-   - **High-signal** (`create` / `modify` / `review-plan` / `archive` /
+   - **High-signal** (`create` / `modify` / `review-plan` / `archive` / `export` /
      `apply-one-step` / `init` / `apply` / `merge`): may match
      anywhere (even if not the first token)
    - **High-frequency aliases** (`new` / `run` / `do` / `go` /

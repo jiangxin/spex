@@ -12,7 +12,7 @@ import tempfile
 import textwrap
 from argparse import ArgumentTypeError
 from contextlib import nullcontext
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from acceptance import validate_acceptance_evidence
 from cli import ArgumentParser
@@ -41,7 +41,7 @@ _SKIP_COMMIT_VALUES = (
 )
 
 
-def normalize_skip_commit(value=None):
+def normalize_skip_commit(value=None, *, on_error=None):
     """Normalize skip_commit to 'false'|'auto'|'true'.
 
     Missing/None/false/False/"false" → "false".
@@ -55,6 +55,8 @@ def normalize_skip_commit(value=None):
         return _SKIP_COMMIT_TRUE
     if value == _SKIP_COMMIT_AUTO:
         return _SKIP_COMMIT_AUTO
+    if on_error is not None:
+        raise on_error(f"Invalid skip_commit value {value!r}. Expected false, auto, or true.")
     logger.error(
         "Error: invalid skip_commit value %r;"
         " expected false, auto, or true.",
@@ -125,21 +127,45 @@ def validate_todo(todo_path, *, allow_empty=True):
     return data
 
 
-def validate_todo_fields(data):
+def validate_todo_fields(data, *, on_error=None):
     """Validate todo entries independently of their stored IDs."""
+    def fail(message, *args):
+        if on_error is not None:
+            raise on_error(message % args)
+        logger.error(message, *args)
+        sys.exit(1)
+
     for i, item in enumerate(data):
         if not isinstance(item, dict):
-            logger.error("Error: item[%d] is not an object.", i)
-            sys.exit(1)
+            fail("Error: item[%d] is not an object.", i)
         for field in REQUIRED_FIELDS:
             if field not in item:
-                logger.error(
+                fail(
                     "Error: item[%d]: missing required field"
                     " '%s'.", i, field,
                 )
-                sys.exit(1)
         if "skip_commit" in item:
-            normalize_skip_commit(item["skip_commit"])
+            normalize_skip_commit(item["skip_commit"], on_error=on_error)
+
+
+def validate_supplied_todo(content):
+    """Validate exported task bytes without renumbering or exiting on invalid input."""
+    from spec_artifacts import ArtifactError
+
+    try:
+        data = json.loads(content.decode("utf-8"))
+    except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+        raise ArtifactError(f"Expected a UTF-8 JSON task list: {exc}") from exc
+    if not isinstance(data, list) or not data:
+        raise ArtifactError("Expected a non-empty JSON array of tasks.")
+    validate_unique_ids(data, on_error=ArtifactError)
+    validate_todo_fields(data, on_error=ArtifactError)
+    for index, task in enumerate(data):
+        for field in REQUIRED_FIELDS:
+            if not isinstance(task[field], str):
+                raise ArtifactError(f"item[{index}]: '{field}' must be text.")
+        if not task["name"].strip():
+            raise ArtifactError(f"item[{index}]: 'name' must be nonempty.")
 
 
 def cmd_validate(todo_path):
@@ -579,7 +605,7 @@ def _resolve_todo_path(args):
     return resolve_spec_dir(args.name) / "todo.json"
 
 
-_LOCATOR_FLAGS_WITH_VALUE = ("--todo-file",)
+_LOCATOR_FLAGS_WITH_VALUE = ("--todo-file", "--candidate")
 # Subcommand options that take a value. Their next argv token must
 # not be classified as a hoistable locator, even when it looks like
 # a flag (e.g. ``--commit-title --name``).
@@ -627,7 +653,7 @@ def _hoist_locator_flags(argv):
                 remaining.append(arg)
                 i += 1
             continue
-        if arg.startswith("--todo-file="):
+        if arg.partition("=")[0] in _LOCATOR_FLAGS_WITH_VALUE and "=" in arg:
             hoisted.append(arg)
             i += 1
             continue
@@ -783,6 +809,7 @@ def _build_parser():
             " (accepted before or after the subcommand)"
         ),
     )
+    parser.add_argument("--candidate", help="Prepared export path for append and transaction")
 
     subs = parser.add_subparsers(dest="subcmd", title="Subcommands")
 
@@ -1000,7 +1027,7 @@ def _build_parser():
         subparser._root_parser = parser
         subparser.add_argument(
             "name", nargs="?", metavar="<spec-name>",
-            help="Spec name (omit when using --todo-file)",
+            help="Spec name (omit when using --todo-file or --candidate)",
         )
 
     return parser
@@ -1009,10 +1036,13 @@ def _build_parser():
 def _parse_args(parser, argv):
     args = parser.parse(_hoist_locator_flags(argv))
     if args.subcmd:
-        if (args.name is None) == (args.todo_file is None):
-            parser.error("Provide exactly one of <spec-name> or --todo-file.")
-        if args.name == "" or args.todo_file == "":
-            parser.error("<spec-name> and --todo-file must be nonempty when provided.")
+        locators = (args.name, args.todo_file, args.candidate)
+        if sum(locator is not None for locator in locators) != 1:
+            parser.error("Provide exactly one of <spec-name>, --todo-file or --candidate.")
+        if "" in locators:
+            parser.error("The todo locator must be nonempty.")
+        if args.candidate is not None and args.subcmd not in ("transaction", "append"):
+            parser.error("--candidate requires transaction or append.")
     return args
 
 
@@ -1026,6 +1056,10 @@ def main(argv=None):
     if not args.subcmd:
         parser.print_help(sys.stderr)
         sys.exit(0)
+
+    if args.candidate is not None:
+        _run_candidate_subcommand(args)
+        return
 
     todo_path = _resolve_todo_path(args)
     from modify_session import guard_modify
@@ -1057,6 +1091,42 @@ def main(argv=None):
                 logger.error("%s", exc)
                 sys.exit(1)
         _run_subcommand(todo_path, args)
+
+
+def _run_candidate_subcommand(args):
+    from export_candidate import (
+        external_meta,
+        open_planning_candidate,
+        save_digest,
+        todo_digest,
+        validate_external_todo,
+    )
+    from spec_artifacts import TODO_FILE, TODO_LOCK, locate_bundle_file
+    from spec_session import SessionError
+
+    try:
+        with open_planning_candidate(args.candidate, write=True) as directory:
+            todo_path = directory / TODO_FILE
+            action = args.action if args.subcmd == "transaction" else args.subcmd
+            if os.path.lexists(todo_path):
+                locate_bundle_file(directory, PurePosixPath(TODO_FILE))
+            if action == "start":
+                cmd_transaction(todo_path, action, publication_locked=True)
+                save_digest(directory, None)
+                return
+            locate_bundle_file(directory, PurePosixPath(TODO_LOCK))
+            save_digest(directory, None)
+            if action == "append":
+                cmd_append(todo_path, args)
+            elif action == "rollback":
+                cmd_transaction(todo_path, action, publication_locked=True)
+            else:
+                validate_external_todo(directory, external_meta(directory))
+                cmd_transaction(todo_path, action, publication_locked=True)
+                save_digest(directory, todo_digest(directory))
+    except (OSError, ValueError, SessionError) as exc:
+        logger.error("Error: %s", exc)
+        sys.exit(1)
 
 
 def _run_subcommand(todo_path, args):

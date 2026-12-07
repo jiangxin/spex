@@ -3,9 +3,26 @@
 import importlib.util
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
+
+
+@pytest.fixture
+def export_metadata():
+    return {
+        "user_name": "Export Author", "user_email": "author@example.com",
+        "project_name": "export-project", "remote_url": "", "task_mode": "software",
+        "branch": "export-base",
+    }
+
+
+@pytest.fixture
+def export_context(monkeypatch, tmp_path, export_metadata):
+    context = SimpleNamespace(cwd=tmp_path, top_workdir=tmp_path, **export_metadata)
+    monkeypatch.setattr("export_sources.get_project_context", lambda: context)
+    return context
 
 # Add skills/spex/scripts/ to sys.path so tests can import modules directly.
 _scripts_dir = str(Path(__file__).resolve().parent.parent / "skills" / "spex" / "scripts")

@@ -82,6 +82,7 @@ def _reference_content(spec_dir, artifacts, references, source):
 
 def validate_task_references(
     spec_dir: Path, manifest: list, tasks: list[dict], *, skip_completed: bool = False,
+    require_anchors: bool = False,
 ) -> None:
     """Verify every referenced section before a task plan is persisted."""
     artifacts = manifest_entries(manifest)
@@ -89,15 +90,19 @@ def validate_task_references(
         if skip_completed and task.get("completed_at"):
             continue
         source = f"step-{index}/{len(tasks)}"
-        validate_task_reference(spec_dir, artifacts, task, source=source)
+        validate_task_reference(
+            spec_dir, artifacts, task, source=source, require_anchors=require_anchors,
+        )
 
 
-def validate_task_reference(spec_dir, artifacts, task, *, source):
+def validate_task_reference(spec_dir, artifacts, task, *, source, require_anchors=False):
     """Verify one task against the artifacts selected for its execution."""
     details = task.get("details") or ""
     if not isinstance(details, str):
         raise ArtifactError(f"{source}: details must be Markdown text")
     references = task_artifact_references(spec_dir, artifacts, details, source=source)
+    if require_anchors and (not references or any(not fragment for _, fragment, _ in references)):
+        raise ArtifactError(f"{source}: task references must include explicit bundle anchors")
     for _ in _reference_content(spec_dir, artifacts, references, source):
         pass
 

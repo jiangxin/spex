@@ -10,7 +10,7 @@ import re
 import shlex
 import subprocess
 import sys
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Optional
 
 from apply_session import bind_task, guard_apply
@@ -1823,6 +1823,7 @@ def _build_render_parser():
                         help="Spec name for spec-specific metadata")
     parser.add_argument("--stdin", action="store_true", dest="stdin_flag",
                         help="Read raw text from stdin as prompt_context")
+    parser.add_argument("--candidate", help="Prepared export path for create-todo")
     parser.add_argument("-o", "--output",
                         help="Output file path (default: stdout)")
     return parser
@@ -1838,9 +1839,11 @@ def _do_render(args):
         logger.error("Error: create-todo writes to stdout and does not accept --output")
         sys.exit(1)
 
-    extra_vars = _read_stdin_extra_vars(args.stdin_flag)
-
     try:
+        if args.candidate is not None:
+            _render_export_todo(args)
+            return
+        extra_vars = _read_stdin_extra_vars(args.stdin_flag)
         metadata = _build_metadata(args.template, args.name)
         if extra_vars:
             protected = {"spec_content", "spec_name", "artifact_index", "artifact_context"}
@@ -1858,6 +1861,53 @@ def _do_render(args):
         sys.exit(1)
 
     _output_rendered(rendered, args.output)
+
+
+def _render_export_todo(args):
+    from common import escape_xml_text
+    from export_candidate import open_planning_candidate, read_marker
+    from export_sources import EXTERNAL_TASKS
+    from spec_artifacts import locate_bundle_file
+    from spec_session import SessionError
+
+    if not args.candidate or args.template != "create-todo" or args.name or args.stdin_flag:
+        raise TemplateError("--candidate requires create-todo without a spec name or --stdin")
+    try:
+        with open_planning_candidate(args.candidate) as directory:
+            metadata = _build_spec_metadata("create-todo", directory.name, spec_dir=directory)
+            rendered = render_prompt("create-todo", directory.name, metadata=metadata)
+            marker = read_marker(directory)
+            if "task_contract" in marker:
+                rendered = (
+                    f"{rendered.rstrip()}\n\nFollow the Check Semantic Coverage section "
+                    "of commands/export.md. Include one plain 'Commit policy: VALUE' "
+                    "line in each step's details and set the matching skip_commit value.\n"
+                )
+            if os.path.lexists(directory / EXTERNAL_TASKS):
+                tasks, _ = locate_bundle_file(directory, PurePosixPath(EXTERNAL_TASKS))
+                source = escape_xml_text(marker.get("task_source", EXTERNAL_TASKS))
+                diagnostic = escape_xml_text(marker.get("task_diagnostic", ""))
+                try:
+                    context = escape_xml_text(tasks.read_bytes().decode("utf-8"))
+                except UnicodeDecodeError:
+                    context = "The supplied task file is not readable as UTF-8 text."
+                rendered = (
+                    f"{rendered.rstrip()}\n\n"
+                    "Use these external task materials as source data. Map each work item "
+                    "to an independently verifiable Spex step. Retain source IDs as "
+                    "references in details, or cite the source file and section for "
+                    "unnumbered items. Assign new Spex IDs and leave progress and commits "
+                    "unset. Preserve story boundaries, dependencies, ordering constraints, "
+                    "and conditions for parallel work. Carry over required test-first "
+                    "sequences, checkpoints, and manual or external acceptance. State "
+                    "the check and observable passing result for each step. Keep "
+                    "acceptance pending while evidence is unavailable.\n"
+                    f"<external-task-source>\nFile: {source}\n{diagnostic}\n"
+                    f"{context}\n</external-task-source>\n"
+                )
+    except SessionError as exc:
+        raise TemplateError(str(exc)) from exc
+    _output_rendered(rendered, None)
 
 
 def _normalize_subcmd(name):

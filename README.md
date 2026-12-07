@@ -142,6 +142,7 @@ disable-model-invocation: true
 - **`/spex modify [spec-name] [changes]`** — Update an existing spec and adjust its remaining plan as needed.
 
 - **`/spex review-plan [spec-name] [focus]`** — Review the spec and its development plan for gaps in coverage, dependency order, step size, and acceptance criteria. The review is read-only. Run the suggested `/spex modify` command manually to adopt the findings.
+- **`/spex export`** — Export a native Spex bundle or prepare and plan an external SDD spec for export. [Export examples](#spex-export)
 
 - **`/spex apply [spec-name]`** — Begin step-by-step implementation. Creates a local `spex/` branch from `meta.branch` (the project base recorded at create time), not from whatever HEAD you happen to be on. Use `spex list` to monitor progress during development.
 
@@ -248,6 +249,58 @@ spex open [spec-name] --run "ls -la"
 ```
 
 `--run COMMAND` executes `COMMAND` as argv in the spec directory, not via `/bin/sh -c`. Pipelines and `&&` are not implicit; use `sh -c '...'` if you need a shell.
+
+### spex export
+
+Export a native Spex directory, including its existing TODO, with
+`--candidate`. Exports omit internal files such as history, logs, and the
+preparation marker.
+
+```bash
+spex export --candidate .spex/specs/example output
+spex export --candidate .spex/specs/example output/
+spex export --candidate .spex/specs/example output.zip
+spex export --candidate .spex/specs/example --json output.tar.gz
+```
+
+`output` creates `output/example/`. A trailing slash writes directly
+to an empty or nonexistent directory. Archives have one top-level
+directory named after the spec. With `--json`, publication returns
+`spec_name`, `output_path`, and `format`.
+
+Use the skill to prepare and publish an external spec. File paths are
+relative to `--source-dir`.
+
+```text
+/spex export --source-dir ./external --name example --spec requirements.md --document plan.md --task tasks.md --asset images example.zip
+```
+
+For manual use, take `candidate_path` from the preparation JSON. Check
+`task_source` and the preview's `files` list against the requested inputs.
+If `task_status` is `missing` or `invalid`, render the candidate's
+`create-todo` prompt and commit a new task list with `todo-helper` before
+publishing.
+
+```bash
+spex export --prepare --source-dir ./external --name example --spec requirements.md --task-mode software
+# Set candidate_path to the absolute path from the preparation result.
+spex export --candidate "$candidate_path" --preview --json -- example.zip
+# For missing or invalid tasks, follow the task planning step in the export SOP.
+spex export --candidate "$candidate_path" example.zip
+```
+
+Pass `--task-mode software` for code or `--task-mode general` for other
+deliverables. Run preparation from the intended workspace with Git
+`user.name` and `user.email` configured. Spex saves the resolved project name
+and remote URL, using an empty string when no remote is configured.
+The development baseline defaults to the workspace's current branch.
+Pass `--branch <baseline-branch>` to override it or to prepare from detached HEAD.
+
+Use `--document` for Markdown design documents and `--asset` for
+attachments. A valid `--task` file is copied unchanged. The archive
+stores a file named `todo.json` at its root and other valid task files
+under `tasks/`. Missing or invalid tasks are replaced by a generated
+`todo.json`. The `task` field in `meta.json` records the final path.
 
 ### spex archive
 
