@@ -1,0 +1,116 @@
+"""Stage and publish a specification directory or archive."""
+
+from __future__ import annotations
+
+import ctypes
+import os
+import shutil
+import stat
+import sys
+import tempfile
+from pathlib import Path
+
+from export_candidate import open_export_candidate
+from export_sources import is_internal_export_path
+from spec_artifacts import ArtifactError
+
+
+def _destination(source, target):
+    direct = target.endswith("/")
+    path = Path(target).absolute()
+    if direct:
+        output, kind = path, "directory"
+    elif target.endswith(".tar.gz"):
+        output, kind = path, "tar.gz"
+    elif target.endswith(".zip"):
+        output, kind = path, "zip"
+    else:
+        output, kind = path / source.name, "directory"
+    try:
+        output = output.parent.resolve() / output.name
+        resolved = output.resolve()
+    except RuntimeError as exc:
+        raise ArtifactError(f"{output}: cannot resolve export destination: {exc}") from exc
+    if resolved.is_relative_to(source):
+        raise ArtifactError(f"{output}: export destination is inside the source specification")
+    return output, kind, direct
+
+
+def _check_target(output, direct):
+    if not os.path.lexists(output):
+        return None
+    info = output.lstat()
+    if direct and stat.S_ISDIR(info.st_mode) and not any(output.iterdir()):
+        return info
+    raise FileExistsError(f"{output}: export destination already exists")
+
+
+def _entries(source, directory):
+    for path in sorted(directory.iterdir()):
+        relative = path.relative_to(source)
+        if is_internal_export_path(relative):
+            continue
+        mode = path.lstat().st_mode
+        if stat.S_ISDIR(mode):
+            yield path, relative, True
+            yield from _entries(source, path)
+        elif stat.S_ISREG(mode):
+            yield path, relative, False
+        else:
+            raise ArtifactError(f"{path}: expected a regular file or directory")
+
+
+def _copy_directory(source, stage):
+    stage.mkdir()
+    for path, relative, is_directory in _entries(source, source):
+        target = stage / relative
+        if is_directory:
+            target.mkdir()
+        else:
+            shutil.copyfile(path, target)
+
+
+
+def _rename_new_directory(stage, output):
+    # POSIX rename can overwrite an empty directory. Use exclusive rename
+    # on the supported Unix implementations so competing creates are safe.
+    libc = ctypes.CDLL(None, use_errno=True)
+    old, new = os.fsencode(stage), os.fsencode(output)
+    if sys.platform == "darwin":
+        result = libc.renamex_np(old, new, 0x00000004)  # RENAME_EXCL
+    elif sys.platform.startswith("linux") and hasattr(libc, "renameat2"):
+        result = libc.renameat2(-100, old, -100, new, 1)  # AT_FDCWD, RENAME_NOREPLACE
+    else:
+        raise OSError("Exclusive directory publication is unavailable on this platform")
+    if result != 0:
+        error = ctypes.get_errno()
+        raise OSError(error, os.strerror(error), output)
+
+
+def _publish_directory(stage, output, existing):
+    if existing is None:
+        _rename_new_directory(stage, output)
+        return
+    current = _check_target(output, direct=True)
+    if current is None or not os.path.samestat(existing, current):
+        raise FileExistsError(f"{output}: export destination changed during staging")
+    stage.chmod(stat.S_IMODE(current.st_mode))
+    os.replace(stage, output)
+
+
+
+def publish_export(candidate, target: str) -> dict:
+    """Publish a locked candidate as a directory."""
+    if not target:
+        raise ArtifactError("An export destination is required")
+    with open_export_candidate(candidate) as source:
+        output, kind, direct = _destination(source, target)
+        existing = _check_target(output, direct)
+        if kind != "directory":
+            raise ArtifactError("This export requires a directory destination")
+        output.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix=".spex-export-stage-", dir=output.parent) as temp:
+            stage = Path(temp) / "bundle"
+            _copy_directory(source, stage)
+            _publish_directory(stage, output, existing)
+        return {"spec_name": source.name, "output_path": str(output), "format": kind}
