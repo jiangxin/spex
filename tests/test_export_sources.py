@@ -8,6 +8,7 @@ from export_sources import (
     EXPORT_MARKER,
     EXTERNAL_TASKS,
     _check_collisions,
+    _normalize_bundle,
     _parse_fields,
     _read_text,
     _regular_files,
@@ -17,6 +18,33 @@ from export_sources import (
 )
 from spec_artifacts import ArtifactError
 from spec_session import SessionError, start_session
+
+
+def test_normalizes_document_links_and_preserves_assets(tmp_path):
+    root = tmp_path / "input"
+    target = tmp_path / "output"
+    root.mkdir()
+    target.mkdir()
+    main, design, asset = map(PurePosixPath, ("main.md", "details.md", "image.bin"))
+    (root / main).write_text("# Main\n\n[Details](details.md)\n", encoding="utf-8")
+    (root / design).write_text("# Details\n\n![Image](image.bin?size=full)\n", encoding="utf-8")
+    (root / asset).write_bytes(b"\x00\xff")
+    meta = {"format": 1}
+
+    _normalize_bundle(root, target, main, [design], [asset], meta)
+
+    assert [entry["path"] for entry in meta["artifacts"]] == ["spec.md", "design/details.md"]
+    assert 'href=' not in (target / "spec.md").read_text()
+    assert "[Details](design/details.md)" in (target / "spec.md").read_text()
+    assert "![Image](../assets/image.bin?size=full)" in (target / "design/details.md").read_text()
+    assert (target / "assets/image.bin").read_bytes() == b"\x00\xff"
+
+
+def test_rejects_unselected_link_target_during_normalization(tmp_path):
+    main = PurePosixPath("main.md")
+    (tmp_path / main).write_text("# Main\n\n[Other](other.md)\n", encoding="utf-8")
+    with pytest.raises(ArtifactError, match="main.md: unresolved local link 'other.md'"):
+        _normalize_bundle(tmp_path, tmp_path / "output", main, [], [], {"format": 1})
 
 
 @pytest.mark.parametrize("path", ["../outside", "/absolute", "D:drive", "meta.json"])

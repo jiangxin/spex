@@ -6,15 +6,23 @@ import json
 import math
 import os
 import re
+import shutil
 import stat
 import unicodedata
 from collections.abc import Iterable
 from contextlib import contextmanager
+from dataclasses import asdict
 from pathlib import Path, PurePosixPath, PureWindowsPath
+from urllib.parse import quote
 
-from common import SpecMeta
+from artifact_links import is_external_reference, local_reference, validate_document_links
+from artifact_markdown import ensure_markdown_anchor, rewrite_markdown_destinations
+from common import SpecMeta, atomic_write_json
 from spec_artifacts import (
+    ASSETS_DIR,
     CREATE_PENDING,
+    DEFAULT_MAIN,
+    DESIGN_DIR,
     EXECUTIONS_DIR,
     META_FILE,
     MODIFY_PENDING,
@@ -22,6 +30,7 @@ from spec_artifacts import (
     SESSION_FILE,
     TODO_LOCK,
     VERSIONS_DIR,
+    Artifact,
     ArtifactError,
     locate_bundle_file,
     resolve_artifacts,
@@ -170,3 +179,54 @@ def _check_collisions(paths: Iterable[PurePosixPath]) -> None:
             original = entries.setdefault(key, part)
             if original != part or (part != path and part in files):
                 raise ArtifactError(f"Conflicting export paths: {original} and {path}")
+
+
+def _remap_destination(reference: str, source: PurePosixPath, target: PurePosixPath, mapping):
+    if is_external_reference(reference):
+        return None
+    base, hashmark, fragment = reference.partition("#")
+    path, question, query = base.partition("?")
+    try:
+        resolved, _ = local_reference(path, source=source.as_posix())
+        mapped = mapping[resolved]
+    except (KeyError, ValueError) as exc:
+        raise ArtifactError(f"{source}: unresolved local link {reference!r}") from exc
+    suffix = question + query + hashmark + fragment
+    if not path:
+        return suffix
+    return quote(os.path.relpath(mapped, target.parent), safe="/") + suffix
+
+
+def _normalize_bundle(root, directory, main, documents, assets, meta):
+    mapping = {source: PurePosixPath(ASSETS_DIR) / source for source in assets}
+    manifest = [DEFAULT_MAIN]
+    for source in sorted(set(documents) - {main}):
+        target = PurePosixPath(DESIGN_DIR) / source
+        mapping[source] = target
+        manifest.append(Artifact(target.as_posix(), "supporting", "design", "markdown"))
+    mapping[main] = PurePosixPath(DEFAULT_MAIN.path)
+    _check_collisions(mapping.values())
+    for source, target in mapping.items():
+        if is_internal_export_path(target):
+            raise ArtifactError(f"{source}: maps to filtered export path {target}")
+        file = directory / target
+        file.parent.mkdir(parents=True, exist_ok=True)
+        if target.parts[0] == ASSETS_DIR:
+            shutil.copyfile(root / source, file)
+        else:
+            content = _read_text(root, source, {".md"})
+            normalized = rewrite_markdown_destinations(
+                content, lambda link: _remap_destination(link, source, target, mapping),
+            )
+            if source == main and len(manifest) > 1:
+                links = "\n".join(
+                    f"- [Document {index}]({quote(item.path, safe='/')})"
+                    for index, item in enumerate(manifest[1:], 1)
+                )
+                normalized = normalized.rstrip() + f"\n\n## Supporting documents\n\n{links}\n"
+            file.write_text(ensure_markdown_anchor(normalized, target.as_posix()), encoding="utf-8")
+    meta["artifacts"] = [asdict(item) for item in manifest]
+    artifacts = resolve_artifacts(directory, meta["artifacts"])
+    validate_artifact_layout(directory, artifacts, meta["format"])
+    validate_document_links(directory, artifacts)
+    atomic_write_json(directory / META_FILE, meta)
