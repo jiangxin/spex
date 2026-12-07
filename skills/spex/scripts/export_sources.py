@@ -17,7 +17,11 @@ from pathlib import Path, PurePosixPath, PureWindowsPath
 from urllib.parse import quote
 
 from artifact_links import is_external_reference, local_reference, validate_document_links
-from artifact_markdown import anchor_imported_sections, rewrite_markdown_destinations
+from artifact_markdown import (
+    anchor_imported_sections,
+    first_markdown_title,
+    rewrite_markdown_destinations,
+)
 from common import SpecMeta, atomic_write_json, local_iso_timestamp
 from config import get_project_context
 from spec_artifacts import (
@@ -216,6 +220,7 @@ def _normalize_bundle(root, directory, main, documents, assets, meta):
         manifest.append(Artifact(target.as_posix(), "supporting", "design", "markdown"))
     mapping[main] = PurePosixPath(DEFAULT_MAIN.path)
     _check_collisions(mapping.values())
+    document_labels = {}
     for source, target in mapping.items():
         if is_internal_export_path(target):
             raise ArtifactError(f"{source}: maps to filtered export path {target}")
@@ -225,13 +230,16 @@ def _normalize_bundle(root, directory, main, documents, assets, meta):
             shutil.copyfile(root / source, file)
         else:
             content = _read_text(root, source, {".md"})
+            if source != main:
+                label = first_markdown_title(content) or source.as_posix()
+                document_labels[target.as_posix()] = re.sub(r"([\\\[\]])", r"\\\1", label)
             normalized = rewrite_markdown_destinations(
                 content, lambda link: _remap_destination(link, source, target, mapping),
             )
             if source == main and len(manifest) > 1:
                 links = "\n".join(
-                    f"- [Document {index}]({quote(item.path, safe='/')})"
-                    for index, item in enumerate(manifest[1:], 1)
+                    f"- [{document_labels[item.path]}]({quote(item.path, safe='/')})"
+                    for item in manifest[1:]
                 )
                 normalized = normalized.rstrip() + f"\n\n## Supporting documents\n\n{links}\n"
             if source == main and overrides:

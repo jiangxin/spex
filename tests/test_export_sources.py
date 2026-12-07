@@ -77,10 +77,14 @@ def test_rejects_unresolved_links_and_cleans_up(source):
 
 def test_main_links_to_selected_unreferenced_plan(source):
     (source / "docs/spec.md").write_text("# Spec\n", encoding="utf-8")
-    candidate = prepare(source, documents=["docs/plan.md"])
+    (source / "checks.md").write_text(
+        "```md\n# Example\n```\n\n# Acceptance [checks] #\n", encoding="utf-8",
+    )
+    candidate = prepare(source, documents=["docs/plan.md", "checks.md"])
     assert load_meta(candidate).extras["task"] == "todo.json"
     main = (candidate / "spec.md").read_text(encoding="utf-8")
-    assert "](design/docs/plan.md)" in main
+    assert "[docs/plan.md](design/docs/plan.md)" in main
+    assert r"[Acceptance \[checks\]](design/checks.md)" in main
     sections = markdown_sections(main, "spec.md")
     assert "source" in sections
     assert any(

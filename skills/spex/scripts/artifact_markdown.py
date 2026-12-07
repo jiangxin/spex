@@ -235,6 +235,21 @@ def _heading_level(lines: list[str], index: int) -> int:
     return 0
 
 
+def first_markdown_title(text: str) -> str | None:
+    """Return the first visible level-one heading."""
+    original = text.splitlines()
+    visible = _visible_markdown(text)
+    for index, line in enumerate(visible):
+        if _heading_level(visible, index) != 1:
+            continue
+        heading = original[index].strip()
+        if _HEADING.match(line):
+            heading = re.sub(r"[ \t]+#+[ \t]*$", "", heading[1:]).strip()
+        if heading:
+            return heading
+    return None
+
+
 def ensure_markdown_anchor(text: str, source: str) -> str:
     """Give an unanchored imported document a stable task-reference target."""
     if markdown_sections(text, source):
