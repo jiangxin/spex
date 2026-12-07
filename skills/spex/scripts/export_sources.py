@@ -3,9 +3,14 @@
 from __future__ import annotations
 
 import json
+import math
 import os
+import re
+import stat
+import unicodedata
+from collections.abc import Iterable
 from contextlib import contextmanager
-from pathlib import Path, PurePosixPath
+from pathlib import Path, PurePosixPath, PureWindowsPath
 
 from common import SpecMeta
 from spec_artifacts import (
@@ -31,6 +36,13 @@ EXTERNAL_TASKS = ".spex-export-tasks"
 _INTERNAL_ROOTS = frozenset({
     CREATE_PENDING, EXECUTIONS_DIR, MODIFY_PENDING, SESSION_FILE, TODO_LOCK, VERSIONS_DIR,
     EXPORT_MARKER, EXTERNAL_TASKS, "logs", "debug.log", "prompt.log",
+})
+_RESERVED_FIELDS = frozenset({
+    "name", "topic", "description", "task_mode", "version", "artifacts", "multi_spec", "format",
+    "workdir", "main_worktree", "spex_worktree", "workspace_bound", "use_git_worktree",
+    "branch", "spex_branch", "remote_url", "project_name", "user_name", "user_email",
+    "execution_bindings",
+    "task",
 })
 
 _REQUIRED_METADATA = {
@@ -90,3 +102,71 @@ def open_native_candidate(directory: Path):
         artifacts = resolve_artifacts(directory, meta.artifacts)
         validate_artifact_layout(directory, artifacts, meta.format)
         yield meta
+
+
+def _relative(value: str) -> PurePosixPath:
+    path = PurePosixPath(value)
+    if (not path.parts or path.is_absolute() or PureWindowsPath(value).drive
+            or ".." in path.parts or re.search(r"[\\\x00-\x1f\x7f]", value)):
+        raise ArtifactError(f"{value!r}: expected a source-relative path")
+    if path.parts[0].casefold() == META_FILE:
+        raise ArtifactError(f"{value!r}: conflicts with generated {META_FILE}")
+    return path
+
+
+def _regular_files(root: Path, path: PurePosixPath):
+    """Yield a selected file or recursively expand a selected directory."""
+    item = root
+    for part in path.parts:
+        item /= part
+        if item.is_symlink():
+            raise ArtifactError(f"{item}: symbolic link is not supported")
+    mode = item.lstat().st_mode
+    if stat.S_ISREG(mode):
+        yield path
+    elif stat.S_ISDIR(mode):
+        for child in sorted(item.iterdir()):
+            yield from _regular_files(root, _relative((path / child.name).as_posix()))
+    else:
+        raise ArtifactError(f"{item}: expected a regular file or directory")
+
+
+def _read_text(root: Path, path: PurePosixPath, extensions: set[str]) -> str:
+    if path.suffix not in extensions:
+        raise ArtifactError(f"{path}: expected {', '.join(sorted(extensions))}")
+    file, _ = locate_bundle_file(root, path)
+    return file.read_text(encoding="utf-8")
+
+
+def _parse_fields(fields: Iterable[str]) -> dict:
+    extras = {}
+    for entry in fields:
+        key, separator, value = entry.partition("=")
+        if not separator or not key or key in extras or key in _RESERVED_FIELDS:
+            raise ArtifactError(f"{key!r}: invalid, duplicate, or reserved metadata field")
+        extras[key] = _parse_json(value)
+    return extras
+
+
+def _parse_json(text: str):
+    def invalid_constant(value):
+        raise ArtifactError(f"Invalid JSON constant: {value}")
+
+    def finite_float(value):
+        number = float(value)
+        if not math.isfinite(number):
+            raise ArtifactError(f"JSON number out of range: {value}")
+        return number
+
+    return json.loads(text, parse_constant=invalid_constant, parse_float=finite_float)
+
+
+def _check_collisions(paths: Iterable[PurePosixPath]) -> None:
+    entries = {}
+    files = set(paths)
+    for path in sorted(files):
+        for part in (path, *path.parents[:-1]):
+            key = unicodedata.normalize("NFC", part.as_posix()).casefold()
+            original = entries.setdefault(key, part)
+            if original != part or (part != path and part in files):
+                raise ArtifactError(f"Conflicting export paths: {original} and {path}")
