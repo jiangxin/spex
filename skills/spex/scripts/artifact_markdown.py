@@ -39,7 +39,8 @@ def _without_comments(line: str, in_comment: bool) -> tuple[str, bool]:
     visible = ""
     while line:
         if in_comment:
-            _, end, line = line.partition("-->")
+            discarded, end, line = line.partition("-->")
+            visible += " " * (len(discarded) + len(end))
             in_comment = not end
             continue
         token = _COMMENT_OR_CODE.search(line)
@@ -47,8 +48,7 @@ def _without_comments(line: str, in_comment: bool) -> tuple[str, bool]:
             return visible + line, False
         visible += line[:token.start()]
         in_comment = token[0] == "<!--"
-        if not in_comment:
-            visible += _mask_code(token)
+        visible += _mask_code(token)
         line = line[token.end():]
     return visible, in_comment
 
@@ -130,6 +130,51 @@ def _inline_link(text: str, start: int) -> tuple[str, int] | None:
     return (destination, closing.end()) if closing else None
 
 
+def rewrite_markdown_destinations(text: str, replace) -> str:
+    """Rewrite destinations in visible inline links and reference definitions."""
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    original = text.splitlines(keepends=True)
+    lines = _visible_markdown(text)
+    offsets = [0]
+    for line in original:
+        offsets.append(offsets[-1] + len(line))
+    masked = "\n".join(line.ljust(len(raw.rstrip("\r\n")))
+                       for line, raw in zip(lines, original))
+    spans = {}
+    for index, line in enumerate(lines):
+        match = _REFERENCE.match(line)
+        if not match:
+            continue
+        row = index if match[2] else index + 1
+        if row >= len(lines):
+            continue
+        start = match.start(2) if match[2] else len(lines[row]) - len(lines[row].lstrip())
+        parsed = _destination(lines[row], start)
+        if parsed and parsed[0]:
+            tail = lines[row][parsed[1]:]
+            if not tail.strip() or _TITLE.fullmatch(tail.strip()):
+                spans[offsets[row] + start + (lines[row][start] == "<")] = parsed[0]
+    spans.update(_inline_destination_spans(masked))
+    for offset, destination in sorted(spans.items(), reverse=True):
+        value = replace(_ESCAPED.sub(r"\1", destination))
+        if value is not None:
+            text = text[:offset] + value + text[offset + len(destination):]
+    return text
+
+
+def _inline_destination_spans(text: str, offset: int = 0):
+    for match in _LABEL.finditer(text):
+        end = match.end()
+        if _escaped(text, match.start()):
+            continue
+        parsed = _inline_link(text, end) if match[3] is None else None
+        if parsed and parsed[0]:
+            start = _SPACE.match(text, end + 1).end()
+            yield offset + start + (text[start] == "<"), parsed[0]
+        if "[" in match[2]:
+            yield from _inline_destination_spans(match[2], offset + match.start(2))
+
+
 def _iter_links(text: str, definitions: dict[str, str]):
     position = 0
     while match := _LABEL.search(text, position):
@@ -188,6 +233,19 @@ def _heading_level(lines: list[str], index: int) -> int:
         if setext:
             return 1 if setext[1].startswith("=") else 2
     return 0
+
+
+def ensure_markdown_anchor(text: str, source: str) -> str:
+    """Give an unanchored imported document a stable task-reference target."""
+    if markdown_sections(text, source):
+        return text
+    visible = _visible_markdown(text)
+    original = text.splitlines(keepends=True)
+    for index in range(len(visible)):
+        if _heading_level(visible, index):
+            original.insert(index, '<a id="source"></a>\n')
+            return "".join(original)
+    return text.rstrip("\n") + '\n\n<a id="source"></a>\n## Source\n'
 
 
 def markdown_sections(text: str, source: str) -> dict[str, str]:

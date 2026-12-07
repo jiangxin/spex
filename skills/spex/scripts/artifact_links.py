@@ -55,7 +55,9 @@ def _require_anchor(fragment: str, sections: dict) -> None:
 
 
 def _validate_local(spec_dir, source, link, sections):
-    path, fragment = local_reference(link.destination, source=source, spec_dir=spec_dir)
+    path_with_query, separator, fragment_text = link.destination.partition("#")
+    reference = path_with_query.partition("?")[0] + separator + fragment_text
+    path, fragment = local_reference(reference, source=source, spec_dir=spec_dir)
     if is_reserved_bundle_path(path, allow_assets=True):
         raise ValueError(f"reserved target path {path}")
     locate_bundle_file(spec_dir, path)
