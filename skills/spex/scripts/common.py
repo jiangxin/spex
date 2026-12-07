@@ -651,7 +651,7 @@ def load_and_validate_todo_json(path, allow_empty=False):
     return data
 
 
-def validate_unique_ids(data, *, allow_missing=False):
+def validate_unique_ids(data, *, allow_missing=False, on_error=None):
     """Check all items have unique non-empty 'id' fields.
 
     Args:
@@ -660,11 +660,16 @@ def validate_unique_ids(data, *, allow_missing=False):
     Exits with code 1 if any item is not a dict, or if any id is
     empty or duplicated.
     """
+    def fail(message, *args):
+        if on_error is not None:
+            raise on_error(message % args)
+        logger.error(message, *args)
+        sys.exit(1)
+
     seen_ids = {}
     for i, item in enumerate(data):
         if not isinstance(item, dict):
-            logger.error("Error: item[%d] is not an object.", i)
-            sys.exit(1)
+            fail("Error: item[%d] is not an object.", i)
         if allow_missing and "id" not in item:
             continue
         step_id = item.get("id")
@@ -672,18 +677,16 @@ def validate_unique_ids(data, *, allow_missing=False):
             (isinstance(step_id, str) and step_id)
             or (type(step_id) is int and step_id > 0)
         ):
-            logger.error(
+            fail(
                 "Error: item[%d]: 'id' must be a positive integer"
                 " or a nonempty legacy string.", i,
             )
-            sys.exit(1)
         if step_id in seen_ids:
-            logger.error(
+            fail(
                 "Error: item[%d]: duplicate id '%s'"
                 " (first seen at item[%d]).",
                 i, step_id, seen_ids[step_id],
             )
-            sys.exit(1)
         seen_ids[step_id] = i
 
 
