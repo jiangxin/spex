@@ -15,6 +15,7 @@ from common import atomic_write_json
 from export_sources import (
     EXPORT_MARKER,
     EXPORT_PREFIX,
+    TASK_CONTRACT_VERSION,
     is_internal_export_path,
     load_export_metadata,
     open_native_candidate,
@@ -29,12 +30,15 @@ from spec_artifacts import (
 )
 from spec_session import guard_spec
 
+_COMMIT_POLICIES = {"required": "false", "if-changed": "auto", "none": "true"}
+
 
 def read_marker(directory):
     path, _ = locate_bundle_file(directory, PurePosixPath(EXPORT_MARKER))
     try:
         marker = json.loads(path.read_text(encoding="utf-8"))
-        if isinstance(marker, dict) and marker.get("spec_name") == directory.name:
+        if (isinstance(marker, dict) and marker.get("spec_name") == directory.name
+                and marker.get("task_contract", TASK_CONTRACT_VERSION) == TASK_CONTRACT_VERSION):
             if (marker.get("task_status") in (None, "valid")
                     and isinstance(marker.get("task"), str)):
                 return marker
@@ -72,7 +76,7 @@ def open_planning_candidate(path, *, write=False):
 
 
 def validate_external_todo(directory, meta):
-    from todo_helper import validate_todo
+    from todo_helper import normalize_skip_commit, validate_todo
 
     path, _ = locate_bundle_file(directory, PurePosixPath(TODO_FILE))
     tasks = validate_todo(path, allow_empty=False)
@@ -81,6 +85,23 @@ def validate_external_todo(directory, meta):
     if any(not isinstance(task["name"], str) or not task["name"].strip() for task in tasks):
         raise ArtifactError(f"{path}: task names must be nonempty text")
     validate_task_references(directory, meta.artifacts, tasks, require_anchors=True)
+    if "task_contract" not in read_marker(directory):
+        return
+    for index, task in enumerate(tasks, 1):
+        step = f"{path}: step-{index}/{len(tasks)} ({task['name']})"
+        policies = re.findall(r"^Commit policy:[ \t]*(.*)$", task.get("details") or "", re.M)
+        policy = policies[0].strip() if len(policies) == 1 else ""
+        if policy not in _COMMIT_POLICIES:
+            raise ArtifactError(
+                f"{step}: expected one Commit policy line (required, if-changed, or none); "
+                f"found {policies!r}"
+            )
+        expected = _COMMIT_POLICIES[policy]
+        actual = normalize_skip_commit(task.get("skip_commit"), on_error=ArtifactError)
+        if actual != expected:
+            raise ArtifactError(
+                f"{step}: Commit policy {policy!r} expects skip_commit={expected}; found {actual}"
+            )
 
 
 def external_meta(directory):

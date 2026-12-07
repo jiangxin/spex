@@ -1876,9 +1876,15 @@ def _render_export_todo(args):
         with open_planning_candidate(args.candidate) as directory:
             metadata = _build_spec_metadata("create-todo", directory.name, spec_dir=directory)
             rendered = render_prompt("create-todo", directory.name, metadata=metadata)
+            marker = read_marker(directory)
+            if "task_contract" in marker:
+                rendered = (
+                    f"{rendered.rstrip()}\n\nFollow the Check Semantic Coverage section "
+                    "of commands/export.md. Include one plain 'Commit policy: VALUE' "
+                    "line in each step's details and set the matching skip_commit value.\n"
+                )
             if os.path.lexists(directory / EXTERNAL_TASKS):
                 tasks, _ = locate_bundle_file(directory, PurePosixPath(EXTERNAL_TASKS))
-                marker = read_marker(directory)
                 source = escape_xml_text(marker.get("task_source", EXTERNAL_TASKS))
                 diagnostic = escape_xml_text(marker.get("task_diagnostic", ""))
                 try:

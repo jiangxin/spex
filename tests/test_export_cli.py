@@ -162,7 +162,7 @@ def test_external_cli_prepare_plan_and_publish(cli, tmp_path, export_metadata, r
     ).stderr
     cli("todo-helper", "transaction", "start", *pending)
     cli("todo-helper", "append", *pending, "--step-name", "Implement",
-        "--details-from-stdin", stdin="[Spec](spec.md#source)\n")
+        "--details-from-stdin", stdin="[Spec](spec.md#source)\n\nCommit policy: required\n")
     cli("todo-helper", "transaction", "commit", *pending)
     preview = json.loads(cli(
         "export", *pending, "--preview", str(empty_output) + "/",
@@ -185,7 +185,7 @@ def test_external_cli_prepare_plan_and_publish(cli, tmp_path, export_metadata, r
     assert "test-first sequences" in task_prompt
     cli("todo-helper", "transaction", "start", *converted)
     cli("todo-helper", "append", *converted, "--step-name", "Preserve this task",
-        "--details-from-stdin", stdin="[Spec](spec.md#source)\n")
+        "--details-from-stdin", stdin="[Spec](spec.md#source)\n\nCommit policy: required\n")
     cli("todo-helper", "transaction", "commit", *converted)
     cli("export", *converted, converted_output)
     assert sorted(p.name for p in (tmp_path / "converted").iterdir()) == [

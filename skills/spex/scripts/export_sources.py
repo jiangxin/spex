@@ -53,6 +53,7 @@ from task_mode import TASK_MODES
 EXPORT_PREFIX = "spex-export-"
 EXPORT_MARKER = ".spex-export.json"
 EXTERNAL_TASKS = ".spex-export-tasks"
+TASK_CONTRACT_VERSION = 1
 _INTERNAL_ROOTS = frozenset({
     CREATE_PENDING, EXECUTIONS_DIR, MODIFY_PENDING, SESSION_FILE, TODO_LOCK, VERSIONS_DIR,
     EXPORT_MARKER, EXTERNAL_TASKS, "logs", "debug.log", "prompt.log",
@@ -333,7 +334,7 @@ def prepare_external(
     task_bytes = None
     marker = {
         "spec_name": name, "task": TODO_FILE, "task_status": "missing", "task_source": "",
-        "todo_digest": None,
+        "todo_digest": None, "task_contract": TASK_CONTRACT_VERSION,
     }
     if task is not None:
         relative_task = _relative(task)
@@ -353,6 +354,7 @@ def prepare_external(
                 raise ArtifactError(f"{task}: task file name conflicts with a filtered export path")
             marker.update(task_status="valid", task=target.as_posix())
             del marker["todo_digest"]
+            del marker["task_contract"]
     ctx = get_project_context()
     if branch is None and not ctx.branch:
         reason = "detached HEAD" if ctx.top_workdir else "outside a Git worktree"

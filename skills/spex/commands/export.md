@@ -117,12 +117,26 @@ its supported intent and sequence when converting it.
 
 Map each source work item, binding constraint, and acceptance gate to its
 step in the draft task list or an explicit scope decision. Use the source
-ID or file and section to identify each item. For each mapped step, check
-that prerequisites, required ordering, independent acceptance checks and
-their expected results are explicit. Verify that referenced constraints
-and checks are available from the bundle or target workspace. Resolve output
-paths against Phase 1 and track any acceptance that depends on unavailable
-external evidence as unfinished.
+relative path and task ID or section as a plain-text identifier. Use
+bundle-relative links with explicit anchors for requirement and design
+references. Check each mapped step for prerequisites, required ordering,
+and independent checks with observable passing results. Check that each
+binding constraint has an acceptance check where it applies. Resolve
+output paths against Phase 1.
+
+For every external acceptance gate, record the source project, working
+directory, tool prerequisites, complete command or procedure, and passing
+result. Keep the gate unfinished if the dependency or evidence is missing.
+List external prerequisites and any outstanding gates in the publication
+report.
+
+Put one plain line `Commit policy: VALUE` in each generated step's details.
+
+| Value | Use when | `--skip-commit` |
+|---|---|---|
+| `required` | The step must produce a repository change | Omit (default `false`) |
+| `if-changed` | A clean verification can pass and fixes may be needed | `auto` |
+| `none` | The step must leave the repository unchanged | `true` |
 
 Fix task omissions before opening the transaction. If the review discovers
 a missing document or incorrect output mapping, correct Phase 1 inputs
@@ -133,6 +147,7 @@ resolved, report its source and affected step and stop.
 
 Start a transaction with `todo-helper transaction start`, add each step
 with `todo-helper append --step-name "$step_name" --details-from-stdin`.
+Pass the matching `--skip-commit` value from the table when needed.
 Compare the appended steps with the checked draft before committing.
 If they differ, roll back and append the corrected list in a fresh
 transaction. Run `todo-helper transaction commit` only after the

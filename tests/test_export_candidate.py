@@ -5,7 +5,7 @@ import shutil
 
 import pytest
 from export_bundle import publish_export
-from export_candidate import open_export_candidate
+from export_candidate import open_export_candidate, save_digest, todo_digest
 from export_sources import EXPORT_MARKER, prepare_external
 from prompt import main as prompt_main
 from spec_artifacts import ArtifactError
@@ -29,7 +29,7 @@ def prepared(tmp_path, monkeypatch, export_context):
         ),
         f"{spec}/checklists/requirements.md": "# Requirements\n\n[Spec](../source.md)\n",
         f"{spec}/images/tile one.png": "tile",
-        f"{spec}/todo.json": "Old task <completed>\n",
+        f"{spec}/tasks.md": "Old task <completed>\n",
         f"{spec}-reference/notes.md": "# Neighboring spec\n",
         ".specify/memory/constitution.md": "# Constitution\n",
     }
@@ -42,7 +42,7 @@ def prepared(tmp_path, monkeypatch, export_context):
         documents=[f"{spec}/design.md", f"{spec}/contracts/ui.md",
                    f"{spec}/checklists/requirements.md", f"{spec}-reference/notes.md",
                    ".specify/memory/constitution.md"],
-        assets=[f"{spec}/images"], task=f"{spec}/todo.json", task_mode="software",
+        assets=[f"{spec}/images"], task=f"{spec}/tasks.md", task_mode="software",
     )
 
 
@@ -50,12 +50,15 @@ def transaction(path, action):
     todo_main(["transaction", action, "--candidate", str(path)])
 
 
-def append(path, monkeypatch, details="[Source](spec.md#source)"):
+def append(path, monkeypatch, details="[Source](spec.md#source)", *,
+           policy="required", skip_commit="false"):
     from io import StringIO
 
+    if policy:
+        details += f"\n\nCommit policy: {policy}\n"
     monkeypatch.setattr("sys.stdin", StringIO(details))
     todo_main(["append", "--candidate", str(path), "--step-name", "Plan work",
-               "--details-from-stdin"])
+               "--details-from-stdin", "--skip-commit", skip_commit])
 
 
 def test_render_and_commit_candidate(prepared, monkeypatch, capsys):
@@ -68,6 +71,7 @@ def test_render_and_commit_candidate(prepared, monkeypatch, capsys):
     assert "Supporting design" in rendered
     assert "design/contracts/ui.md" in rendered
     assert "Old task &lt;completed&gt;" in rendered
+    assert "Commit policy: VALUE" in rendered
     assert "Expected a UTF-8 JSON task list" in rendered
     with pytest.raises(ArtifactError, match="committed"):
         with open_export_candidate(prepared):
@@ -166,6 +170,44 @@ def test_commit_rejects_tasks_without_explicit_anchors(prepared, monkeypatch, ca
     assert "step-1/1: task references must include explicit bundle anchors" in caplog.text
     transaction(prepared, "rollback")
     assert not (prepared / "todo.json").exists()
+
+
+@pytest.mark.parametrize(("policy", "diagnostic"), [
+    (None, "expected one Commit policy"),
+    ("none", "expects skip_commit=true; found false"),
+])
+def test_candidate_enforces_commit_policy(prepared, monkeypatch, caplog, policy, diagnostic):
+    transaction(prepared, "start")
+    append(prepared, monkeypatch, policy=policy)
+    with pytest.raises(SystemExit):
+        transaction(prepared, "commit")
+    assert diagnostic in caplog.text
+    transaction(prepared, "rollback")
+
+    transaction(prepared, "start")
+    append(prepared, monkeypatch, policy="if-changed", skip_commit="auto")
+    transaction(prepared, "commit")
+    todo = prepared / "todo.json"
+    tasks = json.loads(todo.read_text())
+    assert tasks[0]["skip_commit"] == "auto"
+    tasks[0]["skip_commit"] = "false"
+    todo.write_text(json.dumps(tasks))
+    save_digest(prepared, todo_digest(prepared))
+    with pytest.raises(ArtifactError, match="expects skip_commit=auto; found false"):
+        with open_export_candidate(prepared):
+            pytest.fail("inconsistent commit policy was accepted")
+
+
+def test_legacy_candidate_can_publish_without_policy(prepared, monkeypatch):
+    path = prepared / EXPORT_MARKER
+    marker = json.loads(path.read_text())
+    del marker["task_contract"]
+    path.write_text(json.dumps(marker))
+    transaction(prepared, "start")
+    append(prepared, monkeypatch, policy=None)
+    transaction(prepared, "commit")
+    with open_export_candidate(prepared):
+        pass
 
 
 @pytest.mark.parametrize("finish", [False, True])
