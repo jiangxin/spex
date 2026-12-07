@@ -219,6 +219,19 @@ def _remap_destination(reference: str, source: PurePosixPath, target: PurePosixP
     return quote(posixpath.relpath(mapped, target.parent), safe="/") + suffix
 
 
+def _remap_prose_reference(reference, source, target, documents):
+    try:
+        resolved, _ = local_reference(reference, source=source.as_posix())
+    except ValueError:
+        return None
+    if resolved not in documents or resolved == source:
+        return None
+    mapped = documents[resolved]
+    destination = quote(posixpath.relpath(mapped, target.parent), safe="/")
+    label = re.sub(r"([\\\[\]])", r"\\\1", mapped.name)
+    return f"[{label}]({destination})"
+
+
 def _normalize_bundle(root, directory, main, documents, assets, meta):
     overrides = meta.get("output_path_overrides", {})
     if not isinstance(overrides, dict) or any(
@@ -234,6 +247,7 @@ def _normalize_bundle(root, directory, main, documents, assets, meta):
         mapping[source] = target
         manifest.append(Artifact(target.as_posix(), "supporting", "design", "markdown"))
     mapping[main] = PurePosixPath(DEFAULT_MAIN.path)
+    document_mapping = {source: mapping[source] for source in {main, *documents}}
     _check_collisions(mapping)
     main_content = _read_text(root, main, {".md"})
     sections = markdown_sections(main_content, DEFAULT_MAIN.path)
@@ -256,6 +270,9 @@ def _normalize_bundle(root, directory, main, documents, assets, meta):
                 document_labels[target.as_posix()] = re.sub(r"([\\\[\]])", r"\\\1", label)
             normalized = rewrite_markdown_destinations(
                 content, lambda link: _remap_destination(link, source, target, mapping),
+                prose_reference=lambda reference: _remap_prose_reference(
+                    reference, source, target, document_mapping,
+                ),
             )
             if source == main:
                 normalized = ensure_markdown_anchor(normalized, target.as_posix())

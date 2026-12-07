@@ -75,6 +75,33 @@ def test_rejects_unresolved_links_and_cleans_up(source):
     assert not list(source.parent.glob(f"{EXPORT_PREFIX}*"))
 
 
+def test_rewrites_only_resolvable_prose_document_references(source):
+    (source / "docs/proposal.md").write_text('<a id="scope"></a>\n# Scope\n')
+    (source / "proposal.md").write_text("# Other proposal\n")
+    nested = source / "docs/nested"
+    nested.mkdir()
+    (nested / "design.md").write_text(
+        "# Design\n\n"
+        "See ../proposal.md, ../../proposal.md and proposal.md.\n\n"
+        '[Proposal](../proposal.md#scope "Read ../proposal.md")\n\n'
+        '`../proposal.md` <code>../proposal.md</code> <!-- ../proposal.md -->\n\n'
+        "https://example.org/proposal.md\n\n"
+        "└── ../proposal.md\n\n"
+        "```text\n../proposal.md\n```\n",
+    )
+    candidate = prepare_external(
+        source, name="demo-spec", spec="docs/proposal.md", task_mode="software",
+        documents=["proposal.md", "docs/nested/design.md"],
+    )
+    design = (candidate / "design/nested/design.md").read_text()
+    assert "See [spec.md](../../spec.md), [proposal.md](../proposal.md) and proposal.md." in design
+    assert '[Proposal](../../spec.md#scope "Read ../proposal.md")' in design
+    assert '`../proposal.md` <code>../proposal.md</code> <!-- ../proposal.md -->' in design
+    assert "https://example.org/proposal.md" in design
+    assert "└── ../proposal.md" in design
+    assert "```text\n../proposal.md\n```" in design
+
+
 def test_main_links_to_selected_unreferenced_plan(source):
     (source / "docs/spec.md").write_text("# Spec\n", encoding="utf-8")
     (source / "checks.md").write_text(

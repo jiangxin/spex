@@ -76,6 +76,12 @@ and assets under the parent of `--spec`, strip that parent prefix before
 adding `design/` or `assets/`. For files outside that parent, keep the
 full source-relative path under the category directory. Use the mapped
 paths in the preview and the actual candidate anchors for task references.
+Check cross-references in the prepared Markdown body, including plain
+document names. Verify that references to renamed or moved documents use
+the mapped relative destination and that section links land on the intended
+anchor. Distinguish references from examples of the source layout. Resolve
+ambiguous references against the source and correct the preparation inputs
+or source references before proceeding.
 
 Compare the preparation result's `task_source` to the requested task
 file before using `task_status`. If the user provided a task source and

@@ -23,6 +23,15 @@ _REFERENCE = re.compile(r"^ {0,3}\[([^\]\n]+)\]:[ \t]*(.*)$")
 _LIST_ITEM = re.compile(r"^( *)(?:[-+*]|\d{1,9}[.)]) {1,4}(?=\S)")
 _LABEL = re.compile(r"(!?)\[((?:\\.|[^\[\]\\]|\[[^\[\]]*\])*)\](?:\[([^\[\]]*)\])?")
 _ESCAPED = re.compile(rf"\\([{re.escape(string.punctuation)}])")
+_HTML = re.compile(
+    r"<(?P<tag>[a-z][\w-]*)\b[^<>]*>.*?</(?P=tag)\s*>|<[^<>\n]+>",
+    re.IGNORECASE | re.DOTALL,
+)
+_TREE = re.compile(r"^\s*(?:[│├└─]|\|[ \t]|\|--|\`--|\+--)")
+_DOCUMENT_PATH = re.compile(
+    r"(?<![\w./%:@\\#?=\-])(?:[\w.%/-]+/)?[\w.%\-]+\.md"
+    r"(?![\w/%:@\\#?=\-]|\.[\w.])", re.IGNORECASE,
+)
 
 
 def _mask_code(match: re.Match) -> str:
@@ -130,7 +139,7 @@ def _inline_link(text: str, start: int) -> tuple[str, int] | None:
     return (destination, closing.end()) if closing else None
 
 
-def rewrite_markdown_destinations(text: str, replace) -> str:
+def rewrite_markdown_destinations(text: str, replace, *, prose_reference=None) -> str:
     """Rewrite destinations in visible inline links and reference definitions."""
     text = text.replace("\r\n", "\n").replace("\r", "\n")
     original = text.splitlines(keepends=True)
@@ -141,6 +150,7 @@ def rewrite_markdown_destinations(text: str, replace) -> str:
     masked = "\n".join(line.ljust(len(raw.rstrip("\r\n")))
                        for line, raw in zip(lines, original))
     spans = {}
+    protected = set()
     for index, line in enumerate(lines):
         match = _REFERENCE.match(line)
         if not match:
@@ -154,11 +164,31 @@ def rewrite_markdown_destinations(text: str, replace) -> str:
             tail = lines[row][parsed[1]:]
             if not tail.strip() or _TITLE.fullmatch(tail.strip()):
                 spans[offsets[row] + start + (lines[row][start] == "<")] = parsed[0]
+                protected.update((index, row))
     spans.update(_inline_destination_spans(masked))
-    for offset, destination in sorted(spans.items(), reverse=True):
-        value = replace(_ESCAPED.sub(r"\1", destination))
-        if value is not None:
-            text = text[:offset] + value + text[offset + len(destination):]
+    edits = {
+        offset: (len(destination), value)
+        for offset, destination in spans.items()
+        if (value := replace(_ESCAPED.sub(r"\1", destination))) is not None
+    }
+    if prose_reference is not None:
+        prose = masked
+        link_spans = []
+        for match in _LABEL.finditer(prose):
+            inline = _inline_link(prose, match.end()) if match[3] is None else None
+            link_spans.append((match.start(), inline[1] if inline else match.end()))
+        for start, end in reversed(link_spans):
+            prose = prose[:start] + re.sub(r"[^\n]", " ", prose[start:end]) + prose[end:]
+        prose = _HTML.sub(_mask_code, prose)
+        for index, line in enumerate(prose.split("\n")):
+            if index in protected or _TREE.match(line):
+                continue
+            for match in _DOCUMENT_PATH.finditer(line):
+                value = prose_reference(match[0])
+                if value is not None:
+                    edits[offsets[index] + match.start()] = (len(match[0]), value)
+    for offset, (length, value) in sorted(edits.items(), reverse=True):
+        text = text[:offset] + value + text[offset + length:]
     return text
 
 
