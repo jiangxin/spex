@@ -179,7 +179,10 @@ def test_external_cli_prepare_plan_and_publish(cli, tmp_path, export_metadata, r
     assert json.loads(cli(
         "export", *converted, "--preview", converted_output,
     ).stdout)["files"] == ["meta.json", "spec.md"]
-    assert "Preserve this task" in cli("prompt", "create-todo", *converted).stdout
+    task_prompt = cli("prompt", "create-todo", *converted).stdout
+    assert "Preserve this task" in task_prompt
+    assert "Retain source IDs as references in details" in task_prompt
+    assert "test-first sequences" in task_prompt
     cli("todo-helper", "transaction", "start", *converted)
     cli("todo-helper", "append", *converted, "--step-name", "Preserve this task",
         "--details-from-stdin", stdin="[Spec](spec.md#source)\n")

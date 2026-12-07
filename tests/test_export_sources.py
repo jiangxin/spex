@@ -4,6 +4,7 @@ import json
 from pathlib import PurePosixPath
 
 import pytest
+from artifact_markdown import markdown_sections
 from common import load_meta
 from export_sources import (
     EXPORT_MARKER,
@@ -80,6 +81,12 @@ def test_main_links_to_selected_unreferenced_plan(source):
     assert load_meta(candidate).extras["task"] == "todo.json"
     main = (candidate / "spec.md").read_text(encoding="utf-8")
     assert "](design/docs/plan.md)" in main
+    sections = markdown_sections(main, "spec.md")
+    assert "source" in sections
+    assert any(
+        key.startswith("spex-section-") and text.startswith("## Supporting documents")
+        for key, text in sections.items()
+    )
 
 
 def test_rejects_overflowing_metadata_number(source):

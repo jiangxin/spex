@@ -17,7 +17,7 @@ from pathlib import Path, PurePosixPath, PureWindowsPath
 from urllib.parse import quote
 
 from artifact_links import is_external_reference, local_reference, validate_document_links
-from artifact_markdown import ensure_markdown_anchor, rewrite_markdown_destinations
+from artifact_markdown import anchor_imported_sections, rewrite_markdown_destinations
 from common import SpecMeta, atomic_write_json, local_iso_timestamp
 from config import get_project_context
 from spec_artifacts import (
@@ -228,7 +228,8 @@ def _normalize_bundle(root, directory, main, documents, assets, meta):
                     for index, item in enumerate(manifest[1:], 1)
                 )
                 normalized = normalized.rstrip() + f"\n\n## Supporting documents\n\n{links}\n"
-            file.write_text(ensure_markdown_anchor(normalized, target.as_posix()), encoding="utf-8")
+            normalized = anchor_imported_sections(normalized, target.as_posix())
+            file.write_text(normalized, encoding="utf-8")
     meta["artifacts"] = [asdict(item) for item in manifest]
     artifacts = resolve_artifacts(directory, meta["artifacts"])
     validate_artifact_layout(directory, artifacts, meta["format"])

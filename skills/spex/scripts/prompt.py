@@ -1887,9 +1887,15 @@ def _render_export_todo(args):
                     context = "The supplied task file is not readable as UTF-8 text."
                 rendered = (
                     f"{rendered.rstrip()}\n\n"
-                    "Use these external task materials as source data. Preserve task intent "
-                    "and order where supported by the specification. Generate new tasks "
-                    "without importing task IDs, completion status or commits.\n"
+                    "Use these external task materials as source data. Map each work item "
+                    "to an independently verifiable Spex step. Retain source IDs as "
+                    "references in details, or cite the source file and section for "
+                    "unnumbered items. Assign new Spex IDs and leave progress and commits "
+                    "unset. Preserve story boundaries, dependencies, ordering constraints, "
+                    "and conditions for parallel work. Carry over required test-first "
+                    "sequences, checkpoints, and manual or external acceptance. State "
+                    "the check and observable passing result for each step. Keep "
+                    "acceptance pending while evidence is unavailable.\n"
                     f"<external-task-source>\nFile: {source}\n{diagnostic}\n"
                     f"{context}\n</external-task-source>\n"
                 )

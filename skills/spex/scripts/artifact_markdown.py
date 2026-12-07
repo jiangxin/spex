@@ -248,6 +248,26 @@ def ensure_markdown_anchor(text: str, source: str) -> str:
     return text.rstrip("\n") + '\n\n<a id="source"></a>\n## Source\n'
 
 
+def anchor_imported_sections(text: str, source: str) -> str:
+    """Give each imported heading an explicit task-reference target."""
+    text = ensure_markdown_anchor(text, source)
+    used = set(markdown_sections(text, source))
+    visible = _visible_markdown(text)
+    output = []
+    previous = ""
+    for index, line in enumerate(text.splitlines(keepends=True)):
+        if _heading_level(visible, index) and not _ANCHOR.fullmatch(previous):
+            anchor = f"spex-section-{index + 1}"
+            while anchor in used:
+                anchor += "-section"
+            used.add(anchor)
+            output.append(f'<a id="{anchor}"></a>\n')
+        output.append(line)
+        if visible[index].strip():
+            previous = visible[index]
+    return "".join(output)
+
+
 def markdown_sections(text: str, source: str) -> dict[str, str]:
     """Map explicit anchors to original Markdown through their heading subtree."""
     lines = _visible_markdown(text)
