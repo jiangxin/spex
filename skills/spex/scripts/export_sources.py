@@ -202,6 +202,12 @@ def _remap_destination(reference: str, source: PurePosixPath, target: PurePosixP
 
 
 def _normalize_bundle(root, directory, main, documents, assets, meta):
+    overrides = meta.get("output_path_overrides", {})
+    if not isinstance(overrides, dict) or any(
+        not isinstance(path, str) or not path.strip() or re.search(r"[`\x00-\x1f\x7f]", path)
+        for entry in overrides.items() for path in entry
+    ):
+        raise ArtifactError("output_path_overrides must map plain path strings to path strings")
     mapping = {source: PurePosixPath(ASSETS_DIR) / source for source in assets}
     manifest = [DEFAULT_MAIN]
     for source in sorted(set(documents) - {main}):
@@ -228,6 +234,16 @@ def _normalize_bundle(root, directory, main, documents, assets, meta):
                     for index, item in enumerate(manifest[1:], 1)
                 )
                 normalized = normalized.rstrip() + f"\n\n## Supporting documents\n\n{links}\n"
+            if source == main and overrides:
+                paths = "\n".join(f"- `{old}` → `{new}`" for old, new in overrides.items())
+                normalized = (
+                    normalized.rstrip()
+                    + "\n\n## Implementation output paths\n\n"
+                    "Use the replacement paths below for implementation. Resolve relative "
+                    "paths from the target workspace root. Earlier sections may record "
+                    "paths from the original project.\n\n"
+                    + paths + "\n"
+                )
             normalized = anchor_imported_sections(normalized, target.as_posix())
             file.write_text(normalized, encoding="utf-8")
     meta["artifacts"] = [asdict(item) for item in manifest]

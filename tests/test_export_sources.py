@@ -94,6 +94,17 @@ def test_rejects_overflowing_metadata_number(source):
         prepare(source, fields=["scale=1e1000"])
 
 
+def test_documents_relocated_output_paths(source):
+    candidate = prepare(
+        source, documents=["docs/plan.md"], assets=["media"],
+        fields=['output_path_overrides={"legacy/notes.md":"docs/validation/demo-spec.md"}'],
+    )
+    main = (candidate / "spec.md").read_text(encoding="utf-8")
+    assert "## Implementation output paths" in main
+    assert "`legacy/notes.md` → `docs/validation/demo-spec.md`" in main
+    assert "target workspace root" in main
+
+
 @pytest.mark.parametrize("field", ["workdir=\"/tmp/x\"", "artifacts=[]", "task_mode=1"])
 def test_rejects_reserved_fields(source, field):
     with pytest.raises(ArtifactError, match="reserved metadata"):

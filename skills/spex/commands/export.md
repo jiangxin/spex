@@ -36,6 +36,16 @@ regardless of file names, directory layout, or source tool. Keep the task
 source selected with `--task`. If a required input is unavailable, report
 the reference and the affected work, then stop before preparation.
 
+Resolve implementation output paths against the target workspace. Prefer
+explicit user paths, then applicable workspace conventions. When the source
+only names a legacy spec-directory path for a validation record, use
+`docs/validation/<spec-name>.md` relative to the target repository root.
+Pass changed output paths as `--field 'output_path_overrides={"old":"new"}'`
+using the actual paths as keys and values. Use the replacement for all
+generated tasks that write or read that output. Source text can retain the
+historical paths. Use registered bundle paths and explicit anchors for
+links to imported documents.
+
 ## Phase 2: Prepare External Bundle
 
 Pass provided options to the preparation command. Keep the destination
