@@ -28,6 +28,14 @@ a separate temporary directory.
   `--field` as provided.
   Use source-relative paths for files and attachments. Go to Phase 2.
 
+Before Phase 2, read the external specification and supplied task source.
+Follow references needed to implement or verify the work. Include applicable
+designs, contracts, project rules, and validation guides as documents, and
+their required attachments as assets. Identify these inputs by purpose
+regardless of file names, directory layout, or source tool. Keep the task
+source selected with `--task`. If a required input is unavailable, report
+the reference and the affected work, then stop before preparation.
+
 ## Phase 2: Prepare External Bundle
 
 Pass provided options to the preparation command. Keep the destination
