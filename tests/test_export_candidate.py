@@ -7,6 +7,7 @@ from export_candidate import open_export_candidate
 from export_sources import EXPORT_MARKER, prepare_external
 from prompt import main as prompt_main
 from spec_artifacts import ArtifactError
+from todo_helper import main as todo_main
 
 
 @pytest.fixture
@@ -23,16 +24,89 @@ def prepared(tmp_path, monkeypatch, export_context):
     )
 
 
-def test_render_candidate_prompt_context(prepared, monkeypatch, capsys):
+def transaction(path, action):
+    todo_main(["transaction", action, "--candidate", str(path)])
+
+
+def append(path, monkeypatch, details="[Source](spec.md#source)"):
+    from io import StringIO
+
+    monkeypatch.setattr("sys.stdin", StringIO(details))
+    todo_main(["append", "--candidate", str(path), "--step-name", "Plan work",
+               "--details-from-stdin"])
+
+
+def test_render_and_commit_candidate(prepared, monkeypatch, capsys):
     monkeypatch.setattr("prompt.get_template", lambda _name: "Custom task prompt.")
     prompt_main(["create-todo", "--candidate", str(prepared)])
     rendered = capsys.readouterr().out
     assert "Custom task prompt." in rendered
     assert "Imported specification" in rendered
     assert "design/design.md" in rendered
-    assert "File: todo.json" in rendered
     assert "Old task &lt;completed&gt;" in rendered
     assert "Expected a UTF-8 JSON task list" in rendered
+    with pytest.raises(ArtifactError, match="committed"):
+        with open_export_candidate(prepared):
+            pytest.fail("unplanned bundle was opened")
+    transaction(prepared, "start")
+    append(prepared, monkeypatch)
+    transaction(prepared, "commit")
+    with open_export_candidate(prepared) as directory:
+        tasks = json.loads((directory / "todo.json").read_text())
+        assert [(task["id"], task["completed_at"]) for task in tasks] == [(1, "")]
+    transaction(prepared, "start")
+    with pytest.raises(ArtifactError, match="committed"):
+        with open_export_candidate(prepared):
+            pytest.fail("open transaction was accepted")
+    transaction(prepared, "rollback")
+    with pytest.raises(ArtifactError, match="committed"):
+        with open_export_candidate(prepared):
+            pytest.fail("rolled-back transaction was accepted")
+
+
+
+def test_invalid_plan_rolls_back_and_retries(prepared, monkeypatch):
+    transaction(prepared, "start")
+    append(prepared, monkeypatch, "[Missing](spec.md#missing)")
+    with pytest.raises(SystemExit):
+        transaction(prepared, "commit")
+    transaction(prepared, "rollback")
+    assert not (prepared / "todo.json").exists()
+    transaction(prepared, "start")
+    append(prepared, monkeypatch)
+    transaction(prepared, "commit")
+    todo = prepared / "todo.json"
+    todo.write_bytes(todo.read_bytes() + b" ")
+    with pytest.raises(ArtifactError, match="committed"):
+        with open_export_candidate(prepared):
+            pytest.fail("modified plan was accepted")
+
+
+@pytest.mark.parametrize("details", [
+    "Implement the changes.",
+    "[Source](spec.md)",
+    "[Source](spec.md#source) and [Document](spec.md)",
+])
+def test_commit_rejects_tasks_without_explicit_anchors(prepared, monkeypatch, caplog, details):
+    transaction(prepared, "start")
+    append(prepared, monkeypatch, details)
+    with pytest.raises(SystemExit):
+        transaction(prepared, "commit")
+    assert "step-1/1: task references must include explicit bundle anchors" in caplog.text
+    transaction(prepared, "rollback")
+    assert not (prepared / "todo.json").exists()
+
+
+@pytest.mark.parametrize("finish", [False, True])
+def test_missing_marker_cannot_publish(prepared, monkeypatch, finish):
+    if finish:
+        transaction(prepared, "start")
+        append(prepared, monkeypatch)
+        transaction(prepared, "commit")
+    (prepared / EXPORT_MARKER).unlink()
+    with pytest.raises(ArtifactError, match=EXPORT_MARKER):
+        with open_export_candidate(prepared):
+            pytest.fail("candidate with a missing marker was accepted")
 
 
 def test_invalid_marker_cannot_publish(prepared):
@@ -42,13 +116,22 @@ def test_invalid_marker_cannot_publish(prepared):
             pytest.fail("candidate with an invalid marker was accepted")
 
 
-def test_pending_candidate_only_opens_for_preview(prepared):
-    with open_export_candidate(prepared, preview=True) as directory:
-        assert directory == prepared
-        assert not (directory / "todo.json").exists()
-    with pytest.raises(ArtifactError, match="must be committed"):
-        with open_export_candidate(prepared):
-            pytest.fail("pending candidate was accepted for publication")
+def test_commit_rejects_empty_or_completed_plan(prepared, monkeypatch, caplog):
+    transaction(prepared, "start")
+    todo = prepared / "todo.json"
+    todo.write_text("[]")
+    with pytest.raises(SystemExit):
+        transaction(prepared, "commit")
+    assert "empty array" in caplog.text
+    append(prepared, monkeypatch)
+    tasks = json.loads(todo.read_text())
+    tasks[0]["completed_at"] = "2026-12-02"
+    todo.write_text(json.dumps(tasks))
+    with pytest.raises(SystemExit):
+        transaction(prepared, "commit")
+    assert "must be unfinished" in caplog.text
+    transaction(prepared, "rollback")
+    assert not todo.exists()
 
 
 def test_unmarked_native_candidate_keeps_completed_todo(tmp_path, export_metadata):
