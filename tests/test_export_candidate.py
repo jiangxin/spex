@@ -5,6 +5,7 @@ import json
 import pytest
 from export_candidate import open_export_candidate
 from export_sources import EXPORT_MARKER, prepare_external
+from prompt import main as prompt_main
 from spec_artifacts import ArtifactError
 
 
@@ -20,6 +21,18 @@ def prepared(tmp_path, monkeypatch, export_context):
         source, name="portable-spec", spec="source.md", documents=["design.md"],
         task="todo.json", task_mode="software",
     )
+
+
+def test_render_candidate_prompt_context(prepared, monkeypatch, capsys):
+    monkeypatch.setattr("prompt.get_template", lambda _name: "Custom task prompt.")
+    prompt_main(["create-todo", "--candidate", str(prepared)])
+    rendered = capsys.readouterr().out
+    assert "Custom task prompt." in rendered
+    assert "Imported specification" in rendered
+    assert "design/design.md" in rendered
+    assert "File: todo.json" in rendered
+    assert "Old task &lt;completed&gt;" in rendered
+    assert "Expected a UTF-8 JSON task list" in rendered
 
 
 def test_invalid_marker_cannot_publish(prepared):
