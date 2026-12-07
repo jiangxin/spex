@@ -128,3 +128,6 @@ containing the publication result.
   when provided and uses the invoking workspace's current branch otherwise.
   If HEAD is detached, switch to a branch or supply `--branch <baseline-branch>`.
   Publication checks the saved metadata.
+- Published `meta.json` omits `workdir` and `main_worktree` for both
+  source modes. Workspace paths are resolved when using the spec in
+  its destination project.

@@ -52,8 +52,8 @@ def test_publish_race_does_not_overwrite_empty_directory(native, tmp_path, monke
 
     output = tmp_path / "out" / native.name
 
-    def racing_copy(source, stage):
-        _copy_directory(source, stage)
+    def racing_copy(source, stage, metadata):
+        _copy_directory(source, stage, metadata)
         output.mkdir()
 
     monkeypatch.setattr("export_bundle._copy_directory", racing_copy)
@@ -163,3 +163,28 @@ def test_archive_roundtrip(external, tmp_path, kind):
     ) == expected
     for path in expected:
         assert (unpacked / "portable" / path).read_bytes() == (external / path).read_bytes()
+
+
+@pytest.mark.parametrize("candidate", ["native", "external"])
+@pytest.mark.parametrize("suffix", ["/", ".zip", ".tar.gz"])
+def test_export_omits_local_workspace_paths(candidate, suffix, request, tmp_path):
+    source = request.getfixturevalue(candidate)
+    metadata = source / "meta.json"
+    portable = json.loads(metadata.read_bytes())
+    bound = {**portable, "workdir": "/previous/workdir", "main_worktree": ""}
+    original = json.dumps(bound).encode()
+    metadata.write_bytes(original)
+
+    result = publish_export(source, str(tmp_path / "result") + suffix)
+    member = f"{source.name}/meta.json"
+    if suffix == ".zip":
+        with zipfile.ZipFile(result["output_path"]) as archive:
+            exported = archive.read(member)
+    elif suffix == ".tar.gz":
+        with tarfile.open(result["output_path"]) as archive:
+            exported = archive.extractfile(member).read()
+    else:
+        exported = (tmp_path / "result" / "meta.json").read_bytes()
+
+    assert json.loads(exported) == portable
+    assert metadata.read_bytes() == original

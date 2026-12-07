@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ctypes
+import json
 import os
 import shutil
 import stat
@@ -12,9 +13,12 @@ import tempfile
 import zipfile
 from pathlib import Path
 
+from common import atomic_json_text
 from export_candidate import has_pending_todo, open_export_candidate, read_marker
 from export_sources import is_internal_export_path
-from spec_artifacts import TODO_FILE, ArtifactError
+from spec_artifacts import META_FILE, TODO_FILE, ArtifactError
+
+_LOCAL_METADATA_FIELDS = {"workdir", "main_worktree"}
 
 
 def _destination(source, target):
@@ -47,7 +51,7 @@ def _check_target(output, direct):
     raise FileExistsError(f"{output}: export destination already exists")
 
 
-def _entries(source, directory):
+def _entries(source, directory, metadata=None):
     for path in sorted(directory.iterdir()):
         relative = path.relative_to(source)
         if is_internal_export_path(relative):
@@ -55,16 +59,32 @@ def _entries(source, directory):
         mode = path.lstat().st_mode
         if stat.S_ISDIR(mode):
             yield path, relative, True
-            yield from _entries(source, path)
+            yield from _entries(source, path, metadata)
         elif stat.S_ISREG(mode):
+            if metadata is not None and relative.parts == (META_FILE,):
+                path = metadata
             yield path, relative, False
         else:
             raise ArtifactError(f"{path}: expected a regular file or directory")
 
 
-def _copy_directory(source, stage):
+def _stage_metadata(source, staging_dir) -> Path | None:
+    """Return a replacement metadata path, or None to copy the original as-is."""
+    original = source / META_FILE
+    data = json.loads(original.read_text(encoding="utf-8"))
+    if not _LOCAL_METADATA_FIELDS.intersection(data):
+        return None
+    for field in _LOCAL_METADATA_FIELDS:
+        data.pop(field, None)
+    metadata = staging_dir / META_FILE
+    metadata.write_text(atomic_json_text(data), encoding="utf-8")
+    shutil.copystat(original, metadata)
+    return metadata
+
+
+def _copy_directory(source, stage, metadata):
     stage.mkdir()
-    for path, relative, is_directory in _entries(source, source):
+    for path, relative, is_directory in _entries(source, source, metadata):
         target = stage / relative
         if is_directory:
             target.mkdir()
@@ -72,19 +92,19 @@ def _copy_directory(source, stage):
             shutil.copyfile(path, target)
 
 
-def _write_archive(source, stage, kind):
+def _write_archive(source, stage, kind, metadata):
     if kind == "zip":
         with zipfile.ZipFile(
             stage, "w", compression=zipfile.ZIP_DEFLATED, strict_timestamps=False,
         ) as archive:
             archive.writestr(f"{source.name}/", b"")
-            for path, relative, is_directory in _entries(source, source):
+            for path, relative, is_directory in _entries(source, source, metadata):
                 name = (Path(source.name) / relative).as_posix()
                 archive.write(path, name + "/" if is_directory else name)
     else:
         with tarfile.open(stage, "w:gz") as archive:
             archive.add(source, arcname=source.name, recursive=False)
-            for path, relative, _ in _entries(source, source):
+            for path, relative, _ in _entries(source, source, metadata):
                 name = (Path(source.name) / relative).as_posix()
                 archive.add(path, arcname=name, recursive=False)
 
@@ -134,11 +154,13 @@ def publish_export(candidate, target: str, *, preview=False) -> dict:
             return result
         output.parent.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix=".spex-export-stage-", dir=output.parent) as temp:
-            stage = Path(temp) / "bundle"
+            staging_dir = Path(temp)
+            metadata = _stage_metadata(source, staging_dir)
+            stage = staging_dir / "bundle"
             if kind == "directory":
-                _copy_directory(source, stage)
+                _copy_directory(source, stage, metadata)
                 _publish_directory(stage, output, existing)
             else:
-                _write_archive(source, stage, kind)
+                _write_archive(source, stage, kind, metadata)
                 os.link(stage, output)
         return result
