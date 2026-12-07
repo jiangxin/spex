@@ -141,6 +141,7 @@ disable-model-invocation: true
 - **`/spex modify [spec-name] [变更]`** - 修改已有 spec，并按需调整剩余计划。
 
 - **`/spex review-plan [spec-name] [评审重点]`** - 评审规格和开发计划，检查需求覆盖、依赖顺序、步骤大小和验收条件。评审全程只读，采纳意见时可手动执行建议的 `/spex modify` 命令。
+- **`/spex export`** - 导出原生 Spex 规格，或准备外部 SDD 规格并重新规划任务后导出。[导出示例](#spex-export)
 
 - **`/spex apply [spec-name]`** - 开始按步骤实施开发。默认以 `meta.branch`（创建 spec 时记录的项目主干）为起点创建 `spex/` 本地分支，而不是当前 HEAD。开发过程中可以用 `spex list` 命令行查看进度。
 
@@ -244,6 +245,52 @@ spex open [spec-name] --run "ls -la"
 ```
 
 `--run COMMAND` 在 spec 目录中以 argv 执行 `COMMAND`，而不是通过 `/bin/sh -c`。管道和 `&&` 不会隐式生效；需要 shell 时请使用 `sh -c '...'`。
+
+### spex export
+
+使用 `--candidate` 导出原生 Spex 目录，保留现有 TODO。导出会过滤
+历史版本、日志、准备标记等内部文件。
+
+```bash
+spex export --candidate .spex/specs/example output
+spex export --candidate .spex/specs/example output/
+spex export --candidate .spex/specs/example output.zip
+spex export --candidate .spex/specs/example --json output.tar.gz
+```
+
+`output` 会创建 `output/example/`。以斜杠结尾时直接写入不存在或为空的
+目标目录。压缩包以规格名作为唯一顶层目录。发布时用 `--json` 可获取
+`spec_name`、`output_path` 和 `format`。
+
+使用 skill 准备并发布外部规格。文件路径相对于 `--source-dir`。
+
+```text
+/spex export --source-dir ./external --name example --spec requirements.md --document plan.md --task tasks.md --asset images example.zip
+```
+
+手动调用时，从准备结果 JSON 读取 `candidate_path`，按请求核对
+`task_source` 和预览中的 `files` 清单。如果 `task_status` 为 `missing`
+或 `invalid`，渲染候选包的 `create-todo` 提示词，再用 `todo-helper`
+提交任务清单，随后发布。
+
+```bash
+spex export --prepare --source-dir ./external --name example --spec requirements.md --task-mode software
+# 将 candidate_path 设为准备结果返回的绝对路径。
+spex export --candidate "$candidate_path" --preview --json -- example.zip
+# 任务缺失或无效时，执行导出 SOP 中的任务规划步骤。
+spex export --candidate "$candidate_path" example.zip
+```
+
+代码交付使用 `--task-mode software`，其他交付物使用 `--task-mode general`。
+在目标工作区运行准备命令，并配置 Git 的 `user.name` 和 `user.email`。
+Spex 保存解析出的项目名和远程地址。没有配置远程地址时保存空字符串。
+开发基线默认使用工作区当前分支。可用 `--branch <baseline-branch>` 覆盖。
+如果处于 detached HEAD 状态，需切换到分支或显式指定基线。
+
+使用 `--document` 收录 Markdown 设计文档，使用 `--asset` 收录附件。
+有效的 `--task` 文件按原内容复制。名为 `todo.json` 的文件放在包根目录，
+其他有效任务文件放在 `tasks/` 下。任务缺失或无效时生成 `todo.json`。
+`meta.json` 的 `task` 字段记录最终包内路径。
 
 ### spex archive
 
