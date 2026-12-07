@@ -1,8 +1,10 @@
 """Exercise planning and publication guards for an export candidate."""
 
 import json
+import shutil
 
 import pytest
+from export_bundle import publish_export
 from export_candidate import open_export_candidate
 from export_sources import EXPORT_MARKER, prepare_external
 from prompt import main as prompt_main
@@ -63,6 +65,30 @@ def test_render_and_commit_candidate(prepared, monkeypatch, capsys):
         with open_export_candidate(prepared):
             pytest.fail("rolled-back transaction was accepted")
 
+
+@pytest.mark.parametrize("suffix", ["/", ".zip", ".tar.gz"])
+def test_exports_generated_todo_only(prepared, monkeypatch, tmp_path, suffix):
+    target = str(tmp_path / "published") + suffix
+    preview = publish_export(prepared, target, preview=True)
+    assert preview["files"] == ["design/design.md", "meta.json", "spec.md"]
+    assert not (tmp_path / "published").exists()
+    with pytest.raises(ArtifactError, match="must be committed"):
+        publish_export(prepared, target)
+    transaction(prepared, "start")
+    append(prepared, monkeypatch)
+    transaction(prepared, "commit")
+    preview = publish_export(prepared, target, preview=True)
+    result = publish_export(prepared, target)
+    assert preview["files"] == ["design/design.md", "meta.json", "spec.md", "todo.json"]
+    published = tmp_path / "published"
+    if suffix != "/":
+        unpacked = tmp_path / "unpacked"
+        shutil.unpack_archive(result["output_path"], unpacked)
+        published = unpacked / prepared.name
+    assert sorted(
+        file.relative_to(published).as_posix() for file in published.rglob("*") if file.is_file()
+    ) == preview["files"]
+    assert (published / "todo.json").read_bytes() == (prepared / "todo.json").read_bytes()
 
 
 def test_invalid_plan_rolls_back_and_retries(prepared, monkeypatch):

@@ -7,7 +7,9 @@ import os
 import shutil
 import stat
 import sys
+import tarfile
 import tempfile
+import zipfile
 from pathlib import Path
 
 from export_candidate import has_pending_todo, open_export_candidate, read_marker
@@ -70,6 +72,22 @@ def _copy_directory(source, stage):
             shutil.copyfile(path, target)
 
 
+def _write_archive(source, stage, kind):
+    if kind == "zip":
+        with zipfile.ZipFile(
+            stage, "w", compression=zipfile.ZIP_DEFLATED, strict_timestamps=False,
+        ) as archive:
+            archive.writestr(f"{source.name}/", b"")
+            for path, relative, is_directory in _entries(source, source):
+                name = (Path(source.name) / relative).as_posix()
+                archive.write(path, name + "/" if is_directory else name)
+    else:
+        with tarfile.open(stage, "w:gz") as archive:
+            archive.add(source, arcname=source.name, recursive=False)
+            for path, relative, _ in _entries(source, source):
+                name = (Path(source.name) / relative).as_posix()
+                archive.add(path, arcname=name, recursive=False)
+
 
 def _rename_new_directory(stage, output):
     # POSIX rename can overwrite an empty directory. Use exclusive rename
@@ -98,7 +116,6 @@ def _publish_directory(stage, output, existing):
     os.replace(stage, output)
 
 
-
 def publish_export(candidate, target: str, *, preview=False) -> dict:
     """Publish a locked candidate, or return an external candidate's file list."""
     if not target:
@@ -115,11 +132,13 @@ def publish_export(candidate, target: str, *, preview=False) -> dict:
                 if not is_directory and not (pending and relative.as_posix() == TODO_FILE)
             )
             return result
-        if kind != "directory":
-            raise ArtifactError("This export requires a directory destination")
         output.parent.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix=".spex-export-stage-", dir=output.parent) as temp:
             stage = Path(temp) / "bundle"
-            _copy_directory(source, stage)
-            _publish_directory(stage, output, existing)
+            if kind == "directory":
+                _copy_directory(source, stage)
+                _publish_directory(stage, output, existing)
+            else:
+                _write_archive(source, stage, kind)
+                os.link(stage, output)
         return result

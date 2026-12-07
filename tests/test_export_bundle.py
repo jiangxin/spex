@@ -1,7 +1,10 @@
 """Test specification publication and archive portability."""
 
 import json
+import os
 import stat
+import tarfile
+import zipfile
 
 import pytest
 from export_bundle import publish_export
@@ -60,6 +63,20 @@ def test_publish_race_does_not_overwrite_empty_directory(native, tmp_path, monke
     assert list(output.parent.iterdir()) == [output]
 
 
+def test_invalid_targets_and_cleanup(native, tmp_path):
+    with pytest.raises(ArtifactError, match="inside"):
+        publish_export(native, str(native / "sub.zip"))
+    output = tmp_path / "out.zip"
+    os.mkfifo(native / "special")
+    with pytest.raises(ArtifactError, match="regular file"):
+        publish_export(native, str(output))
+    assert set(tmp_path.iterdir()) == {native}
+    output.write_bytes(b"keep")
+    with pytest.raises(FileExistsError):
+        publish_export(native, str(output))
+    assert output.read_bytes() == b"keep"
+
+
 @pytest.fixture
 def external(tmp_path, monkeypatch, export_context):
     monkeypatch.setattr("export_sources.tempfile.tempdir", str(tmp_path))
@@ -101,3 +118,48 @@ def test_external_directory_and_missing_marker(external, tmp_path):
         publish_export(external, str(tmp_path / "absent" / "missing.zip"), preview=True)
     assert not (tmp_path / "absent").exists()
     assert not (tmp_path / "missing.zip").exists()
+
+
+def test_exports_valid_task_bytes_with_alternate_filename(tmp_path, export_context):
+    filename = "planning.data"
+    path = "tasks/planning.data"
+    payload = b'[{"id":5,"name":"Task","details":"","completed_at":"","commit_title":""}]\r\n'
+    (tmp_path / "spec.md").write_text("# Spec\n", encoding="utf-8")
+    (tmp_path / filename).write_bytes(payload)
+    candidate = prepare_external(
+        tmp_path, name="portable", spec="spec.md", task=filename, task_mode="software",
+    )
+    archive_path = tmp_path / "out.zip"
+    publish_export(candidate, str(archive_path))
+    with zipfile.ZipFile(archive_path) as archive:
+        assert json.loads(archive.read("portable/meta.json"))["task"] == path
+        assert archive.read(f"portable/{path}") == payload
+
+
+@pytest.mark.parametrize("kind", ["zip", "tar.gz"])
+def test_archive_roundtrip(external, tmp_path, kind):
+    (external / "debug.log").write_text("internal")
+    target = tmp_path / f"portable.{kind}"
+    preview = publish_export(external, str(target), preview=True)
+    assert not target.exists()
+    assert publish_export(external, str(target))["format"] == kind
+    unpacked = tmp_path / "unpacked"
+    unpacked.mkdir()
+    if kind == "zip":
+        with zipfile.ZipFile(target) as archive:
+            names = archive.namelist()
+            archive.extractall(unpacked)
+    else:
+        with tarfile.open(target) as archive:
+            names = archive.getnames()
+            archive.extractall(unpacked, filter="data")
+    assert {name.split("/")[0] for name in names} == {"portable"}
+    assert not any(EXPORT_MARKER in name for name in names)
+    expected = ["assets/image.bin", "design/plan.md", "meta.json", "spec.md", "todo.json"]
+    assert preview["files"] == expected
+    assert sorted(
+        p.relative_to(unpacked / "portable").as_posix()
+        for p in (unpacked / "portable").rglob("*") if p.is_file()
+    ) == expected
+    for path in expected:
+        assert (unpacked / "portable" / path).read_bytes() == (external / path).read_bytes()
