@@ -4,8 +4,10 @@ import json
 from pathlib import PurePosixPath
 
 import pytest
+from common import load_meta
 from export_sources import (
     EXPORT_MARKER,
+    EXPORT_PREFIX,
     EXTERNAL_TASKS,
     _check_collisions,
     _normalize_bundle,
@@ -15,9 +17,104 @@ from export_sources import (
     _relative,
     is_internal_export_path,
     open_native_candidate,
+    prepare_external,
 )
 from spec_artifacts import ArtifactError
 from spec_session import SessionError, start_session
+
+
+@pytest.fixture
+def source(tmp_path, monkeypatch, export_context):
+    monkeypatch.setattr("export_sources.tempfile.tempdir", str(tmp_path))
+    root = tmp_path / "source"
+    (root / "docs").mkdir(parents=True)
+    (root / "docs/spec.md").write_text(
+        "# Spec\n\n[plan][plan]\n\n![map](../media/map%20one.png?size=2)\n\n"
+        "[plan]: plan.md#steps \"Plan\"\n\n`[code](missing.md)`\n",
+        encoding="utf-8",
+    )
+    (root / "docs/plan.md").write_text(
+        '<a id="steps"></a>\n## Steps\n\n[Spec](spec.md)\n', encoding="utf-8",
+    )
+    (root / "media/nested").mkdir(parents=True)
+    (root / "media/map one.png").write_bytes(b"first")
+    (root / "media/nested/map one.png").write_bytes(b"second")
+    (root / "tasks.json").write_text('{"done":true}', encoding="utf-8")
+    return root
+
+
+def prepare(root, **options):
+    options.setdefault("task_mode", "software")
+    return prepare_external(root, name="demo-spec", spec="docs/spec.md", **options)
+
+
+def test_prepares_portable_candidate(source, export_context):
+    candidate = prepare(
+        source, documents=["docs/plan.md"], assets=["media"],
+        task="tasks.json", fields=['example={"active":true}'], task_mode="general",
+    )
+    assert candidate.name == "demo-spec"
+    assert candidate.parent.name.startswith(EXPORT_PREFIX)
+    marker = json.loads((candidate / EXPORT_MARKER).read_text(encoding="utf-8"))
+    assert marker["task_status"] == "invalid"
+    assert (candidate / EXTERNAL_TASKS).read_bytes() == (source / "tasks.json").read_bytes()
+    assert not (candidate / "todo.json").exists()
+    main = (candidate / "spec.md").read_text(encoding="utf-8")
+    assert 'design/docs/plan.md#steps "Plan"' in main
+    assert "assets/media/map%20one.png?size=2" in main
+    assert "`[code](missing.md)`" in main
+    assert "(../../spec.md)" in (candidate / "design/docs/plan.md").read_text(encoding="utf-8")
+    assert (candidate / "assets/media/map one.png").read_bytes() == b"first"
+    assert (candidate / "assets/media/nested/map one.png").read_bytes() == b"second"
+    meta = load_meta(candidate)
+    assert meta.task_mode == "general"
+    assert meta.extras == {"example": {"active": True}, "task": "todo.json"}
+    assert not (meta.workdir or meta.main_worktree or meta.remote_url)
+    assert meta.branch == export_context.branch
+
+
+def test_rejects_unresolved_links_and_cleans_up(source):
+    with pytest.raises(ArtifactError, match="unresolved local link"):
+        prepare(source)
+    assert not list(source.parent.glob(f"{EXPORT_PREFIX}*"))
+
+
+def test_main_links_to_selected_unreferenced_plan(source):
+    (source / "docs/spec.md").write_text("# Spec\n", encoding="utf-8")
+    candidate = prepare(source, documents=["docs/plan.md"])
+    assert load_meta(candidate).extras["task"] == "todo.json"
+    main = (candidate / "spec.md").read_text(encoding="utf-8")
+    assert "](design/docs/plan.md)" in main
+
+
+def test_rejects_overflowing_metadata_number(source):
+    with pytest.raises(ArtifactError, match="JSON number out of range: 1e1000"):
+        prepare(source, fields=["scale=1e1000"])
+
+
+@pytest.mark.parametrize("field", ["workdir=\"/tmp/x\"", "artifacts=[]", "task_mode=1"])
+def test_rejects_reserved_fields(source, field):
+    with pytest.raises(ArtifactError, match="reserved metadata"):
+        prepare(source, fields=[field])
+
+
+def test_rejects_links_and_escaped_sources(source):
+    (source / "link").symlink_to(source / "docs", target_is_directory=True)
+    with pytest.raises(ArtifactError, match="symbolic link"):
+        prepare(source, assets=["link"])
+    with pytest.raises(ArtifactError, match="source-relative"):
+        prepare(source, assets=["../outside"])
+
+
+@pytest.mark.parametrize(("field", "hint"), [
+    ("user_name", "git config user.name"),
+    ("user_email", "git config user.email"),
+    ("project_name", "git config project.name"),
+])
+def test_preparation_reports_missing_workspace_metadata(source, export_context, field, hint):
+    setattr(export_context, field, " ")
+    with pytest.raises(ArtifactError, match=rf"{field}.*{hint}"):
+        prepare(source, documents=["docs/plan.md"], assets=["media"])
 
 
 def test_normalizes_document_links_and_preserves_assets(tmp_path):

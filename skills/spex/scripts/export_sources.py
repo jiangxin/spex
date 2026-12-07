@@ -8,6 +8,7 @@ import os
 import re
 import shutil
 import stat
+import tempfile
 import unicodedata
 from collections.abc import Iterable
 from contextlib import contextmanager
@@ -17,17 +18,20 @@ from urllib.parse import quote
 
 from artifact_links import is_external_reference, local_reference, validate_document_links
 from artifact_markdown import ensure_markdown_anchor, rewrite_markdown_destinations
-from common import SpecMeta, atomic_write_json
+from common import SpecMeta, atomic_write_json, local_iso_timestamp
+from config import get_project_context
 from spec_artifacts import (
     ASSETS_DIR,
     CREATE_PENDING,
     DEFAULT_MAIN,
     DESIGN_DIR,
+    DESIGN_FORMAT,
     EXECUTIONS_DIR,
     META_FILE,
     MODIFY_PENDING,
     MODIFY_STAGE_PREFIX,
     SESSION_FILE,
+    TODO_FILE,
     TODO_LOCK,
     VERSIONS_DIR,
     Artifact,
@@ -230,3 +234,80 @@ def _normalize_bundle(root, directory, main, documents, assets, meta):
     validate_artifact_layout(directory, artifacts, meta["format"])
     validate_document_links(directory, artifacts)
     atomic_write_json(directory / META_FILE, meta)
+
+
+def prepare_external(
+    source_dir: Path, *, name: str, spec: str, description: str = "", task: str | None = None,
+    documents: Iterable[str] = (), assets: Iterable[str] = (),
+    fields: Iterable[str] = (), task_mode: str, branch: str | None = None,
+) -> Path:
+    """Build a portable Spex directory ready for publication."""
+    if not name or name in (".", "..") or re.search(r"[/\\:\x00-\x1f\x7f]", name):
+        raise ArtifactError(f"{name!r}: expected a single specification directory name")
+    root = Path(source_dir)
+    if any(parent.is_symlink() for parent in (root, *root.parents)) or not root.is_dir():
+        raise ArtifactError(f"{root}: expected a regular source directory without symbolic links")
+    main = _relative(spec)
+    supporting = [_relative(entry) for entry in documents]
+    attachments = {file for entry in assets for file in _regular_files(root, _relative(entry))}
+    if attachments & {main, *supporting}:
+        raise ArtifactError("A file cannot be selected as both a document and an attachment")
+    task_bytes = None
+    marker = {
+        "spec_name": name, "task": TODO_FILE, "task_status": "missing", "task_source": "",
+        "todo_digest": None,
+    }
+    if task is not None:
+        relative_task = _relative(task)
+        task_source, _ = locate_bundle_file(root, relative_task)
+        task_bytes = task_source.read_bytes()
+        marker["task_source"] = relative_task.as_posix()
+        from todo_helper import validate_supplied_todo
+
+        try:
+            validate_supplied_todo(task_bytes)
+        except ArtifactError as exc:
+            marker.update(task_status="invalid", task_diagnostic=str(exc))
+        else:
+            target = (PurePosixPath(TODO_FILE) if relative_task.name == TODO_FILE
+                      else PurePosixPath("tasks") / relative_task.name)
+            if is_internal_export_path(target):
+                raise ArtifactError(f"{task}: task file name conflicts with a filtered export path")
+            marker.update(task_status="valid", task=target.as_posix())
+            del marker["todo_digest"]
+    ctx = get_project_context()
+    if branch is None and not ctx.branch:
+        reason = "detached HEAD" if ctx.top_workdir else "outside a Git worktree"
+        raise ArtifactError(f"{ctx.cwd}: cannot resolve branch ({reason}). "
+                            f"{_REQUIRED_METADATA['branch']}")
+    project = {
+        "user_name": ctx.user_name, "user_email": ctx.user_email,
+        "project_name": ctx.project_name, "remote_url": ctx.remote_url,
+        "branch": ctx.branch if branch is None else branch.strip(),
+    }
+    _validate_export_metadata(
+        {**project, "task_mode": task_mode}, source=ctx.cwd,
+        correction="Run export --prepare again with --task-mode software or general.",
+    )
+    meta = SpecMeta(
+        name=name, description=description, task_mode=task_mode, multi_spec=True,
+        format=DESIGN_FORMAT, created_at=local_iso_timestamp(), extras=_parse_fields(fields),
+        **project,
+    ).to_dict()
+    meta["task"] = marker["task"]
+    container = Path(tempfile.mkdtemp(prefix=EXPORT_PREFIX)).resolve()
+    directory = container / name
+    try:
+        directory.mkdir()
+        _normalize_bundle(root, directory, main, supporting, attachments, meta)
+        if task_bytes is not None:
+            target_file = directory / (
+                marker["task"] if marker["task_status"] == "valid" else EXTERNAL_TASKS
+            )
+            target_file.parent.mkdir(parents=True, exist_ok=True)
+            target_file.write_bytes(task_bytes)
+        atomic_write_json(directory / EXPORT_MARKER, marker)
+    except BaseException:
+        shutil.rmtree(container)
+        raise
+    return directory
