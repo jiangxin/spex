@@ -26,7 +26,7 @@ a separate temporary directory.
   or `general` for independent deliverables. Accept `--description`,
   `--task` and `--branch`, and repeat `--document`, `--asset`, or
   `--field` as provided.
-  Use source-relative paths for files and attachments. Go to Phase 2.
+  Use source-relative paths for files and attachments.
 
 Before Phase 2, read the external specification and supplied task source.
 Follow references needed to implement or verify the work. Include applicable
@@ -46,9 +46,11 @@ generated tasks that write or read that output. Source text can retain the
 historical paths. Use registered bundle paths and explicit anchors for
 links to imported documents.
 
+Go to Phase 2 after resolving these inputs.
+
 ## Phase 2: Prepare External Bundle
 
-Pass provided options to the preparation command. Keep the destination
+Pass the resolved options to the preparation command. Keep the destination
 for preview and publication.
 
 ```bash
@@ -101,9 +103,30 @@ Use `--candidate "$candidate_path"` in place of the spec name for every
 the prompt. Treat the supplied task source as reference data and retain
 its supported intent and sequence when converting it.
 
+### Check Semantic Coverage
+
+Map each source work item, binding constraint, and acceptance gate to its
+step in the draft task list or an explicit scope decision. Use the source
+ID or file and section to identify each item. For each mapped step, check
+that prerequisites, required ordering, independent acceptance checks and
+their expected results are explicit. Verify that referenced constraints
+and checks are available from the bundle or target workspace. Resolve output
+paths against Phase 1 and track any acceptance that depends on unavailable
+external evidence as unfinished.
+
+Fix task omissions before opening the transaction. If the review discovers
+a missing document or incorrect output mapping, correct Phase 1 inputs
+and repeat preparation and preview. If a required dependency cannot be
+resolved, report its source and affected step and stop.
+
+### Commit the Task List
+
 Start a transaction with `todo-helper transaction start`, add each step
-with `todo-helper append --step-name "$step_name" --details-from-stdin`,
-then run `todo-helper transaction commit`. On append or commit failure,
+with `todo-helper append --step-name "$step_name" --details-from-stdin`.
+Compare the appended steps with the checked draft before committing.
+If they differ, roll back and append the corrected list in a fresh
+transaction. Run `todo-helper transaction commit` only after the
+comparison passes. On append or commit failure,
 use `todo-helper transaction rollback` if this run opened the transaction
 and its lock remains. Keep the candidate and report the error. Go to
 Phase 5 only after a successful commit.
