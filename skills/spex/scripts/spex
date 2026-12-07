@@ -24,6 +24,8 @@ Commands (run directly):
               Archive completed specs (--dry-run to preview)
   config [get] [--all] [var ...]
                 Show spex configuration variables
+  export --candidate <spec-dir> <destination>
+                Export a Spex bundle or prepare an external specification
   init          Initialize spex environment
   list [--archives] [--all-projects]
                 List specs with progress
@@ -73,6 +75,13 @@ def _run_archive(argv=None):
     import archive
 
     archive.main(argv)
+
+
+def _run_export(argv=None):
+    """Run the export command."""
+    import export
+
+    export.main(argv)
 
 
 def _run_show(argv=None):
@@ -433,6 +442,7 @@ def _make_llm_error_handler(name):
 _CLI_COMMANDS = [
     ("archive", _run_archive),
     ("config", _run_config),
+    ("export", _run_export),
     ("init", _run_init),
     ("list", _run_list),
     ("merge", _run_merge),
@@ -598,7 +608,8 @@ def main(argv=None):
         args.command == "prompt" and remaining
         and remaining[0].replace("_", "-") in ("review-plan", "task-source")
     )
-    if not (read_only_list or read_only_prompt) and (enabled or trace_enabled()):
+    if (args.command != "export" and not (read_only_list or read_only_prompt)
+            and (enabled or trace_enabled())):
         log_path = resolve_debug_log_path(full_argv) if enabled and temporary is None else None
         with trace_command(
             log_path, full_argv, debug=enabled, temporary=temporary, log_handler=log_handler,
