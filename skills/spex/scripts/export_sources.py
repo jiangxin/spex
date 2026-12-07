@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import math
 import os
+import posixpath
 import re
 import shutil
 import stat
@@ -19,7 +20,9 @@ from urllib.parse import quote
 from artifact_links import is_external_reference, local_reference, validate_document_links
 from artifact_markdown import (
     anchor_imported_sections,
+    ensure_markdown_anchor,
     first_markdown_title,
+    markdown_sections,
     rewrite_markdown_destinations,
 )
 from common import SpecMeta, atomic_write_json, local_iso_timestamp
@@ -178,15 +181,26 @@ def _parse_json(text: str):
     return json.loads(text, parse_constant=invalid_constant, parse_float=finite_float)
 
 
-def _check_collisions(paths: Iterable[PurePosixPath]) -> None:
+def _check_collisions(mapping: dict[PurePosixPath, PurePosixPath]) -> None:
     entries = {}
-    files = set(paths)
-    for path in sorted(files):
+    for source, path in sorted(mapping.items()):
         for part in (path, *path.parents[:-1]):
             key = unicodedata.normalize("NFC", part.as_posix()).casefold()
-            original = entries.setdefault(key, part)
-            if original != part or (part != path and part in files):
-                raise ArtifactError(f"Conflicting export paths: {original} and {path}")
+            previous = entries.get(key)
+            if previous is None:
+                entries[key] = (part, source, path)
+                continue
+            original, other_source, other_path = previous
+            if original != part or part == path or original == other_path:
+                raise ArtifactError(
+                    f"Conflicting export paths: {other_source} -> {other_path} "
+                    f"and {source} -> {path}"
+                )
+
+
+def _bundle_path(source: PurePosixPath, spec_root: PurePosixPath, category: str) -> PurePosixPath:
+    relative = source.relative_to(spec_root) if spec_root in source.parents else source
+    return PurePosixPath(category) / relative
 
 
 def _remap_destination(reference: str, source: PurePosixPath, target: PurePosixPath, mapping):
@@ -202,7 +216,7 @@ def _remap_destination(reference: str, source: PurePosixPath, target: PurePosixP
     suffix = question + query + hashmark + fragment
     if not path:
         return suffix
-    return quote(os.path.relpath(mapped, target.parent), safe="/") + suffix
+    return quote(posixpath.relpath(mapped, target.parent), safe="/") + suffix
 
 
 def _normalize_bundle(root, directory, main, documents, assets, meta):
@@ -212,14 +226,21 @@ def _normalize_bundle(root, directory, main, documents, assets, meta):
         for entry in overrides.items() for path in entry
     ):
         raise ArtifactError("output_path_overrides must map plain path strings to path strings")
-    mapping = {source: PurePosixPath(ASSETS_DIR) / source for source in assets}
+    spec_root = main.parent
+    mapping = {source: _bundle_path(source, spec_root, ASSETS_DIR) for source in sorted(assets)}
     manifest = [DEFAULT_MAIN]
     for source in sorted(set(documents) - {main}):
-        target = PurePosixPath(DESIGN_DIR) / source
+        target = _bundle_path(source, spec_root, DESIGN_DIR)
         mapping[source] = target
         manifest.append(Artifact(target.as_posix(), "supporting", "design", "markdown"))
     mapping[main] = PurePosixPath(DEFAULT_MAIN.path)
-    _check_collisions(mapping.values())
+    _check_collisions(mapping)
+    main_content = _read_text(root, main, {".md"})
+    sections = markdown_sections(main_content, DEFAULT_MAIN.path)
+    index_anchor = "spex-export-files"
+    while index_anchor in sections:
+        index_anchor += "-index"
+    source_layout = "Paths and directory trees in the imported text describe the source layout."
     document_labels = {}
     for source, target in mapping.items():
         if is_internal_export_path(target):
@@ -229,19 +250,34 @@ def _normalize_bundle(root, directory, main, documents, assets, meta):
         if target.parts[0] == ASSETS_DIR:
             shutil.copyfile(root / source, file)
         else:
-            content = _read_text(root, source, {".md"})
+            content = main_content if source == main else _read_text(root, source, {".md"})
             if source != main:
                 label = first_markdown_title(content) or source.as_posix()
                 document_labels[target.as_posix()] = re.sub(r"([\\\[\]])", r"\\\1", label)
             normalized = rewrite_markdown_destinations(
                 content, lambda link: _remap_destination(link, source, target, mapping),
             )
-            if source == main and len(manifest) > 1:
+            if source == main:
+                normalized = ensure_markdown_anchor(normalized, target.as_posix())
                 links = "\n".join(
                     f"- [{document_labels[item.path]}]({quote(item.path, safe='/')})"
+                    f" → `{item.path}`"
                     for item in manifest[1:]
                 )
-                normalized = normalized.rstrip() + f"\n\n## Supporting documents\n\n{links}\n"
+                files = [f"- Main specification → `{target}`", f"- Task file → `{meta['task']}`"]
+                if links:
+                    files.append(links)
+                files.extend(f"- Attachment → `{mapping[path]}`" for path in sorted(assets))
+                normalized = (
+                    normalized.rstrip() + f'\n\n<a id="{index_anchor}"></a>\n'
+                    f"## Exported files\n\n{source_layout}\n\n" + "\n".join(files) + "\n"
+                )
+            else:
+                index_link = posixpath.relpath(DEFAULT_MAIN.path, target.parent)
+                normalized = (
+                    normalized.rstrip() + f"\n\n> {source_layout} "
+                    f"See [exported files]({index_link}#{index_anchor}) for bundle paths.\n"
+                )
             if source == main and overrides:
                 paths = "\n".join(f"- `{old}` → `{new}`" for old, new in overrides.items())
                 normalized = (

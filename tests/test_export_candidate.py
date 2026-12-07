@@ -16,13 +16,33 @@ from todo_helper import main as todo_main
 def prepared(tmp_path, monkeypatch, export_context):
     monkeypatch.setattr("export_sources.tempfile.tempdir", str(tmp_path))
     source = tmp_path / "external"
-    source.mkdir()
-    (source / "source.md").write_text("# Imported specification\n", encoding="utf-8")
-    (source / "design.md").write_text("# Supporting design\n", encoding="utf-8")
-    (source / "todo.json").write_text("Old task <completed>\n", encoding="utf-8")
+    spec = "specs/001-photo-organizer"
+    files = {
+        f"{spec}/source.md": "# Imported specification\n\n[Plan](design.md#plan)\n",
+        f"{spec}/design.md": (
+            '<a id="plan"></a>\n# Supporting design\n\n'
+            '[UI](contracts/ui.md)\n\n'
+            '```text\nspecs/001-photo-organizer/\n└── source.md\n```\n'
+        ),
+        f"{spec}/contracts/ui.md": (
+            "# UI\n\n[Spec](../source.md)\n\n![Tile](../images/tile%20one.png?size=2)\n"
+        ),
+        f"{spec}/checklists/requirements.md": "# Requirements\n\n[Spec](../source.md)\n",
+        f"{spec}/images/tile one.png": "tile",
+        f"{spec}/todo.json": "Old task <completed>\n",
+        f"{spec}-reference/notes.md": "# Neighboring spec\n",
+        ".specify/memory/constitution.md": "# Constitution\n",
+    }
+    for path, content in files.items():
+        file = source / path
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_text(content, encoding="utf-8")
     return prepare_external(
-        source, name="portable-spec", spec="source.md", documents=["design.md"],
-        task="todo.json", task_mode="software",
+        source, name="portable-spec", spec=f"{spec}/source.md",
+        documents=[f"{spec}/design.md", f"{spec}/contracts/ui.md",
+                   f"{spec}/checklists/requirements.md", f"{spec}-reference/notes.md",
+                   ".specify/memory/constitution.md"],
+        assets=[f"{spec}/images"], task=f"{spec}/todo.json", task_mode="software",
     )
 
 
@@ -45,13 +65,15 @@ def test_render_and_commit_candidate(prepared, monkeypatch, capsys):
     assert "Custom task prompt." in rendered
     assert "Imported specification" in rendered
     assert "design/design.md" in rendered
+    assert "Supporting design" in rendered
+    assert "design/contracts/ui.md" in rendered
     assert "Old task &lt;completed&gt;" in rendered
     assert "Expected a UTF-8 JSON task list" in rendered
     with pytest.raises(ArtifactError, match="committed"):
         with open_export_candidate(prepared):
             pytest.fail("unplanned bundle was opened")
     transaction(prepared, "start")
-    append(prepared, monkeypatch)
+    append(prepared, monkeypatch, "[Design](design/design.md#plan)")
     transaction(prepared, "commit")
     with open_export_candidate(prepared) as directory:
         tasks = json.loads((directory / "todo.json").read_text())
@@ -70,7 +92,17 @@ def test_render_and_commit_candidate(prepared, monkeypatch, capsys):
 def test_exports_generated_todo_only(prepared, monkeypatch, tmp_path, suffix):
     target = str(tmp_path / "published") + suffix
     preview = publish_export(prepared, target, preview=True)
-    assert preview["files"] == ["design/design.md", "meta.json", "spec.md"]
+    expected = [
+        "assets/images/tile one.png",
+        "design/.specify/memory/constitution.md",
+        "design/checklists/requirements.md",
+        "design/contracts/ui.md",
+        "design/design.md",
+        "design/specs/001-photo-organizer-reference/notes.md",
+        "meta.json",
+        "spec.md",
+    ]
+    assert preview["files"] == expected
     assert not (tmp_path / "published").exists()
     with pytest.raises(ArtifactError, match="must be committed"):
         publish_export(prepared, target)
@@ -79,7 +111,7 @@ def test_exports_generated_todo_only(prepared, monkeypatch, tmp_path, suffix):
     transaction(prepared, "commit")
     preview = publish_export(prepared, target, preview=True)
     result = publish_export(prepared, target)
-    assert preview["files"] == ["design/design.md", "meta.json", "spec.md", "todo.json"]
+    assert preview["files"] == [*expected, "todo.json"]
     published = tmp_path / "published"
     if suffix != "/":
         unpacked = tmp_path / "unpacked"
@@ -89,6 +121,19 @@ def test_exports_generated_todo_only(prepared, monkeypatch, tmp_path, suffix):
         file.relative_to(published).as_posix() for file in published.rglob("*") if file.is_file()
     ) == preview["files"]
     assert (published / "todo.json").read_bytes() == (prepared / "todo.json").read_bytes()
+    main = (published / "spec.md").read_text()
+    meta = json.loads((published / "meta.json").read_bytes())
+    assert sorted(item["path"] for item in meta["artifacts"]) == [*expected[1:6], "spec.md"]
+    assert "[Plan](design/design.md#plan)" in main
+    assert all(f"`{path}`" in main for path in expected if path != "meta.json")
+    assert f"`{meta['task']}`" in main
+    ui = (published / "design/contracts/ui.md").read_text()
+    assert "[Spec](../../spec.md)" in ui
+    assert "![Tile](../../assets/images/tile%20one.png?size=2)" in ui
+    plan = (published / "design/design.md").read_text()
+    assert "specs/001-photo-organizer/\n└── source.md" in plan
+    assert "describe the source layout" in plan
+    assert "[exported files](../spec.md#spex-export-files)" in plan
 
 
 def test_invalid_plan_rolls_back_and_retries(prepared, monkeypatch):

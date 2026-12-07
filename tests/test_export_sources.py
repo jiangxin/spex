@@ -56,10 +56,10 @@ def test_prepares_portable_candidate(source, export_context):
     assert (candidate / EXTERNAL_TASKS).read_bytes() == (source / "tasks.json").read_bytes()
     assert not (candidate / "todo.json").exists()
     main = (candidate / "spec.md").read_text(encoding="utf-8")
-    assert 'design/docs/plan.md#steps "Plan"' in main
+    assert 'design/plan.md#steps "Plan"' in main
     assert "assets/media/map%20one.png?size=2" in main
     assert "`[code](missing.md)`" in main
-    assert "(../../spec.md)" in (candidate / "design/docs/plan.md").read_text(encoding="utf-8")
+    assert "(../spec.md)" in (candidate / "design/plan.md").read_text(encoding="utf-8")
     assert (candidate / "assets/media/map one.png").read_bytes() == b"first"
     assert (candidate / "assets/media/nested/map one.png").read_bytes() == b"second"
     meta = load_meta(candidate)
@@ -83,14 +83,12 @@ def test_main_links_to_selected_unreferenced_plan(source):
     candidate = prepare(source, documents=["docs/plan.md", "checks.md"])
     assert load_meta(candidate).extras["task"] == "todo.json"
     main = (candidate / "spec.md").read_text(encoding="utf-8")
-    assert "[docs/plan.md](design/docs/plan.md)" in main
+    assert "[docs/plan.md](design/plan.md)" in main
     assert r"[Acceptance \[checks\]](design/checks.md)" in main
     sections = markdown_sections(main, "spec.md")
     assert "source" in sections
-    assert any(
-        key.startswith("spex-section-") and text.startswith("## Supporting documents")
-        for key, text in sections.items()
-    )
+    assert sections["spex-export-files"].startswith("## Exported files")
+    assert "Task file → `todo.json`" in sections["spex-export-files"]
 
 
 def test_rejects_overflowing_metadata_number(source):
@@ -123,9 +121,24 @@ def test_rejects_links_and_escaped_sources(source):
         prepare(source, assets=["../outside"])
 
 
-def test_rejects_equivalent_target_spellings():
+@pytest.mark.parametrize("first,second", [
+    ("media/foo", "Media/bar"),
+    ("caf\u00e9/foo", "cafe\u0301/bar"),
+    ("media", "media/bar"),
+])
+def test_rejects_conflicting_asset_paths(first, second):
     with pytest.raises(ArtifactError, match="Conflicting export paths"):
-        _check_collisions(map(PurePosixPath, ("assets/media/foo", "assets/Media/bar")))
+        _check_collisions({
+            PurePosixPath("source/foo"): PurePosixPath("assets") / first,
+            PurePosixPath("source/bar"): PurePosixPath("assets") / second,
+        })
+
+
+def test_rejects_document_collision_after_relocation(source):
+    (source / "plan.md").write_text("# Other plan\n", encoding="utf-8")
+    with pytest.raises(ArtifactError, match=r"docs/plan.md -> design/plan.md and plan.md"):
+        prepare(source, documents=["plan.md", "docs/plan.md"], assets=["media"])
+    assert not list(source.parent.glob(f"{EXPORT_PREFIX}*"))
 
 
 @pytest.mark.parametrize(("field", "hint"), [

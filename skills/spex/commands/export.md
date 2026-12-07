@@ -71,7 +71,11 @@ On nonzero exit, report stderr and the candidate path and stop. After
 exit 0, validate the [preview result](#results). Compare `files` with
 the requested main specification, `meta.json`, each selected design
 document under `design/`, and each selected asset under `assets/`.
-Expand requested asset directories when checking coverage.
+Expand requested asset directories when checking coverage. For documents
+and assets under the parent of `--spec`, strip that parent prefix before
+adding `design/` or `assets/`. For files outside that parent, keep the
+full source-relative path under the category directory. Use the mapped
+paths in the preview and the actual candidate anchors for task references.
 
 Compare the preparation result's `task_source` to the requested task
 file before using `task_status`. If the user provided a task source and
