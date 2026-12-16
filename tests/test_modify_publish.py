@@ -6,6 +6,7 @@ from dataclasses import asdict
 from types import SimpleNamespace
 
 import modify_publish
+import modify_stage
 import pytest
 import todo_helper
 from common import SpecMeta
@@ -44,8 +45,8 @@ def owned_draft(draft, monkeypatch):
     live, stage = draft
     candidate, record = stage()
     owner = record["owner"]
-    update_session(
-        live, owner, staged=True, baseline_files=record["baseline_files"], pre_action="not_needed",
+    modify_stage.update_stage(
+        live, record, staged=True, baseline_files=record["baseline_files"], pre_action="not_needed",
     )
     monkeypatch.setenv(SESSION_ENV, owner)
     monkeypatch.setattr(create_helper, "resolve_spec_dir", lambda _name, **_: live)
@@ -578,12 +579,64 @@ def test_publish_rejects_candidate_drift_before_install(owned_draft, monkeypatch
         finalize()
 
     assert fingerprint(live, bundle_files(live)) == original
-    if boundary == "after-validation":
-        assert read_session(live) == before
-    else:
-        assert read_session(live)["phase"] == "publishing"
+    assert read_session(live) == before
+    assert modify_stage.read_stage(live)["phase"] == "editing"
     assert not (live / "versions").exists()
     assert document.read_text(encoding="utf-8") == broken
+
+
+@pytest.mark.parametrize("boundary", ["meta.json", "todo.json", "transaction.json"])
+def test_interrupted_freeze_revalidates_before_publication(owned_draft, monkeypatch, boundary):
+    live, candidate, finalize = owned_draft
+    original = fingerprint(live, bundle_files(live))
+    before = modify_stage.read_stage(live)
+    write = modify_publish.atomic_write_json
+
+    def interrupt(path, data):
+        if path.name == boundary:
+            raise KeyboardInterrupt
+        write(path, data)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(modify_publish, "atomic_write_json", interrupt)
+        patch.setattr(modify_stage, "atomic_write_json", interrupt)
+        with pytest.raises(KeyboardInterrupt):
+            finalize()
+    assert modify_stage.read_stage(live) == before
+    assert read_session(live)["phase"] == "editing"
+    assert fingerprint(live, bundle_files(live)) == original
+    assert not (live / "versions").exists()
+
+    document = candidate / "spec.md"
+    document.write_text("[Broken](missing.md)")
+    with pytest.raises(SystemExit, match="missing.md"):
+        finalize()
+    assert fingerprint(live, bundle_files(live)) == original
+    document.write_text("# Corrected")
+    finalize()
+    assert (live / "spec.md").read_text() == "# Corrected"
+
+
+def test_install_requires_compact_frozen_intent(owned_draft, monkeypatch):
+    live, candidate, finalize = owned_draft
+    original = fingerprint(live, bundle_files(live))
+
+    def stop_before_install(*args):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(modify_publish, "_install_publication", stop_before_install)
+    with pytest.raises(KeyboardInterrupt):
+        finalize()
+    assert fingerprint(live, bundle_files(live)) == original
+    intent = modify_stage.read_stage(live)
+    assert intent["phase"] == "publishing"
+    assert intent["baseline_version"] == 1 and intent["save_spec_versions"] is True
+    assert intent["baseline_files"] == original
+    assert intent["publish_files"] == fingerprint(candidate, bundle_files(candidate))
+    assert intent["pre_action"] == "not_needed" and intent["post_action"] == "pending"
+    for record in (intent, read_session(live)):
+        assert "candidate_normalization" not in record and "candidate_files" not in record
+        assert "Task 2" not in json.dumps(record) and "custom" not in json.dumps(record)
 
 
 @pytest.mark.slow

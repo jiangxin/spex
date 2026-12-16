@@ -29,6 +29,7 @@ from modify_stage import (
     read_bundle_metadata,
     stage_root,
     staged_todo_path,
+    update_stage,
     verify_baseline,
 )
 from published_revision import finish_publication
@@ -304,41 +305,30 @@ def _start_publication(spec_dir, active, capture_branch):
     files = fingerprint(plan.candidate, bundle_files(plan.candidate))
     if files != plan.candidate_files:
         raise ValueError(f"staged candidate changed after validation: {plan.candidate}")
-    files = {**plan.candidate_files}
     for name, payload in ((META_FILE, plan.metadata), (TODO_FILE, plan.todo)):
-        files[name] = hashlib.sha256(atomic_json_text(payload).encode("utf-8")).hexdigest()
+        digest = hashlib.sha256(atomic_json_text(payload).encode("utf-8")).hexdigest()
+        if files[name] != digest:
+            if fingerprint(plan.candidate, (name,))[name] != files[name]:
+                raise ValueError(f"staged candidate changed after validation: {name}")
+            atomic_write_json(plan.candidate / name, payload)
+            files[name] = digest
+    # Freeze only the exact bytes derived from the validated plan. A failed
+    # write leaves the stage editable and the next attempt validates it anew.
+    if fingerprint(plan.candidate, bundle_files(plan.candidate)) != files:
+        raise ValueError(f"staged candidate changed after normalization: {plan.candidate}")
     created_directories = {
         str(parent) for name in files for parent in PurePosixPath(name).parents
         if not (spec_dir / parent).exists()
     }
-    return update_session(
-        spec_dir, active["owner"], phase="publishing", baseline_version=plan.version,
+    return update_stage(
+        spec_dir, active, phase="publishing", baseline_version=plan.version,
         publish_files=files, post_action="pending", branch_description=branch_state,
         repository_worktree=str(plan.repository_worktree) if plan.repository_worktree else None,
         repository_oid=plan.repository_oid,
         save_spec_versions=save_versions,
         created_directories=sorted(created_directories, key=lambda name: (-name.count("/"), name)),
         created_versions=created_versions,
-        candidate_files=plan.candidate_files,
-        candidate_normalization={META_FILE: plan.metadata, TODO_FILE: plan.todo},
     )
-
-
-def _normalize_publication_candidate(candidate, active):
-    # The durable intent permits either byte sequence after an interrupted write.
-    normalization = active.get("candidate_normalization")
-    if normalization is None:
-        return
-    before = active["candidate_files"]
-    after = active["publish_files"]
-    actual = fingerprint(candidate, bundle_files(candidate))
-    if actual.keys() != before.keys() or any(
-        digest not in (before[name], after[name]) for name, digest in actual.items()
-    ):
-        raise ValueError(f"staged candidate changed after publication intent: {candidate}")
-    for name, payload in normalization.items():
-        if actual[name] != after[name]:
-            atomic_write_json(candidate / name, payload)
 
 
 def _install_publication(spec_dir, active, candidate):
@@ -387,8 +377,6 @@ def publish(spec_dir, active, *, capture_branch, sync_branch, run_post_action, c
     if active["phase"] not in ("publishing", "publish-hook", "publish-commit"):
         raise ValueError(f"{spec_dir}: cannot publish during modify phase {active['phase']}")
     _, candidate = verify_baseline(spec_dir, active)
-    if active["phase"] == "publishing":
-        _normalize_publication_candidate(candidate, active)
     if fingerprint(candidate, bundle_files(candidate)) != active["publish_files"]:
         raise ValueError(f"staged candidate changed after publication intent: {candidate}")
     if not fresh:
