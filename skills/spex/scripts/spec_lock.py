@@ -77,14 +77,36 @@ def acquire(spec_dir: Path, command: str):
                 f"{spec_dir}: locked by {active['command']} since {active['created_at']}. "
                 "Use spex lock status to inspect."
             )
-        owner = secrets.token_hex(32)
-        record = {"command": command, "owner": _digest(owner), "created_at": local_iso_timestamp()}
-        with tempfile.NamedTemporaryFile(dir=spec_dir, mode="wb") as temp:
+        return _publish(spec_dir, command, replace=False)
+
+
+def takeover(spec_dir: Path, expected: str, *, confirm_stopped: bool = False):
+    """Rotate ownership only for the exact lock inspected by the operator."""
+    if confirm_stopped is not True:
+        raise SessionError("Confirm the agent and its children stopped with --confirm-stopped")
+    with _directory_lock(spec_dir, write=True):
+        active = read_lock(spec_dir)
+        if not active or _status(active)["id"] != expected:
+            raise SessionError(f"{spec_dir}: lock missing or changed. Run spex lock status.")
+        return _publish(spec_dir, active["command"], replace=True)
+
+
+def _publish(spec_dir: Path, command: str, *, replace: bool):
+    """Publish a complete record under the directory write lock."""
+    owner = secrets.token_hex(32)
+    record = {"command": command, "owner": _digest(owner), "created_at": local_iso_timestamp()}
+    temp = tempfile.NamedTemporaryFile(dir=spec_dir, mode="wb", delete=False)
+    try:
+        with temp:
             os.fchmod(temp.fileno(), 0o600)
             temp.write(atomic_json_text(record).encode())
-            temp.flush()
+        if replace:
+            os.replace(temp.name, spec_dir / LOCK_FILE)
+        else:
             os.link(temp.name, spec_dir / LOCK_FILE)
-        return {**_status(record), "owner": owner}
+    finally:
+        Path(temp.name).unlink(missing_ok=True)
+    return {**_status(record), "owner": owner}
 
 
 def release(spec_dir: Path, owner: str):
