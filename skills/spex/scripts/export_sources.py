@@ -47,7 +47,8 @@ from spec_artifacts import (
     resolve_artifacts,
     validate_artifact_layout,
 )
-from spec_session import guard_spec
+from spec_lock import LOCK_FILE
+from spec_session import guard_spec, require_settled
 from task_mode import TASK_MODES
 
 EXPORT_PREFIX = "spex-export-"
@@ -120,6 +121,7 @@ def open_native_candidate(directory: Path):
         meta = load_export_metadata(directory)
         if os.path.lexists(directory / TODO_LOCK):
             raise ArtifactError(f"{directory / TODO_LOCK}: unfinished TODO transaction")
+        require_settled(directory)
         artifacts = resolve_artifacts(directory, meta.artifacts)
         validate_artifact_layout(directory, artifacts, meta.format)
         yield meta
@@ -150,6 +152,16 @@ def _regular_files(root: Path, path: PurePosixPath):
             yield from _regular_files(root, _relative((path / child.name).as_posix()))
     else:
         raise ArtifactError(f"{item}: expected a regular file or directory")
+
+
+def _validate_external_sources(root, sources):
+    """Reject native and staged inputs before normalization loses their provenance."""
+    directories = {parent for source in sources for parent in (root / source).parents}
+    for directory in directories:
+        if directory.name.casefold().startswith(MODIFY_STAGE_PREFIX):
+            raise ArtifactError(f"{directory}: unpublished modify candidate")
+        if any(os.path.lexists(directory / marker) for marker in (META_FILE, LOCK_FILE)):
+            raise ArtifactError(f"{directory}: export a native specification with --candidate")
 
 
 def _read_text(root: Path, path: PurePosixPath, extensions: set[str]) -> str:
@@ -326,9 +338,15 @@ def prepare_external(
     root = Path(source_dir)
     if any(parent.is_symlink() for parent in (root, *root.parents)) or not root.is_dir():
         raise ArtifactError(f"{root}: expected a regular source directory without symbolic links")
+    root = root.resolve()
     main = _relative(spec)
     supporting = [_relative(entry) for entry in documents]
     attachments = {file for entry in assets for file in _regular_files(root, _relative(entry))}
+    relative_task = _relative(task) if task is not None else None
+    sources = {main, *supporting, *attachments}
+    if relative_task is not None:
+        sources.add(relative_task)
+    _validate_external_sources(root, sources)
     if attachments & {main, *supporting}:
         raise ArtifactError("A file cannot be selected as both a document and an attachment")
     task_bytes = None
@@ -336,8 +354,7 @@ def prepare_external(
         "spec_name": name, "task": TODO_FILE, "task_status": "missing", "task_source": "",
         "todo_digest": None, "task_contract": TASK_CONTRACT_VERSION,
     }
-    if task is not None:
-        relative_task = _relative(task)
+    if relative_task is not None:
         task_source, _ = locate_bundle_file(root, relative_task)
         task_bytes = task_source.read_bytes()
         marker["task_source"] = relative_task.as_posix()

@@ -233,3 +233,36 @@ def test_exclusive_acquisition(tmp_path, after_crash, monkeypatch):
     owners = [args[2].get(timeout=2) for _ in contenders]
     assert owners.count(None) == 1
     release(tmp_path, next(filter(None, owners)))
+
+
+@pytest.mark.parametrize("blocker", ["backup", "pending", "review-plan", "modify", "apply"])
+def test_independent_writes_and_publication(tmp_path, monkeypatch, export_metadata, blocker):
+    import archive
+    import meta_helper
+    import review_helper
+    from export_sources import open_native_candidate
+
+    spec = tmp_path / "example"
+    spec.mkdir()
+    (spec / "meta.json").write_text(json.dumps(export_metadata))
+    (spec / "spec.md").write_text("# Spec")
+    monkeypatch.setattr(meta_helper, "resolve_spec_dir", lambda name: spec)
+    task = {"completed_at": "2026-12-16"}
+    if blocker == "pending":
+        task["pending_action"] = {"kind": "post-action", "started": True}
+    elif blocker == "backup":
+        (spec / "todo.json.lock").touch()
+    else:
+        lock = acquire(spec, blocker)
+        if blocker != "apply":
+            monkeypatch.setenv(SESSION_ENV, lock["owner"])
+    (spec / "todo.json").write_text(json.dumps([task]))
+    before = {p: p.read_bytes() for p in spec.iterdir()}
+    with pytest.raises(SystemExit):
+        meta_helper.main([spec.name, "description", "changed"])
+    with pytest.raises(SystemExit):
+        review_helper.save_review(spec / "review-step-1.json", {"findings": []})
+    with pytest.raises(ValueError, match="locked|transaction|pending"), open_native_candidate(spec):
+        pytest.fail("busy export")
+    assert archive.archive_single_spec(spec.name, tmp_path, tmp_path / "out", force=True) is None
+    assert {p: p.read_bytes() for p in spec.iterdir()} == before

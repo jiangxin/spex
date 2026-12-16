@@ -117,7 +117,7 @@ def _publish(spec_dir: Path, command: str, *, replace: bool):
     """Publish a complete record under the directory write lock."""
     owner = secrets.token_hex(32)
     record = {"command": command, "owner": _digest(owner), "created_at": local_iso_timestamp()}
-    temp = tempfile.NamedTemporaryFile(dir=spec_dir, mode="wb", delete=False)
+    temp = tempfile.NamedTemporaryFile(dir=spec_dir, mode="wb", suffix=".tmp", delete=False)
     try:
         with temp:
             os.fchmod(temp.fileno(), 0o600)

@@ -1724,6 +1724,12 @@ class TestApplyOneStepCompletedSpecAndDedupe:
         _index(phase1, "--must-undone-or-locked")
         _index(phase1, "same filter skips completed")
         _index(phase1, "pending_action")
+        phase8 = _h3_section(apply, "Phase 8: Next Task")
+        _index(phase8, "to Phase 9 after [releasing apply ownership]")
+        cleanup = _h3_section(_read(APPLY_TASK_PHASES), "Cleanup")
+        assert _index(cleanup, 'lock release "$spec_path"') < _index(
+            cleanup, "Acquire separately for the next spec in `--all`"
+        )
 
 
 class TestHandoffChecklistAndRetryPreconditions:

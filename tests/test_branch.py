@@ -715,7 +715,8 @@ class TestCliPostAction:
 
 class TestCliSubmit:
     @pytest.fixture(autouse=True)
-    def mock_submit_hooks(self):
+    def mock_submit_hooks(self, tmp_path):
+        (tmp_path / "todo.json").write_text(json.dumps([{"completed_at": "2026-12-16"}]))
         with patch("hooks.run_pre_action"), patch("hooks.run_post_action"):
             yield
 

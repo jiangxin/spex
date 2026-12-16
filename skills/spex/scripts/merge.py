@@ -112,21 +112,13 @@ def cli_submit(argv=None, command="submit") -> None:
     """CLI: submit (merge) a spex branch back to target. Output JSON."""
     import common
     import config as cfg
-    import hooks
-    from branch import (
-        branch_exists,
-        create_and_switch_branch,
-        merge_branch,
-        resolve_default_branch,
-        switch_branch,
-    )
+    from spec_session import SessionError, guard_spec
 
     parser = _build_submit_parser()
     parsed = parser.parse(argv)
     spec_name = parsed.name
 
     ctx = cfg.get_project_context()
-    conf = ctx.config
 
     if not spec_name:
         candidates = _find_submittable_specs(ctx)
@@ -142,11 +134,31 @@ def cli_submit(argv=None, command="submit") -> None:
 
             selected = prompt_selection(candidates)
             spec_dir = selected.path
-            spec_name = selected.name
     else:
         spec_dir = common.resolve_spec_dir(spec_name)
-        spec_name = spec_dir.name if spec_dir else spec_name
 
+    try:
+        with guard_spec(spec_dir, write=not parsed.dry_run, require_idle=True):
+            _submit(spec_dir, ctx, parsed, command)
+    except SessionError as exc:
+        _fail_with_errors({"action": ctx.config["submit_method"], "source": "", "target": "",
+                           "errors": [str(exc)]})
+
+
+def _submit(spec_dir, ctx, parsed, command):
+    import common
+    import hooks
+    from branch import (
+        branch_exists,
+        create_and_switch_branch,
+        merge_branch,
+        resolve_default_branch,
+        switch_branch,
+    )
+    from spec_session import require_settled
+
+    conf = ctx.config
+    spec_name = spec_dir.name
     if not ctx.is_related_to(spec_dir):
         meta = common.load_meta(spec_dir)
         workdir = meta.workdir if meta else "(unknown)"
@@ -164,7 +176,7 @@ def cli_submit(argv=None, command="submit") -> None:
     errors: list[str] = []
 
     todo_backup = spec_dir / "todo.json.lock"
-    if todo_backup.exists():
+    if todo_backup.exists() or todo_backup.is_symlink():
         quoted_name = shlex.quote(spec_name)
         errors.append(
             f"Unfinished todo transaction at '{todo_backup}'. Finish it with "
@@ -173,6 +185,11 @@ def cli_submit(argv=None, command="submit") -> None:
         )
         _fail_with_errors({"action": method, "source": source, "target": target,
                            "errors": errors})
+
+    require_settled(spec_dir)
+    if not common.is_spec_completed(spec_dir):
+        _fail_with_errors({"action": method, "source": source, "target": target,
+                           "errors": [f"{spec_dir}: specification is not completed"]})
 
     if not source:
         errors.append("No spex_branch in spec meta.json")

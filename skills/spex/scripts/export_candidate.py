@@ -28,7 +28,7 @@ from spec_artifacts import (
     resolve_artifacts,
     validate_artifact_layout,
 )
-from spec_session import guard_spec
+from spec_session import guard_spec, require_settled
 
 _COMMIT_POLICIES = {"required": "false", "if-changed": "auto", "none": "true"}
 
@@ -137,6 +137,7 @@ def open_export_candidate(path, *, preview=False):
             or (generated and not pending and marker["todo_digest"] != todo_digest(directory))
         ):
             raise ArtifactError(f"{directory}: export TODO must be committed before publication")
+        require_settled(directory)
         meta = external_meta(directory)
         artifacts = resolve_artifacts(directory, meta.artifacts)
         validate_artifact_layout(directory, artifacts, meta.format)

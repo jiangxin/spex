@@ -53,6 +53,24 @@ def _setup_topic(tmp_path, spec_name="my-topic", spex_branch="spex/test",
     return specs, spec_dir
 
 
+@pytest.mark.parametrize("dry_run", [True, False])
+@pytest.mark.parametrize("started", [True, False])
+def test_named_merge_rejects_pending_hook(tmp_path, capsys, dry_run, started):
+    specs, spec = _setup_topic(tmp_path)
+    todo = spec / "todo.json"
+    tasks = json.loads(todo.read_text())
+    tasks[0]["pending_action"] = {"kind": "post-action", "started": started}
+    todo.write_text(json.dumps(tasks))
+    ctx = _mock_project_context(tmp_path)
+    args = [spec.name, "--dry-run"] if dry_run else [spec.name]
+    with patch("config.get_project_context", return_value=ctx), \
+         patch("common.get_specs_dir", return_value=specs), \
+         patch("merge._plan_merge") as plan, pytest.raises(SystemExit):
+        spex_merge.cli_submit(args)
+    plan.assert_not_called()
+    assert "pending_action" in json.loads(capsys.readouterr().out)["errors"][0]
+
+
 @pytest.mark.slow
 class TestDryRun:
     """Tests for --dry-run flag in cli_submit."""
@@ -188,6 +206,7 @@ class TestAutoSelect:
     def test_auto_select_no_topics(self, tmp_path, caplog):
         specs = tmp_path / "specs"
         specs.mkdir(parents=True)
+        (specs / "todo.json").write_text(json.dumps([{"completed_at": "2026-12-16"}]))
         ctx = _mock_project_context(top_workdir=str(tmp_path))
 
         with patch("config.get_project_context", return_value=ctx), \
@@ -238,6 +257,7 @@ class TestNoSpexBranch:
         )
         specs = tmp_path / "spex" / "specs" / "no-branch-spec"
         specs.mkdir(parents=True)
+        (specs / "todo.json").write_text(json.dumps([{"completed_at": "2026-12-16"}]))
         (specs / "meta.json").write_text(
             json.dumps({
                 "name": "no-branch-spec",
@@ -277,6 +297,7 @@ class TestNonMergeSubmitMethod:
         )
         specs = tmp_path / "spex" / "specs" / "pr-spec"
         specs.mkdir(parents=True)
+        (specs / "todo.json").write_text(json.dumps([{"completed_at": "2026-12-16"}]))
         (specs / "meta.json").write_text(
             json.dumps({
                 "name": "pr-spec",

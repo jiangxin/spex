@@ -48,6 +48,26 @@ def read_session(spec_dir: Path) -> dict | None:
     return record
 
 
+def require_settled(spec_dir, *, editing_allowed=False):
+    """Reject unrelated work while publication or task recovery is pending."""
+    from common import load_todo, require_no_pending
+    from modify_session import guard_modify
+    from modify_stage import staged_spec_directory
+    from published_revision import guard_create
+    from spec_artifacts import TODO_LOCK
+
+    if staged_spec_directory(spec_dir.resolve()):
+        raise SessionError(f"{spec_dir}: unpublished modify candidate")
+    if os.path.lexists(spec_dir / TODO_LOCK):
+        raise SessionError(f"{spec_dir}: open todo transaction at {spec_dir / TODO_LOCK}")
+    try:
+        guard_create(spec_dir)
+        guard_modify(spec_dir, editing_allowed=editing_allowed)
+        require_no_pending(load_todo(spec_dir))
+    except ValueError as exc:
+        raise SessionError(str(exc)) from exc
+
+
 def _check_owner(spec_dir, owner, *, write, commands, require_idle):
     from spec_lock import authorize, conflict, read_lock
 

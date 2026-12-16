@@ -1348,7 +1348,7 @@ class TestDoneUndoneFilter:
     def test_must_undone_or_locked_retains_pending_local_specs(
         self, tmp_path, monkeypatch, capsys,
     ):
-        from spec_session import start_session
+        from spec_lock import acquire
 
         self._setup(tmp_path, monkeypatch)
         specs = tmp_path / "specs"
@@ -1364,7 +1364,7 @@ class TestDoneUndoneFilter:
         finalizing = specs / "finalizing"
         _setup_topic(finalizing, str(tmp_path / "project-a"))
         _make_todo(finalizing, [_task("1")])
-        start_session(finalizing, "apply", phase="finalizing")
+        acquire(finalizing, "apply-one-step")
         main(["--json", "--must-undone-or-locked"])
         result = json.loads(capsys.readouterr().out)
         expected = {"locked-topic", "undone-topic", "finalizing"}
@@ -1388,3 +1388,34 @@ class TestDoneUndoneFilter:
 
         out = capsys.readouterr().out
         assert "undone-topic" in out
+
+    @pytest.mark.parametrize("started", [False, True])
+    def test_batch_finds_pending_final_hook(self, tmp_path, monkeypatch, capsys, started):
+        import spec_lock
+
+        self._setup(tmp_path, monkeypatch)
+        spec = tmp_path / "specs" / "done-topic"
+        action = {"kind": "post-action", "started": started}
+        _make_todo(spec, [dict(_task("1"), pending_action=action)])
+
+        def query(*flags):
+            main(["--json", "--prefer-exact", *flags, spec.name])
+            return json.loads(capsys.readouterr().out)
+
+        lock = None
+        for state in ("idle", "held", "taken"):
+            if state == "held":
+                lock = spec_lock.acquire(spec, "apply")
+            elif state == "taken":
+                lock = spec_lock.takeover(spec, lock["id"], confirm_stopped=True)
+            assert not query("--must-done")
+            assert query("--must-undone")
+            assert query("--must-undone-or-locked")
+            lookup = query("--must-done", "--include-unfinished-on-miss")
+            assert lookup["status"] == "unfinished"
+            assert lookup["specs"][0]["done"] == 1
+            assert common_mod.load_todo(spec)[0]["pending_action"] == action
+        spec_lock.release(spec, lock["owner"])
+        _make_todo(spec, [_task("1")])
+        assert not query("--must-undone-or-locked")
+        assert query("--must-done")

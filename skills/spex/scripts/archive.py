@@ -31,7 +31,7 @@ from common import (
 from config import get_project_context
 from debug_log import DEBUG_LOG_NAME, spec_debug_log_path, spec_logs_only
 from spec_artifacts import TODO_LOCK
-from spec_session import SessionError, guard_spec, guard_spec_command
+from spec_session import SessionError, guard_spec, guard_spec_command, require_settled
 
 
 @dataclass(frozen=True)
@@ -224,14 +224,12 @@ def _archive_one(
     """Archive a single spec; return a structured outcome."""
     spec_dir = resolve_spec_dir(spec_name, specs_dir)
     try:
-        with guard_spec(spec_dir, write=not dry_run) as active:
-            if active:
-                raise SessionError(
-                    f"{spec_dir}: cannot archive during {active['kind']} session {active['owner']}",
-                )
-            backup = spec_dir / TODO_LOCK
-            if backup.exists() or backup.is_symlink():
-                raise SessionError(f"{spec_dir}: open todo transaction at {backup}")
+        with guard_spec(spec_dir, write=not dry_run, require_idle=True):
+            require_settled(spec_dir)
+            for entry in spec_dir.iterdir():
+                name = entry.name
+                if name.startswith((".modify-", f".{TODO_LOCK}.")) or name.endswith(".tmp"):
+                    raise SessionError(f"{spec_dir}: inspect before archive: {entry}")
             return _archive_path(
                 spec_dir, archives_dir, force, dry_run, preserve_worktree,
                 check_branch=not (dry_run and preview_branch_checked),
@@ -358,9 +356,8 @@ def _restore_one(
         sys.exit(1)
 
     src = matches[0]
-    with guard_spec_command(src, write=not dry_run) as active:
-        if active:
-            sys.exit(f"{src}: cannot restore during {active['kind']} session {active['owner']}")
+    with guard_spec_command(src, write=not dry_run, require_idle=True):
+        require_settled(src)
         return _restore_path(src, specs_dir, dry_run)
 
 
