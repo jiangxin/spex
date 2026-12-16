@@ -25,6 +25,14 @@ def _git(cwd, *args, message=None):
     return result.stdout.strip()
 
 
+class BranchMismatch(ValueError):
+    """An attached checkout is on a different branch from the spec."""
+
+    def __init__(self, cwd, branch, expected):
+        super().__init__(f"checkout branch {branch!r} does not match {expected!r}")
+        self.cwd = cwd
+
+
 def git_checkout(spec_dir):
     """Inspect the spec's bound worktree, requiring an attached Git branch."""
     from apply_helper import resolve_apply_git_cwd
@@ -40,7 +48,7 @@ def git_checkout(spec_dir):
         raise ValueError(f"HEAD does not name a local branch: {ref}")
     branch = ref.removeprefix("refs/heads/")
     if meta and meta.spex_branch and branch != meta.spex_branch.removeprefix("refs/heads/"):
-        raise ValueError(f"checkout branch {branch!r} does not match {meta.spex_branch!r}")
+        raise BranchMismatch(cwd, branch, meta.spex_branch)
     head = _git(cwd, "rev-parse", "--verify", "HEAD")
     return {"worktree": str(cwd), "branch": branch, "base_head": head}
 

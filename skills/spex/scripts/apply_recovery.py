@@ -3,7 +3,7 @@
 from contextlib import contextmanager
 from subprocess import CalledProcessError
 
-from apply_commit import git_checkout, verify_review_checkout
+from apply_commit import BranchMismatch, git_checkout, verify_review_checkout
 from common import first_unfinished, task_phase
 from config import get_project_context
 from spec_session import guard_spec_command
@@ -58,7 +58,7 @@ def bind_task(spec_dir, task, *, completing=False):
 
 def recover(spec_dir, *, abandon=False):
     """Report the next phase without inferring commit ownership from Git."""
-    from apply_helper import has_execution_evidence
+    from apply_helper import collect_dirty, has_execution_evidence
     from common import load_meta
     from modify_session import guard_modify
     from published_revision import guard_create
@@ -74,7 +74,17 @@ def recover(spec_dir, *, abandon=False):
     if not has_execution_evidence(spec_dir, meta):
         return {"resume_phase": "precheck"}
     phase = task_phase(task)
-    checkout = git_checkout(spec_dir) if phase == "commit" else bind_task(spec_dir, task)
+    try:
+        checkout = git_checkout(spec_dir) if phase == "commit" else bind_task(spec_dir, task)
+    except BranchMismatch as exc:
+        if abandon or phase != "implement":
+            raise
+        dirty, paths, _ = collect_dirty(get_project_context().spex_root, cwd=exc.cwd)
+        if dirty:
+            raise ValueError(
+                f"inspect existing changes for step {task['id']} in {exc.cwd}: {paths}"
+            ) from exc
+        return {"resume_phase": "precheck"}
     if abandon and phase != "implement":
         raise ValueError(f"cannot abandon step {task['id']} with recorded progress")
     return {"resume_phase": phase, "task_id": task["id"],

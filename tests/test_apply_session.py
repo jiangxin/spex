@@ -146,6 +146,51 @@ def test_owned_apply_fails_before_rendering_if_implicit_main_is_missing(
 
 
 @pytest.mark.slow
+def test_resume_defers_clean_branch_switch_to_precheck(bundle, owned_checkout, monkeypatch, capsys):
+    repo = owned_checkout
+    _git(repo, "switch", "-c", "spex/example")
+    _git(repo, "commit", "-m", "Finish first step")
+    _git(repo, "switch", "main")
+    meta = common.load_meta(bundle)
+    meta.spex_branch = "spex/example"
+    meta.main_worktree = str(repo)
+    common.atomic_write_json(bundle / "meta.json", meta.to_dict())
+    tasks = common.load_todo(bundle)
+    tasks[0]["completed_at"] = "saved"
+    common.atomic_write_json(bundle / "todo.json", tasks)
+    resume = ["resume", "example"]
+
+    pending = repo / "pending.txt"
+    pending.write_text("Unrelated work")
+    with pytest.raises(SystemExit, match="inspect existing changes.*pending.txt"):
+        apply_helper.main(resume)
+    assert pending.read_text() == "Unrelated work"
+    pending.unlink()
+    apply_helper.main(resume)
+    assert json.loads(capsys.readouterr().out) == {"resume_phase": "precheck"}
+    assert _git(repo, "branch", "--show-current") == "main"
+    monkeypatch.setattr(hooks, "run_pre_action", lambda *_a, **_kw: None)
+    apply_helper.main(["precheck", "--name", "example", "--json"])
+    assert json.loads(capsys.readouterr().out)["spex_branch"] == "spex/example"
+    assert _git(repo, "branch", "--show-current") == "spex/example"
+    assert common.load_todo(bundle) == tasks
+
+
+@pytest.mark.slow
+def test_resume_requires_bound_branch_after_implementation(bundle, owned_checkout):
+    meta = common.load_meta(bundle)
+    meta.spex_branch = "spex/example"
+    common.atomic_write_json(bundle / "meta.json", meta.to_dict())
+    tasks = common.load_todo(bundle)
+    tasks[0]["implemented_at"] = "2026-12-16T00:00:00Z"
+    for title in ("", "1234567: First step"):
+        tasks[0]["commit_title"] = title
+        common.atomic_write_json(bundle / "todo.json", tasks)
+        with pytest.raises(SystemExit, match="branch 'main' does not match 'spex/example'"):
+            apply_helper.main(["resume", "example"])
+
+
+@pytest.mark.slow
 @pytest.mark.parametrize("untracked", [False, True])
 def test_recovery_checks_changes_before_dispatch(
     bundle, owned_checkout, capsys, monkeypatch, untracked,
