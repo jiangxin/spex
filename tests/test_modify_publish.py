@@ -463,6 +463,22 @@ def test_candidate_validates_pending_review_references_against_current_design(
     assert "Revised" in (live / "spec.md").read_text()
 
 
+def test_implemented_task_freezes_only_referenced_design(draft):
+    live, stage = draft
+    path = live / "todo.json"
+    tasks = json.loads(path.read_text())
+    tasks[1].update(implemented_at="2026-12-16T10:00:00Z", details="[Plan](spec.md#plan)")
+    path.write_text(json.dumps(tasks))
+    design = '<a id="plan"></a>\n# Plan\nOriginal\n'
+    (live / "spec.md").write_text(design)
+    candidate, active = stage()
+    (candidate / "spec.md").write_text(design.replace("Original", "Changed"))
+    with pytest.raises(ValueError, match="protected implementation design"):
+        prepare_publication(live, active)
+    (candidate / "spec.md").write_text("Unrelated\n" + design)
+    assert prepare_publication(live, active).todo == tasks
+
+
 def test_publication_plan_validates_moves_and_normalizes_candidate(draft):
     live, stage = draft
     candidate, active = stage()

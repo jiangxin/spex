@@ -56,7 +56,8 @@ Report the diagnostic and stop on any helper failure after cleanup.
 
 Use the rendered prompt as guidance and the request and files as review
 data. Preserve the contents and positions of completed steps and
-unfinished steps with a recorded `commit_title`.
+unfinished steps with a recorded `commit_title` or `implemented_at`.
+Flag revisions that invalidate the design those steps implement.
 
 Compare related constraints across the artifacts. Cite both paths and
 sections when their instructions conflict.

@@ -27,6 +27,7 @@ from common import (
     resolve_spec_dir,
     sha_from_commit_title,
     todo_step_label,
+    validate_implemented_at,
     validate_unique_ids,
 )
 from task_mode import GENERAL
@@ -100,9 +101,43 @@ def load_todo_json(path):
     return number_todo_items(_read_todo(path))
 
 
-def _write_todo(path, data):
-    if not _backup_path(path).exists():
+def _implemented_entries(path):
+    """Allow byte-for-byte recovery of legacy snapshots, including invalid JSON."""
+    try:
+        data = json.loads(path.read_bytes())
+    except (FileNotFoundError, ValueError):
+        return {}
+    return _implemented_positions(data)
+
+
+def _implemented_positions(data):
+    if not isinstance(data, list):
+        return {}
+    return {i: task for i, task in enumerate(data, 1)
+            if isinstance(task, dict) and task.get("implemented_at")}
+
+
+def _guard_implementation(before, after, *, completion_id=None):
+    for position in before.keys() | after.keys():
+        old = before.get(position, {})
+        new = after.get(position, {})
+        if (position == completion_id and old.get("commit_title")
+                and not old.get("completed_at") and new.get("completed_at")):
+            old = old.copy()
+            old["completed_at"] = new["completed_at"]
+            if "acceptance_evidence" in new:
+                old["acceptance_evidence"] = new["acceptance_evidence"]
+        if old != new:
+            logger.error("Error: step-%s: implemented_at entry changed or moved.", position)
+            sys.exit(1)
+
+
+def _write_todo(path, data, *, renumber=True, completion_id=None):
+    if renumber and not _backup_path(path).exists():
         number_todo_items(data)
+    _guard_implementation(
+        _implemented_entries(path), _implemented_positions(data), completion_id=completion_id,
+    )
     atomic_write_json(path, data)
 
 
@@ -146,6 +181,10 @@ def validate_todo_fields(data, *, on_error=None):
                 )
         if "skip_commit" in item:
             normalize_skip_commit(item["skip_commit"], on_error=on_error)
+        try:
+            validate_implemented_at(item.get("implemented_at", ""))
+        except ValueError as exc:
+            fail("Error: item[%d]: %s.", i, exc)
 
 
 def validate_supplied_todo(content):
@@ -182,7 +221,7 @@ def cmd_renumber(todo_path):
             sys.exit(1)
         data = load_and_validate_todo_json(todo_path, allow_empty=True)
         validate_todo_fields(data)
-        atomic_write_json(todo_path, number_todo_items(data))
+        _write_todo(todo_path, data)
     except (OSError, UnicodeError) as exc:
         logger.error("Error: cannot renumber todo file '%s': %s", todo_path, exc)
         sys.exit(1)
@@ -321,7 +360,7 @@ def cmd_edit(todo_path, args):
     _emit_todo_edit_apply_anchor(todo_path, args, item)
 
 
-def cmd_complete(todo_path, args, *, emit_done=True):
+def cmd_complete(todo_path, args, *, emit_done=True, allow_implemented=False):
     """Persist completion and its required evidence in a single write."""
     from debug_log import emit_apply_task
 
@@ -332,6 +371,8 @@ def cmd_complete(todo_path, args, *, emit_done=True):
         return data, False
 
     try:
+        if task.get("implemented_at") and (not allow_implemented or not task["commit_title"]):
+            raise ValueError("Implemented tasks require apply completion after commit")
         general = _is_general_todo(todo_path)
         if general and task is not next(item for item in data if not item["completed_at"]):
             raise ValueError("only the first unfinished general task can be completed")
@@ -344,7 +385,7 @@ def cmd_complete(todo_path, args, *, emit_done=True):
         task["completed_at"] = local_iso_timestamp()
         if args.commit_title is not None:
             task["commit_title"] = args.commit_title
-        _write_todo(todo_path, data)
+        _write_todo(todo_path, data, completion_id=args.id if allow_implemented else None)
     except (OSError, ValueError) as exc:
         logger.error("Error: cannot complete step-%s: %s", args.id, exc)
         sys.exit(1)
@@ -363,7 +404,7 @@ def cmd_move(todo_path, args):
     if first == second:
         return
     data[first], data[second] = data[second], data[first]
-    atomic_write_json(todo_path, data)
+    _write_todo(todo_path, data, renumber=False)
     logger.info(
         "Swapped %s and %s.",
         todo_step_label(args.from_id, len(data)),
@@ -424,7 +465,7 @@ def _start_transaction(todo_path, backup_path):
             raise
 
 
-def _commit_transaction(todo_path, backup_path):
+def _commit_transaction(todo_path, backup_path, *, completion_id=None):
     import modify_session
     import published_revision
 
@@ -435,8 +476,13 @@ def _commit_transaction(todo_path, backup_path):
     )
     if not (create_pending or modify_pending) or backup_path.exists() or backup_path.is_symlink():
         backup_stat = backup_path.lstat()
+        if stat.S_ISREG(backup_stat.st_mode):
+            _guard_implementation(
+                _implemented_entries(backup_path), _implemented_entries(todo_path),
+                completion_id=completion_id,
+            )
         if todo_path.exists():
-            atomic_write_json(todo_path, validate_todo(todo_path))
+            _write_todo(todo_path, validate_todo(todo_path))
         if stat.S_ISDIR(backup_stat.st_mode):
             backup_path.rmdir()
         else:
@@ -447,7 +493,7 @@ def _commit_transaction(todo_path, backup_path):
         modify_session.finish(todo_path.parent)
 
 
-def cmd_transaction(todo_path, action, *, publication_locked=False):
+def cmd_transaction(todo_path, action, *, publication_locked=False, completion_id=None):
     """Start, commit, or roll back a todo file transaction."""
     import published_revision
     from modify_session import guard_modify
@@ -471,12 +517,15 @@ def cmd_transaction(todo_path, action, *, publication_locked=False):
             if action == "start":
                 _start_transaction(todo_path, backup_path)
             elif action == "commit":
-                _commit_transaction(todo_path, backup_path)
-            elif backup_path.stat().st_size:
-                backup_path.replace(todo_path)
+                _commit_transaction(todo_path, backup_path, completion_id=completion_id)
             else:
-                todo_path.unlink(missing_ok=True)
-                backup_path.unlink()
+                _guard_implementation(_implemented_entries(todo_path),
+                                      _implemented_entries(backup_path))
+                if backup_path.stat().st_size:
+                    backup_path.replace(todo_path)
+                else:
+                    todo_path.unlink(missing_ok=True)
+                    backup_path.unlink()
     except (OSError, ValueError) as exc:
         logger.error(
             "Error: cannot %s todo transaction using '%s': %s",
@@ -552,6 +601,8 @@ def _format_markdown(data, count, width=0):
                     _wrap_field("details", details, indent, w),
                 )
 
+        if item.get("implemented_at"):
+            lines.append(f"{indent}- implemented_at: {item['implemented_at']}")
         completed_at = item.get("completed_at", "")
         if completed_at:
             lines.append(f"{indent}- completed_at: {completed_at}")

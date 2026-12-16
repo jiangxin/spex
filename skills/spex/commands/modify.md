@@ -145,9 +145,10 @@ SPEX_SPEC_SESSION="$modify_owner" $spex_skill_dir/scripts/spex prompt modify-tod
     shifts a completed step is unsafe, including a rebuild that would
     remove unfinished entries before it. Use targeted edits that keep
     those positions, or stop before editing if none fit.
-  - Preserve review recovery: for each step with `commit_title` and no
-    `completed_at`, keep its contents and position. Phase 8 checks
-    whether the revised design affects the pending review.
+  - Preserve review recovery for each unfinished step with `implemented_at`
+    or `commit_title`. Always keep its contents and position and preserve
+    the related design. Stop before
+    publication if the revision would invalidate the implementation.
   - Small batches: each new step is a minimal, independently verifiable
     increment. Steps that produce commits are independently committable.
   - Self-contained: production code + tests in same step — never split

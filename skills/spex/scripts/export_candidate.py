@@ -80,7 +80,8 @@ def validate_external_todo(directory, meta):
 
     path, _ = locate_bundle_file(directory, PurePosixPath(TODO_FILE))
     tasks = validate_todo(path, allow_empty=False)
-    if any(task["completed_at"] != "" or task.get("commit_title", "") != "" for task in tasks):
+    if any(task["completed_at"] != "" or task.get("commit_title", "") != ""
+           or task.get("implemented_at") for task in tasks):
         raise ArtifactError(f"{path}: external export tasks must be unfinished")
     if any(not isinstance(task["name"], str) or not task["name"].strip() for task in tasks):
         raise ArtifactError(f"{path}: task names must be nonempty text")

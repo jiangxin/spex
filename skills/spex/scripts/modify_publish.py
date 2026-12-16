@@ -9,7 +9,7 @@ import tempfile
 from dataclasses import asdict, dataclass
 from pathlib import Path, PurePosixPath
 
-from artifact_context import validate_task_references
+from artifact_context import task_design, validate_task_references
 from artifact_links import validate_document_links
 from common import (
     SpecMeta,
@@ -18,6 +18,7 @@ from common import (
     logger,
     number_todo_items,
     parse_front_matter_description,
+    task_phase,
     wrap_text,
 )
 from config import get_project_context, load_config
@@ -67,9 +68,7 @@ def _verify_todo_progress(baseline, candidate):
     for position in range(max(len(baseline), len(candidate))):
         previous = baseline[position] if position < len(baseline) else {}
         proposed = candidate[position] if position < len(candidate) else {}
-        protected = any(
-            task.get("completed_at") or task.get("commit_title") for task in (previous, proposed)
-        )
+        protected = any(task_phase(task) != "implement" for task in (previous, proposed))
         if protected and previous != proposed:
             raise ValueError(f"step-{position + 1}: protected todo entry changed or moved")
 
@@ -134,6 +133,12 @@ def prepare_publication(spec_dir: Path, active: dict) -> PublicationPlan:
     proposed.pop("execution_bindings", None)
     validate_document_links(candidate, artifacts, worktree=worktree, commit_oid=oid)
     validate_task_references(candidate, manifest, todo, skip_completed=True)
+    pending = [task for task in todo if task_phase(task) == "commit"]
+    if pending:
+        original = resolve_artifacts(baseline, read_bundle_metadata(baseline).get("artifacts", []))
+        for task in pending:
+            if task_design(baseline, original, task) != task_design(candidate, artifacts, task):
+                raise ValueError(f"step-{task['id']}: protected implementation design changed")
     if (candidate / TODO_LOCK).exists():
         number_todo_items(todo)
     proposed["artifacts"] = manifest

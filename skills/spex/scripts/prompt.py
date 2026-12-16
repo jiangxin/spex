@@ -33,6 +33,7 @@ from common import (
     resolve_spec_dir,
     sha_from_commit_title,
     strip_front_matter,
+    task_phase,
     todo_step_label,
 )
 from config import get_project_context
@@ -743,10 +744,7 @@ def _build_task_context(
             current_task_id = task_id
             current_task_description = _format_item_verbose(current, count)
             current_commit_title = current.get("commit_title") or ""
-            # commit_title set but completed_at empty → resume at review
-            resume_phase = (
-                "review" if current_commit_title.strip() else "implement"
-            )
+            resume_phase = task_phase(current)
             skip_commit = normalize_skip_commit(current.get("skip_commit"))
 
             future = undone[1:]
@@ -859,8 +857,7 @@ def _build_metadata(template_name, spec_name=None):
                     task = _current_task(spec_dir)
                     task_id = task.get("id")
                     if select_task and active and task_id:
-                        title = (task.get("commit_title") or "").strip()
-                        phase = "review" if title else "implement"
+                        phase = task_phase(task)
                         checkout = {**checkout, **bind_task(spec_dir, active, task_id, phase)}
                 return _build_spec_metadata(
                     template_name, spec_name, spec_dir, task=task,

@@ -440,8 +440,8 @@ def test_resume_after_todo_persistence_leaves_hook_manual(
     calls = []
     transaction = apply_helper._complete_step_transaction
 
-    def interrupt(spec, args):
-        transaction(spec, args)
+    def interrupt(spec, args, **kwargs):
+        transaction(spec, args, **kwargs)
         raise KeyboardInterrupt
 
     def hook(spec, *, before_execute, require_success):

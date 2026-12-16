@@ -29,6 +29,30 @@ from task_mode import SOFTWARE, TaskModeError, validate_task_mode
 logger = logging.getLogger("spex")
 
 
+def validate_implemented_at(stamp):
+    """Accept an empty marker or a timezone-aware ISO timestamp on Python 3.9+."""
+    if stamp == "":
+        return
+    if not isinstance(stamp, str) or not re.fullmatch(
+        r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:[0-5]\d)", stamp,
+    ):
+        raise ValueError("implemented_at requires an ISO timestamp with timezone")
+    try:
+        datetime.fromisoformat(stamp.replace("Z", "+00:00"))
+    except ValueError as exc:
+        raise ValueError("invalid implemented_at date or time") from exc
+
+
+def task_phase(item):
+    """Resolve progress in durable order, including legacy todo entries."""
+    validate_implemented_at(item.get("implemented_at", ""))
+    if item.get("completed_at"):
+        return "completed"
+    if (item.get("commit_title") or "").strip():
+        return "review"
+    return "commit" if item.get("implemented_at") else "implement"
+
+
 def setup_logging(verbose=False):
     """Configure logging to stderr with message-only format."""
     level = logging.DEBUG if verbose else logging.INFO
@@ -248,24 +272,19 @@ class Spec:
     def step_summary(item: dict) -> dict:
         """Return a whitelisted status view of one todo item.
 
-        Status precedence: ``completed_at`` wins, so a step is ``completed``
-        as soon as completion is recorded; otherwise a stored
-        ``commit_title`` marks it ``review_pending`` (the commit exists but
-        completion is not recorded yet); otherwise it is ``pending``. The
-        full ISO ``completed_at`` is kept here for JSON consumers, while
-        ``format_step_status()`` shortens it for display.
+        Keep timestamps intact for JSON consumers.
         """
         completed_at = item.get("completed_at") or None
         commit_title = item.get("commit_title") or None
-        status = "pending"
-        if completed_at:
-            status = "completed"
-        elif commit_title:
-            status = "review_pending"
+        status = {
+            "completed": "completed", "review": "review_pending",
+            "commit": "commit_pending", "implement": "pending",
+        }[task_phase(item)]
         return {
             "id": item.get("id", ""),
             "name": item.get("name", ""),
             "status": status,
+            **({"implemented_at": item["implemented_at"]} if item.get("implemented_at") else {}),
             "commit_title": commit_title,
             "completed_at": completed_at,
         }
@@ -1097,6 +1116,7 @@ def repo_label(workdir: str) -> str:
 
 STEP_STATUS_LABELS = {
     "pending": "Pending",
+    "commit_pending": "Commit pending",
     "review_pending": "Review pending",
     "completed": "Completed",
 }

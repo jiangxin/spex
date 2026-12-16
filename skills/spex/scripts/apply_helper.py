@@ -505,10 +505,10 @@ def _do_precheck(args):
 def has_execution_evidence(spec_dir, meta):
     """Recognize executed legacy specs independently of their creation paths."""
     from apply_binding import WORKSPACE_BOUND
-    from common import load_todo
+    from common import load_todo, task_phase
 
     return bool(meta.extras.get(WORKSPACE_BOUND) or meta.spex_branch or meta.spex_worktree or any(
-        item.get("completed_at") or item.get("commit_title")
+        task_phase(item) != "implement"
         for item in load_todo(spec_dir) or []
         if isinstance(item, dict)
     ))
@@ -954,7 +954,7 @@ def _verify_handoff(spec_dir, args, *, active=None):
     }))
 
 
-def _complete_step_transaction(spec_dir, args):
+def _complete_step_transaction(spec_dir, args, *, allow_implemented):
     """Commit one completion and return the snapshot captured under the lock."""
     from todo_helper import StaleBackupError, cmd_complete, cmd_transaction
 
@@ -974,7 +974,9 @@ def _complete_step_transaction(spec_dir, args):
         raise
 
     try:
-        data, changed = cmd_complete(todo_path, args, emit_done=False)
+        data, changed = cmd_complete(
+            todo_path, args, emit_done=False, allow_implemented=allow_implemented,
+        )
         remaining = sum(not task["completed_at"] for task in data)
     except (SystemExit, OSError, ValueError) as exc:
         logger.error("Could not record step completion: %s", exc)
@@ -983,15 +985,18 @@ def _complete_step_transaction(spec_dir, args):
 
     # Replays leave the original todo byte-for-byte intact.
     action, exit_code = ("commit", 3) if changed else ("rollback", 4)
-    _finish_step_transaction(todo_path, backup, name, action, exit_code)
+    _finish_step_transaction(
+        todo_path, backup, name, action, exit_code,
+        completion_id=args.id if allow_implemented and changed else None,
+    )
     return changed, remaining
 
 
-def _finish_step_transaction(todo_path, backup, name, action, exit_code):
+def _finish_step_transaction(todo_path, backup, name, action, exit_code, *, completion_id=None):
     from todo_helper import cmd_transaction
 
     try:
-        cmd_transaction(todo_path, action)
+        cmd_transaction(todo_path, action, completion_id=completion_id)
     except (SystemExit, OSError, ValueError) as exc:
         logger.error("Todo transaction %s failed: %s", action, exc)
         logger.error("Todo transaction backup: %s", backup)
@@ -1051,7 +1056,7 @@ def _complete_step(spec_dir, args, active):
         except (OSError, ValueError) as exc:
             sys.exit(f"{spec_dir}: {exc}")
         update_session(spec_dir, active["owner"], phase="completing", post_action=None)
-    changed, remaining = _complete_step_transaction(spec_dir, args)
+    changed, remaining = _complete_step_transaction(spec_dir, args, allow_implemented=bool(active))
     finalization = "not_needed"
     if active and changed and remaining == 0:
         active = update_session(
