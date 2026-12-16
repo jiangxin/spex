@@ -24,6 +24,7 @@ from common import (
     local_iso_timestamp,
     logger,
     number_todo_items,
+    require_no_pending,
     resolve_spec_dir,
     sha_from_commit_title,
     todo_step_label,
@@ -113,6 +114,11 @@ def _implemented_entries(path):
 def _implemented_positions(data):
     if not isinstance(data, list):
         return {}
+    try:
+        require_no_pending(data)
+    except ValueError as exc:
+        logger.error("Error: %s", exc)
+        sys.exit(1)
     return {i: task for i, task in enumerate(data, 1)
             if isinstance(task, dict) and task.get("implemented_at")}
 
@@ -162,7 +168,7 @@ def validate_todo(todo_path, *, allow_empty=True):
     return data
 
 
-def validate_todo_fields(data, *, on_error=None):
+def validate_todo_fields(data, *, on_error=None, allow_pending=False):
     """Validate todo entries independently of their stored IDs."""
     def fail(message, *args):
         if on_error is not None:
@@ -173,6 +179,8 @@ def validate_todo_fields(data, *, on_error=None):
     for i, item in enumerate(data):
         if not isinstance(item, dict):
             fail("Error: item[%d] is not an object.", i)
+        if not allow_pending and "pending_action" in item:
+            fail("Error: item[%d]: resolve pending_action first.", i)
         for field in REQUIRED_FIELDS:
             if field not in item:
                 fail(
@@ -360,6 +368,24 @@ def cmd_edit(todo_path, args):
     _emit_todo_edit_apply_anchor(todo_path, args, item)
 
 
+def prepare_completion(todo_path, data, task, args, *, allow_implemented):
+    """Validate and fill completion fields before publishing the task list."""
+    if task.get("implemented_at") and (not allow_implemented or not task["commit_title"]):
+        raise ValueError("Implemented tasks require apply completion after commit")
+    general = _is_general_todo(todo_path)
+    if general and task is not next(item for item in data if not item["completed_at"]):
+        raise ValueError("only the first unfinished general task can be completed")
+    if general and not args.acceptance_evidence_stdin:
+        raise ValueError("completing a general task requires --acceptance-evidence-stdin")
+    if args.acceptance_evidence_stdin:
+        if not general:
+            raise ValueError("--acceptance-evidence-stdin is for general tasks")
+        task["acceptance_evidence"] = validate_acceptance_evidence(json.load(sys.stdin))
+    task["completed_at"] = local_iso_timestamp()
+    if args.commit_title is not None:
+        task["commit_title"] = args.commit_title
+
+
 def cmd_complete(todo_path, args, *, emit_done=True, allow_implemented=False):
     """Persist completion and its required evidence in a single write."""
     from debug_log import emit_apply_task
@@ -371,20 +397,7 @@ def cmd_complete(todo_path, args, *, emit_done=True, allow_implemented=False):
         return data, False
 
     try:
-        if task.get("implemented_at") and (not allow_implemented or not task["commit_title"]):
-            raise ValueError("Implemented tasks require apply completion after commit")
-        general = _is_general_todo(todo_path)
-        if general and task is not next(item for item in data if not item["completed_at"]):
-            raise ValueError("only the first unfinished general task can be completed")
-        if general and not args.acceptance_evidence_stdin:
-            raise ValueError("completing a general task requires --acceptance-evidence-stdin")
-        if args.acceptance_evidence_stdin:
-            if not general:
-                raise ValueError("--acceptance-evidence-stdin is for general tasks")
-            task["acceptance_evidence"] = validate_acceptance_evidence(json.load(sys.stdin))
-        task["completed_at"] = local_iso_timestamp()
-        if args.commit_title is not None:
-            task["commit_title"] = args.commit_title
+        prepare_completion(todo_path, data, task, args, allow_implemented=allow_implemented)
         _write_todo(todo_path, data, completion_id=args.id if allow_implemented else None)
     except (OSError, ValueError) as exc:
         logger.error("Error: cannot complete step-%s: %s", args.id, exc)
@@ -440,6 +453,13 @@ def _start_transaction(todo_path, backup_path):
         snapshot = todo_path.read_bytes()
     except FileNotFoundError:
         snapshot = b""
+    try:
+        data = json.loads(snapshot)
+    except ValueError:
+        pass  # Preserve recovery of invalid snapshots.
+    else:
+        if isinstance(data, list):
+            require_no_pending(data)
 
     with tempfile.NamedTemporaryFile(
         dir=backup_path.parent, prefix=f".{backup_path.name}.",
