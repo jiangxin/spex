@@ -889,6 +889,67 @@ def cli_dirty(argv=None):
     _do_dirty(args)
 
 
+def _do_record_implementation(args):
+    from common import resolve_spec_dir
+    from spec_session import guard_spec_command
+
+    spec_dir = resolve_spec_dir(args.name)
+    with guard_spec_command(spec_dir, write=True, commands=("apply", "apply-one-step")) as lock:
+        if not lock:
+            sys.exit(f"{spec_dir}: an apply lock is required")
+        try:
+            result = _record_implementation(spec_dir, args)
+        except (OSError, ValueError, subprocess.CalledProcessError) as exc:
+            sys.exit(f"{spec_dir}: cannot record implementation: {exc}")
+    print(json.dumps(result))
+
+
+def _record_implementation(spec_dir, args):
+    """Recheck the commit decision under the owner's write lock before staging."""
+    from branch import get_current_branch
+    from common import atomic_write_json, load_meta, local_iso_timestamp, task_phase
+    from config import get_project_context
+    from todo_helper import normalize_skip_commit, validate_todo
+
+    backup = spec_dir / "todo.json.lock"
+    if backup.exists() or backup.is_symlink():
+        raise ValueError(f"unfinished todo transaction at {backup}")
+    path = spec_dir / "todo.json"
+    todo = validate_todo(path)
+    if any("pending_action" in item for item in todo):
+        raise ValueError("resolve pending_action first")
+    task = next((item for item in todo if not item["completed_at"]), None)
+    if not task or task["id"] != args.id or task_phase(task) == "review":
+        raise ValueError("expected the first unfinished step without a commit")
+    meta = load_meta(spec_dir)
+    if not meta:
+        raise ValueError("missing or invalid meta.json")
+    if meta.task_mode == GENERAL:
+        validate_acceptance_evidence(json.load(sys.stdin))
+    ctx = get_project_context()
+    if not ctx.spex_root:
+        raise ValueError("spex_root is not configured")
+    cwd = resolve_apply_git_cwd(meta, ctx.top_workdir or ctx.cwd)
+    if meta.spex_branch and get_current_branch(cwd) != meta.spex_branch:
+        raise ValueError("checkout is no longer on the spec branch")
+    head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=cwd, text=True).strip()
+    if head != args.head:
+        raise ValueError("HEAD changed during implementation")
+    dirty, _, _ = collect_dirty(ctx.spex_root, cwd=cwd)
+    skip = normalize_skip_commit(task.get("skip_commit"))
+    if not dirty and (skip == "false" or task.get("implemented_at")):
+        raise ValueError("commit required but the working tree is clean")
+    if dirty and skip == "true":
+        raise ValueError("skip_commit=true requires a clean working tree")
+    if dirty and not task.get("implemented_at"):
+        task["implemented_at"] = local_iso_timestamp()
+        atomic_write_json(path, todo)
+    return {
+        "task_id": args.id, "skip_commit": not dirty,
+        "implemented_at": task.get("implemented_at", ""),
+    }
+
+
 def _do_verify_handoff(args):
     """Validate evidence and the expected checkout for a general task."""
     from common import resolve_spec_dir
@@ -1204,6 +1265,14 @@ def _build_parser():
         help="Spec name (prefer meta.spex_worktree as git cwd when set)",
     )
 
+    p_record = subs.add_parser(
+        "record-implementation", help="Check commit eligibility and record implementation",
+        description="Run before staging. Supply general task evidence on stdin.",
+    )
+    p_record.add_argument("--name", required=True, help="Spec name")
+    p_record.add_argument("--id", required=True, type=int, help="Current task ID")
+    p_record.add_argument("--head", required=True, help="Full pre-implementation SHA")
+
     p_handoff = subs.add_parser("verify-handoff", help="Validate general task evidence from stdin")
     p_handoff.add_argument("--name", required=True, help="Spec name")
     p_handoff.add_argument("--id", required=True, type=int, help="Current task ID")
@@ -1242,6 +1311,8 @@ def main(argv=None):
         _do_post_action(args)
     elif args.subcmd == "dirty":
         _do_dirty(args)
+    elif args.subcmd == "record-implementation":
+        _do_record_implementation(args)
     elif args.subcmd == "verify-handoff":
         _do_verify_handoff(args)
     elif args.subcmd == "complete-step":
