@@ -48,9 +48,18 @@ def read_session(spec_dir: Path) -> dict | None:
     return record
 
 
-def _check_owner(spec_dir: Path, owner: str | None, *, allow_finished=False) -> dict | None:
+def _check_owner(spec_dir, owner, *, write, commands, require_idle):
+    from spec_lock import authorize, conflict, read_lock
+
+    lock = read_lock(spec_dir)
+    if lock:
+        if require_idle:
+            raise conflict(spec_dir, lock)
+        authorize(spec_dir, lock, owner, write=write, commands=commands)
+        # Keep legacy state transitions separate from lock-authorized helpers.
+        return {**lock, "kind": "lock"}
     record = read_session(spec_dir)
-    if record is not None and owner != record["owner"]:
+    if record is not None and (require_idle or owner != record["owner"]):
         diagnostic = (
             f"{spec_dir}: occupied by {record['kind']} session {record['owner']}. "
             f"Inspect {spec_dir / SESSION_FILE}."
@@ -62,8 +71,8 @@ def _check_owner(spec_dir: Path, owner: str | None, *, allow_finished=False) -> 
                 " Use create-helper resume-modify or rollback-modify with the recorded owner."
             )
         raise SessionError(diagnostic)
-    if record is None and owner is not None and not allow_finished:
-        raise SessionError(f"{spec_dir}: session {owner} is no longer active")
+    if record is None and owner is not None:
+        raise SessionError(f"{spec_dir}: specification ownership is no longer active")
     return record
 
 
@@ -78,9 +87,7 @@ def _directory_lock(spec_dir: Path, write: bool):
         try:
             fcntl.flock(descriptor, mode | fcntl.LOCK_NB)
         except BlockingIOError as exc:
-            record = read_session(spec_dir)
-            held = f"{record['kind']} session {record['owner']}" if record else "another process"
-            raise SessionError(f"{spec_dir}: specification lock held by {held}") from exc
+            raise SessionError(f"{spec_dir}: specification lock held by another process") from exc
         try:
             locked = os.fstat(descriptor)
             current = spec_dir.lstat()
@@ -164,37 +171,44 @@ def _spec_lock(spec_dir: Path, write: bool):
 
 @contextmanager
 def guard_spec(
-    spec_dir: Path, *, write: bool = False, owner: str | None = None, allow_finished=False,
-    require_idle=False,
+    spec_dir: Path, *, write: bool = False, owner: str | None = None,
+    require_idle=False, commands=None,
 ):
     """Hold the requested lock and verify ownership or require an idle bundle."""
     spec_dir = spec_dir.parent.resolve() / spec_dir.name
-    if require_idle:
-        owner = None
-    elif owner is None:
+    if owner is None:
         owner = os.environ.get(SESSION_ENV) or None
+
+    def check():
+        return _check_owner(
+            spec_dir, owner, write=write, commands=commands,
+            require_idle=require_idle,
+        )
+
     held = _HELD.get()
     if spec_dir in held:
         if write and not held[spec_dir][0]:
             raise SessionError(f"{spec_dir}: cannot upgrade a specification read lock")
-        yield _check_owner(spec_dir, owner, allow_finished=allow_finished)
+        yield check()
         return
     with _spec_lock(spec_dir, write) as descriptor:
         token = _HELD.set({**held, spec_dir: (write, descriptor)})
         try:
-            yield _check_owner(spec_dir, owner, allow_finished=allow_finished)
+            yield check()
         finally:
             _HELD.reset(token)
 
 
 @contextmanager
 def guard_spec_command(
-    spec_dir: Path, *, write: bool = False, allow_finished=False, require_idle=False,
+    spec_dir: Path, *, write: bool = False, require_idle=False,
+    commands=None,
 ):
     """Use the session guard with a CLI diagnostic on ownership failures."""
     try:
         with guard_spec(
-            spec_dir, write=write, allow_finished=allow_finished, require_idle=require_idle,
+            spec_dir, write=write, require_idle=require_idle,
+            commands=commands,
         ) as active:
             yield active
     except SessionError as exc:

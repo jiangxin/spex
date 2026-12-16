@@ -216,7 +216,7 @@ def test_recover_around_publication_marker(owned_draft, monkeypatch, phase, caps
         assert fingerprint(live, bundle_files(live)) == original
         assert not (live / "versions" / "2").exists()
         assert not (live / "docs").exists()
-        create_helper.main(rollback)
+        retry = rollback
     else:
         with pytest.raises(SystemExit, match="use resume-modify"):
             create_helper.main(rollback)
@@ -224,7 +224,11 @@ def test_recover_around_publication_marker(owned_draft, monkeypatch, phase, caps
         assert fingerprint(live, bundle_files(live)) == record["publish_files"]
         revision = live / "versions" / "2"
         assert fingerprint(revision, record["publish_files"]) == record["publish_files"]
-        create_helper.main(resume)
+        retry = resume
+    with pytest.raises(SystemExit, match="no longer active"):
+        create_helper.main(retry)
+    monkeypatch.delenv(SESSION_ENV)
+    create_helper.main(retry)
     assert not candidate.exists()
     assert (live / "unmanaged.txt").read_text() == "keep"
     assert read_session(live) is None

@@ -10,8 +10,9 @@ import tempfile
 from datetime import datetime
 from pathlib import Path
 
-from common import atomic_json_text, local_iso_timestamp
-from spec_session import SessionError, _directory_lock
+from cli import ArgumentParser
+from common import atomic_json_text, get_spex_root, local_iso_timestamp, resolve_spec_dir
+from spec_session import SESSION_ENV, SessionError, _directory_lock
 
 LOCK_FILE = ".spex.lock"
 MAX_LOCK_BYTES = 1024
@@ -67,16 +68,31 @@ def status(spec_dir: Path):
         return _status(read_lock(spec_dir))
 
 
+def conflict(spec_dir, record):
+    return SessionError(
+        f"{spec_dir}: locked by {record['command']} since {record['created_at']}. "
+        "Use spex lock status to inspect."
+    )
+
+
+def authorize(spec_dir, record, owner, *, write, commands=None):
+    """Authorize a protected operation under its existing short lock."""
+    if not owner or not secrets.compare_digest(record["owner"], _digest(owner)):
+        raise conflict(spec_dir, record)
+    command = record["command"]
+    if write and command == "review-plan":
+        raise SessionError(f"{spec_dir}: review-plan lock is read-only")
+    if commands is not None and command not in commands:
+        raise SessionError(f"{spec_dir}: {command} lock cannot authorize this operation")
+
+
 def acquire(spec_dir: Path, command: str):
     if command not in COMMANDS:
         raise SessionError("Invalid specification lock command")
     with _directory_lock(spec_dir, write=True):
         active = read_lock(spec_dir)
         if active:
-            raise SessionError(
-                f"{spec_dir}: locked by {active['command']} since {active['created_at']}. "
-                "Use spex lock status to inspect."
-            )
+            raise conflict(spec_dir, active)
         return _publish(spec_dir, command, replace=False)
 
 
@@ -116,3 +132,37 @@ def release(spec_dir: Path, owner: str):
             raise SessionError(f"{spec_dir}: no matching lock owner")
         (spec_dir / LOCK_FILE).unlink()
         return {"released": True}
+
+
+def main(argv=None):
+    """Manage ownership without initializing storage or tracing credentials."""
+    parser = ArgumentParser(prog="spex lock")
+    actions = parser.add_subparsers(dest="action", required=True)
+    for action in ("acquire", "status", "release", "takeover"):
+        sub = actions.add_parser(action, allow_abbrev=False)
+        sub.add_argument("spec", help="Spec name or absolute directory")
+        if action == "acquire":
+            sub.add_argument("--command", required=True, choices=COMMANDS)
+        elif action == "takeover":
+            sub.add_argument("--expected", required=True, help="Lock id returned by status")
+            sub.add_argument("--confirm-stopped", action="store_true", required=True,
+                             help="Confirm the previous agent and its children have stopped")
+    args = parser.parse_args(argv)
+    try:
+        directory = Path(args.spec)
+        if not directory.is_absolute():
+            if directory.name != args.spec or args.spec in ("", ".."):
+                parser.error("Expected a spec name or absolute directory")
+            root = Path(get_spex_root(auto_init=False))
+            directory = resolve_spec_dir(args.spec, root / "specs")
+        if args.action == "acquire":
+            result = acquire(directory, args.command)
+        elif args.action == "status":
+            result = status(directory)
+        elif args.action == "release":
+            result = release(directory, os.environ.get(SESSION_ENV))
+        else:
+            result = takeover(directory, args.expected, confirm_stopped=args.confirm_stopped)
+    except (SessionError, OSError, RuntimeError) as exc:
+        raise SystemExit(str(exc)) from exc
+    print(json.dumps(result))

@@ -49,6 +49,8 @@ Internal commands (used by skill):
   create-helper <subcommand> [--name <spec-name>]
                 Helper utilities for spec creation
                 (precheck, prepare-spec, finalize)
+  lock {acquire,status,release,takeover} <spec>
+                Manage exclusive specification access
   meta-helper <spec-name> [key] [value] [--stdin]
                 Get or set key/value in meta.json
   prompt <template> [<spec-name>] [-o <file>]
@@ -68,6 +70,12 @@ def _run_list(argv=None):
     import list as spex_list
 
     spex_list.main(argv)
+
+
+def _run_lock(argv=None):
+    import spec_lock
+
+    spec_lock.main(argv)
 
 
 def _run_archive(argv=None):
@@ -456,6 +464,7 @@ _LLM_COMMAND_NAMES = ["apply", "create", "modify", "new", "review-plan"]
 _INTERNAL_COMMANDS = [
     ("apply-helper", _run_apply_helper),
     ("create-helper", _run_create_helper),
+    ("lock", _run_lock),
     ("meta-helper", _run_meta_helper),
     ("prompt", _run_prompt),
     ("run-hook", _run_hook),
@@ -608,7 +617,7 @@ def main(argv=None):
         args.command == "prompt" and remaining
         and remaining[0].replace("_", "-") in ("review-plan", "task-source")
     )
-    if (args.command != "export" and not (read_only_list or read_only_prompt)
+    if (args.command not in ("export", "lock") and not (read_only_list or read_only_prompt)
             and (enabled or trace_enabled())):
         log_path = resolve_debug_log_path(full_argv) if enabled and temporary is None else None
         with trace_command(

@@ -14,6 +14,7 @@ import hooks
 import meta_helper
 import pytest
 import review_helper
+import spec_lock
 import spec_session
 import todo_helper
 from spec_session import SESSION_ENV, SessionError, guard_spec, start_session
@@ -64,6 +65,7 @@ def test_owner_can_edit_via_todo_file_and_repair_transaction(bundle, monkeypatch
 
 @pytest.mark.slow
 def test_synchronous_hook_can_read_but_cannot_write_locked_todo(bundle, monkeypatch):
+    monkeypatch.setenv(SESSION_ENV, spec_lock.acquire(bundle, "apply")["owner"])
     todo = bundle / "todo.json"
     before = todo.read_bytes()
     cli = Path(todo_helper.__file__).with_name("spex")

@@ -1257,7 +1257,7 @@ def _recover_modify(args, *, rollback=False):
     from spec_session import SESSION_FILE
 
     spec_dir = _modify_spec_dir(args.name)
-    with guard_spec_command(spec_dir, write=True, allow_finished=True) as active:
+    with guard_spec_command(spec_dir, write=True) as active:
         pending = spec_dir / modify_session.PENDING_NAME
         if rollback and (pending.exists() or pending.is_symlink()) and (
             not active or active["kind"] == "modify" and not active.get("staged")
