@@ -95,6 +95,10 @@ def acquire(spec_dir: Path, command: str):
             raise conflict(spec_dir, active)
         if read_session(spec_dir) is not None:
             raise SessionError(f"{spec_dir}: an existing session must finish first")
+        if command != "modify":
+            from modify_stage import guard_no_stage
+
+            guard_no_stage(spec_dir)
         return _publish(spec_dir, command, replace=False)
 
 

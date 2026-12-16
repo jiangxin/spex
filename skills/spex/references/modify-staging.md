@@ -12,7 +12,7 @@ invalid or ambiguous.
 
 After acquiring modify ownership, pass `--staged` to `begin-modify`.
 Bind the candidate directory from JSON `staging_path` and the
-bundle-relative main document from `main_path`. Carry the session owner
+bundle-relative main document from `main_path`. Carry the private lock owner
 as `SPEX_SPEC_SESSION` on subsequent helper calls.
 
 Read and edit documents under the candidate path. Keep image links
@@ -41,14 +41,21 @@ for optional numbered snapshots and notifications.
 
 ## Recover an interrupted revision
 
-Inspect `$spec_path/.spex-session.json` for the recorded owner and phase.
-Use that owner for recovery commands:
+Reuse the current modify lock. If unlocked, acquire it as in Phase 2.
+On conflict inspect `spex lock status "$spec_path"`. Only after verifying
+the previous modify agent and all its children stopped, run
+`spex lock takeover "$spec_path" --expected "$lock_id" --confirm-stopped`
+using the inspected `id`. Bind the new private `owner` as `$modify_owner`.
+STOP on failure or another command's lock. With no pending revision,
+continue Phase 2. Otherwise inspect the candidate's `transaction.json`
+and resume under the lock. Stop on multiple candidates, baseline drift
+or unresolved edit backups. Preserve evidence and follow command cleanup.
 
 ```bash
 SPEX_SPEC_SESSION="$modify_owner" $spex_skill_dir/scripts/spex create-helper resume-modify "$spec_name"
 ```
 
-- In `selected`, `stage-copy`, `stage-ready`, or `stage-request-saving`,
+- In `stage-copy`, `stage-ready`, or `stage-request-saving`,
   pass `--stdin` with the original redacted request and re-enter Phase 3.
   In `editing`, use the returned candidate paths and continue the
   unfinished planning phase.
@@ -57,11 +64,13 @@ SPEX_SPEC_SESSION="$modify_owner" $spex_skill_dir/scripts/spex create-helper res
   `--confirm-hook-succeeded` and `--stdin` with the original redacted
   request after success is verified.
 - During publication, resume revalidates the candidate and continues
-   from the recorded phase without sending another notification. After the
-   `published` marker it only verifies and cleans up the published revision.
+  from the recorded phase. Verify a started notification externally before
+  passing `--confirm-hook-succeeded`. Never replay it. After the
+  `published` marker only verify and clean up the published revision.
 - To abandon before the numbered snapshot is atomically installed, or before
   the `published` marker when snapshots are disabled, run
   `create-helper rollback-modify "$spec_name"`
   with the same owner. This restores the baseline bundle and branch
   description. Verify any external hook effects separately. Retry an
-  interrupted rollback with the same command and owner.
+  interrupted rollback under the current lock. Use `--confirm-hook-no-effect`
+  only after verifying the interrupted hook had no effect.

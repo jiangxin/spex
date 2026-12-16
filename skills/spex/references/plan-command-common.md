@@ -10,7 +10,8 @@ Shared PLAN-only rules for `/spex create` and `/spex modify`.
 - Create may also write supporting Markdown paths that it will register
   when the prepared spec has `multi_spec=true`.
 - The publication helpers also manage `versions/`, `create-pending.json`,
-  `modify-pending.json`, `.spex-session.json` and `.modify-baseline/` under `$spec_path`,
+  `.spex.lock`, `.modify-*/`, and legacy `modify-pending.json` and
+  `.modify-baseline/` under `$spec_path`,
   including temporary files used for atomic writes.
 - For an owned staged modification, write documents and copy assets only
   under the returned candidate path. Use the guarded helpers for
@@ -136,7 +137,7 @@ and links before handing off the plan.
   fresh modify publication removes it.
   Completed task references remain available in the task list as historical
   text. Existing revision directories and legacy snapshots remain available.
-- If finalization reports a commit-only recovery command, stop before
+- If create finalization reports a commit-only recovery command, stop before
   output and preserve any backup. Use only
   `spex todo-helper transaction commit <spec-name>` as directed, even
   when `todo.json.lock` no longer exists. The pending publication record
@@ -149,6 +150,8 @@ and links before handing off the plan.
 
 ### Interrupted modify
 
+- For staged recovery follow [modify staging](modify-staging.md#recover-an-interrupted-revision).
+  The following rules apply only to legacy records after lock cleanup.
 - Inspect `modify-pending.json` before starting another modify. An existing
   record blocks `begin-modify`.
 - If the record contains `publication`, run

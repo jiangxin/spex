@@ -1,6 +1,7 @@
 """Verify staged publication rejects invalid inputs before changing live files."""
 
 import json
+import os
 import subprocess
 from dataclasses import asdict
 from pathlib import Path
@@ -9,6 +10,7 @@ from types import SimpleNamespace
 import modify_publish
 import modify_stage
 import pytest
+import spec_lock
 import todo_helper
 from common import SpecMeta
 from config import ProjectContext
@@ -16,7 +18,7 @@ from hooks import PostActionFailed
 from modify_publish import prepare_publication
 from modify_stage import begin_stage, bundle_files, fingerprint, materialize
 from spec_artifacts import DEFAULT_MAIN, DESIGN_FORMAT, ArtifactError
-from spec_session import SESSION_ENV, read_session, start_session, update_session
+from spec_session import SESSION_ENV
 
 
 @pytest.fixture
@@ -31,10 +33,11 @@ def draft(tmp_path):
     (live / "todo.json").write_text(json.dumps(tasks), encoding="utf-8")
 
     def stage():
-        active = start_session(live, "modify", phase="editing")
-        active = update_session(live, active["owner"], stage_id=begin_stage(live)["stage_id"])
+        active = begin_stage(live)
         candidate, files = materialize(live, active)
-        active.update(staged=True, baseline_files=files, pre_action="not_needed")
+        active = modify_stage.update_stage(
+            live, active, phase="editing", baseline_files=files, pre_action="not_needed",
+        )
         return candidate, active
 
     return live, stage
@@ -45,12 +48,8 @@ def owned_draft(draft, monkeypatch):
     import create_helper
 
     live, stage = draft
-    candidate, record = stage()
-    owner = record["owner"]
-    modify_stage.update_stage(
-        live, record, staged=True, baseline_files=record["baseline_files"], pre_action="not_needed",
-    )
-    monkeypatch.setenv(SESSION_ENV, owner)
+    candidate, _ = stage()
+    monkeypatch.setenv(SESSION_ENV, spec_lock.acquire(live, "modify")["owner"])
     monkeypatch.setattr(create_helper, "resolve_spec_dir", lambda _name, **_: live)
     monkeypatch.setattr(create_helper, "_modify_spec_dir", lambda _name: live)
     def finalize():
@@ -81,17 +80,17 @@ def test_staged_finalize_publishes_move_addition_and_todo(owned_draft, monkeypat
 
     def post(_event, _payload, _worktree, _name, *, before_execute, require_success):
         assert require_success
-        assert read_session(live)["post_action"] == "pending"
+        assert modify_stage.read_stage(live)["post_action"] == "pending"
         assert (candidate / "todo.json.lock").exists()
         before_execute()
-        assert read_session(live)["post_action"] == "started"
+        assert modify_stage.read_stage(live)["post_action"] == "started"
         hooks.append(True)
 
     monkeypatch.setattr("hooks.run_post_action", post)
     finalize()
     assert hooks == [True]
     assert not candidate.exists() and not (live / "spec.md").exists()
-    assert read_session(live) is None
+    assert modify_stage.read_stage(live) is None
     assert json.loads((live / "meta.json").read_text())["description"] == "Moved"
     assert json.loads((live / "todo.json").read_text()) == tasks
     assert (live / "assets/map.png").read_bytes() == b"image"
@@ -139,7 +138,7 @@ def test_publication_retains_progress_without_repeating_hook(owned_draft, monkey
     monkeypatch.setattr("hooks.run_post_action", post)
     if failure == "hook":
         finalize()
-        assert read_session(live) is None
+        assert modify_stage.read_stage(live) is None
         assert (live / "versions/2").is_dir()
         assert hooks == [True]
         return
@@ -150,7 +149,7 @@ def test_publication_retains_progress_without_repeating_hook(owned_draft, monkey
             patch.setattr(todo_helper, "cmd_transaction", fail_commit)
         with pytest.raises(SystemExit if failure == "todo" else KeyboardInterrupt):
             finalize()
-    record = read_session(live)
+    record = modify_stage.read_stage(live)
     assert record["phase"] == {
         "install": "publishing", "unknown-hook": "publish-hook", "todo": "publish-commit",
     }[failure]
@@ -164,7 +163,7 @@ def test_publication_retains_progress_without_repeating_hook(owned_draft, monkey
         create_helper.main(["resume-modify", live.name, "--confirm-hook-succeeded"])
     else:
         finalize()
-    assert read_session(live) is None
+    assert modify_stage.read_stage(live) is None
     assert (live / "versions/2").is_dir()
     assert hooks == [True]
 
@@ -173,7 +172,7 @@ def test_staged_finalize_without_numbered_snapshots(owned_draft, monkeypatch):
     live, _, finalize = owned_draft
     monkeypatch.setattr(modify_publish, "load_config", lambda: {"save_spec_versions": False})
     finalize()
-    assert read_session(live) is None
+    assert modify_stage.read_stage(live) is None
     assert not (live / "versions").exists()
     metadata = json.loads((live / "meta.json").read_text())
     assert metadata["version"] == 2
@@ -210,17 +209,21 @@ def test_recover_around_publication_marker(owned_draft, monkeypatch, phase, caps
             patch.setattr(modify_publish, "cleanup_published", interrupt_cleanup)
         with pytest.raises(KeyboardInterrupt):
             finalize()
-    record = read_session(live)
+    record = modify_stage.read_stage(live)
     assert record["phase"] == phase
+    spec_lock.release(live, os.environ[SESSION_ENV])
+    with pytest.raises(ValueError, match="pending modification"):
+        spec_lock.acquire(live, "apply")
+    monkeypatch.setenv(SESSION_ENV, spec_lock.acquire(live, "modify")["owner"])
     assert fingerprint(live, bundle_files(live)) == record["publish_files"]
     rollback = ["rollback-modify", live.name]
     resume = ["resume-modify", live.name]
     if phase == "publish-hook":
         with monkeypatch.context() as patch:
-            patch.setattr(modify_publish, "finish_session", interrupt_cleanup)
+            patch.setattr(modify_publish, "_cleanup_stage", interrupt_cleanup)
             with pytest.raises(KeyboardInterrupt):
                 create_helper.main(rollback)
-        assert read_session(live)["phase"] == "rolled-back"
+        assert modify_stage.read_stage(live)["phase"] == "rolled-back"
         create_helper.main(rollback)
         assert attempts == [True]
         assert fingerprint(live, bundle_files(live)) == original
@@ -235,13 +238,15 @@ def test_recover_around_publication_marker(owned_draft, monkeypatch, phase, caps
         revision = live / "versions" / "2"
         assert fingerprint(revision, record["publish_files"]) == record["publish_files"]
         retry = resume
+    assert spec_lock.status(live)["locked"]
+    spec_lock.release(live, os.environ[SESSION_ENV])
     with pytest.raises(SystemExit, match="no longer active"):
         create_helper.main(retry)
     monkeypatch.delenv(SESSION_ENV)
     create_helper.main(retry)
     assert not candidate.exists()
     assert (live / "unmanaged.txt").read_text() == "keep"
-    assert read_session(live) is None
+    assert modify_stage.read_stage(live) is None
     assert json.loads(capsys.readouterr().out.splitlines()[-1]) == {"already_clean": True}
 
 
@@ -267,7 +272,7 @@ def test_recover_interrupted_post_action_requires_confirmation(owned_draft, monk
             create_helper.main([command, live.name])
     create_helper.main(["resume-modify", live.name, "--confirm-hook-succeeded"])
     assert attempts == [True]
-    assert read_session(live) is None
+    assert modify_stage.read_stage(live) is None
     assert not candidate.exists()
 
 
@@ -286,7 +291,7 @@ def test_recover_after_publication_boundary(owned_draft, monkeypatch, save_versi
         patch.setattr(modify_publish, action, interrupt)
         with pytest.raises(KeyboardInterrupt):
             finalize()
-    record = read_session(live)
+    record = modify_stage.read_stage(live)
     target = live / "versions/2"
     if save_versions:
         assert fingerprint(target, record["publish_files"]) == record["publish_files"]
@@ -297,7 +302,7 @@ def test_recover_after_publication_boundary(owned_draft, monkeypatch, save_versi
     settings["save_spec_versions"] = not save_versions
     create_helper.main(["resume-modify", live.name])
     assert target.exists() is save_versions
-    assert read_session(live) is None
+    assert modify_stage.read_stage(live) is None
 
 
 @pytest.mark.parametrize("rollback", [True, False])
@@ -475,12 +480,8 @@ def test_resume_publication_after_invalid_snapshot_copy(draft, monkeypatch, fail
     attachment = live / "assets/nested/input.bin"
     attachment.parent.mkdir(parents=True)
     attachment.write_bytes(b"unlinked attachment")
-    _, record = stage()
-    owner = record["owner"]
-    update_session(
-        live, owner, staged=True, baseline_files=record["baseline_files"], pre_action="not_needed",
-    )
-    monkeypatch.setenv(SESSION_ENV, owner)
+    stage()
+    monkeypatch.setenv(SESSION_ENV, spec_lock.acquire(live, "modify")["owner"])
     monkeypatch.setattr(create_helper, "_modify_spec_dir", lambda _name: live)
     monkeypatch.setattr(create_helper, "resolve_spec_dir", lambda _name, **_: live)
     monkeypatch.setattr(modify_publish, "load_config", lambda: {"save_spec_versions": True})
@@ -500,10 +501,10 @@ def test_resume_publication_after_invalid_snapshot_copy(draft, monkeypatch, fail
             create_helper.main(["finalize-modify", live.name])
     revision = live / "versions/2"
     assert not revision.exists()
-    assert read_session(live)["phase"] == "publish-commit"
+    assert modify_stage.read_stage(live)["phase"] == "publish-commit"
     create_helper.main(["resume-modify", live.name])
     assert (revision / attachment.relative_to(live)).read_bytes() == b"unlinked attachment"
-    assert read_session(live) is None
+    assert modify_stage.read_stage(live) is None
 
 
 def _open_modify(live, monkeypatch, capsys):
@@ -511,8 +512,7 @@ def _open_modify(live, monkeypatch, capsys):
 
     monkeypatch.setattr(create_helper, "_modify_spec_dir", lambda _name: live)
     monkeypatch.setattr(create_helper, "resolve_spec_dir", lambda _name: live)
-    create_helper.main(["start-modify", live.name])
-    monkeypatch.setenv(SESSION_ENV, json.loads(capsys.readouterr().out)["owner"])
+    monkeypatch.setenv(SESSION_ENV, spec_lock.acquire(live, "modify")["owner"])
     create_helper.main(["begin-modify", live.name, "--staged"])
     path = json.loads(capsys.readouterr().out)["staging_path"]
     return live / path
@@ -554,7 +554,7 @@ def test_case_alias_does_not_modify_live_bundle(draft, monkeypatch, capsys, targ
         assert fingerprint(live, bundle_files(live)) == before
         assert fingerprint(live / "versions/1", before) == before
         assert not (live / "versions/2").exists()
-        assert read_session(live)["phase"] == "editing"
+        assert modify_stage.read_stage(live)["phase"] == "editing"
         target_name = "separate/revised.md"
         replacement = candidate / target_name
         replacement.parent.mkdir()
@@ -565,7 +565,7 @@ def test_case_alias_does_not_modify_live_bundle(draft, monkeypatch, capsys, targ
     assert (live / target_name).read_text() == "# Original"
     assert (live / "versions/2" / target_name).read_text() == "# Original"
     assert fingerprint(live / "versions/1", before) == before
-    assert read_session(live) is None
+    assert modify_stage.read_stage(live) is None
 
 
 @pytest.mark.parametrize("save_versions", [False, True])
@@ -601,6 +601,7 @@ def test_publication_clears_old_bindings_and_rollback_restores_metadata(
     create_helper.main(["rollback-modify", live.name])
     assert metadata.read_bytes() == original
 
+    spec_lock.release(live, os.environ[SESSION_ENV])
     monkeypatch.delenv(SESSION_ENV)
     candidate = _open_modify(live, monkeypatch, capsys)
     (candidate / "spec.md").write_text("# Revised")
@@ -632,7 +633,7 @@ def test_candidate_validates_pending_review_references_against_current_design(
     with pytest.raises(SystemExit, match=r"step-2/2.*missing explicit anchor #current"):
         create_helper.main(["finalize-modify", live.name])
     assert fingerprint(live, bundle_files(live)) == before
-    assert read_session(live)["phase"] == "editing"
+    assert modify_stage.read_stage(live)["phase"] == "editing"
 
     (candidate / "spec.md").write_text('<a id="current"></a>\n# Design\nRevised')
     create_helper.main(["finalize-modify", live.name])
@@ -748,13 +749,13 @@ def test_publish_rejects_candidate_drift_before_install(owned_draft, monkeypatch
                 document.write_text(broken, encoding="utf-8")
 
         monkeypatch.setattr(modify_publish, "atomic_write_json", edit_during_json_write)
-    before = read_session(live)
+    before = modify_stage.read_stage(live)
 
     with pytest.raises(SystemExit, match="staged candidate changed after"):
         finalize()
 
     assert fingerprint(live, bundle_files(live)) == original
-    assert read_session(live) == before
+    assert modify_stage.read_stage(live) == before
     assert modify_stage.read_stage(live)["phase"] == "editing"
     assert not (live / "versions").exists()
     assert document.read_text(encoding="utf-8") == broken
@@ -778,7 +779,7 @@ def test_interrupted_freeze_revalidates_before_publication(owned_draft, monkeypa
         with pytest.raises(KeyboardInterrupt):
             finalize()
     assert modify_stage.read_stage(live) == before
-    assert read_session(live)["phase"] == "editing"
+    assert modify_stage.read_stage(live)["phase"] == "editing"
     assert fingerprint(live, bundle_files(live)) == original
     assert not (live / "versions").exists()
 
@@ -809,9 +810,8 @@ def test_install_requires_compact_frozen_intent(owned_draft, monkeypatch):
     assert intent["baseline_files"] == original
     assert intent["publish_files"] == fingerprint(candidate, bundle_files(candidate))
     assert intent["pre_action"] == "not_needed" and intent["post_action"] == "pending"
-    for record in (intent, read_session(live)):
-        assert "candidate_normalization" not in record and "candidate_files" not in record
-        assert "Task 2" not in json.dumps(record) and "custom" not in json.dumps(record)
+    assert "candidate_normalization" not in intent and "candidate_files" not in intent
+    assert "Task 2" not in json.dumps(intent) and "custom" not in json.dumps(intent)
 
 
 @pytest.mark.slow

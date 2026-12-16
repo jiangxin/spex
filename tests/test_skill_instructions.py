@@ -669,6 +669,17 @@ class TestModifyPlanOnlySop:
         assert "never confirms `$request`" not in phase2
         assert "not** confirming" not in phase2
 
+    def test_modify_lock_lifetime(self):
+        text = _read(MODIFY_MD)
+        assert _index(text, "list --read-only") < _index(
+            text, 'lock acquire "$spec_path" --command modify'
+        ) < _index(text, "If empty after selection") < _index(
+            text, "baseline main document"
+        ) < _index(text, "create-helper finalize-modify") < _index(
+            text, 'lock release "$spec_path"'
+        )
+        assert "including success, cancellation, failure" in text
+
     def test_phase3_loads_spec_assets(self):
         phase3 = _h3_section(_read(MODIFY_MD), "Phase 3: Save Request")
         _index(
@@ -790,7 +801,9 @@ class TestModifyPlanOnlySop:
         phase8 = _h3_section(_read(MODIFY_MD), "Phase 8: Post-Action")
         _index(phase8, "modify-staging.md#recover-an-interrupted-revision")
         staged = _read(PLAN_COMMAND_COMMON.with_name("modify-staging.md"))
-        _index(staged, "without sending another notification")
+        _index(staged, '--expected "$lock_id" --confirm-stopped')
+        _index(staged, "--confirm-hook-succeeded")
+        _index(staged, "Never replay it")
         _index(staged, "before the numbered snapshot is atomically installed")
         _index(shared, "`$spec_path`")
 

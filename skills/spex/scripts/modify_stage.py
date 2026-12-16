@@ -42,6 +42,16 @@ def _unique_stage_id(spec_dir):
     return stages[0] if stages else None
 
 
+def guard_no_stage(spec_dir):
+    """Prevent unrelated operations from entering an interrupted modification."""
+    try:
+        pending = _unique_stage_id(spec_dir)
+    except (ValueError, OSError) as exc:
+        raise SessionError(str(exc)) from exc
+    if pending is not None:
+        raise SessionError(f"{spec_dir}: pending modification; resume-modify or rollback-modify")
+
+
 def stage_root(spec_dir: Path, active: dict) -> Path:
     stage_id = active.get("stage_id")
     if not isinstance(stage_id, str) or not re.fullmatch(r"[0-9a-f]{32}", stage_id):
@@ -93,10 +103,6 @@ def update_stage(spec_dir, active, **changes):
     )}
     record.update(changes)
     atomic_write_json(root / STAGE_RECORD, record)
-    if "owner" in active:
-        from spec_session import update_session
-
-        return update_session(spec_dir, active["owner"], **changes)
     return {**active, **changes}
 
 
@@ -175,6 +181,8 @@ def staged_spec_directory(path: Path) -> Path | None:
 def editing_directory(spec_dir: Path, active, *, write: bool = False) -> Path:
     """Resolve an authorized modification's candidate under the live guard."""
     if not active or not active.get("staged"):
+        if write and active and active.get("kind") == "modify":
+            raise SessionError(f"{spec_dir}: modify writes require a prepared candidate")
         return spec_dir
     allowed = ("editing",) if write else (
         "editing", "stage-ready", "stage-request-running", "publish-hook", "publish-commit",
@@ -212,7 +220,7 @@ def replace_manifest(candidate: Path, manifest: list) -> None:
 
 
 def verify_baseline(spec_dir: Path, active: dict) -> tuple[Path, Path]:
-    """Return verified baseline and candidate paths for the owning session."""
+    """Return verified baseline and candidate paths for the current modification."""
     baseline, candidate = _stage_directories(stage_root(spec_dir, active))
     expected = active.get("baseline_files")
     if expected is None or fingerprint(baseline, bundle_files(baseline)) != expected:
@@ -231,7 +239,7 @@ def verify_editing(spec_dir, active):
 
 
 def stage_copy_path(root: Path) -> Path:
-    """Return the scratch directory reserved for this session's stage copy."""
+    """Return the scratch directory reserved for this modification's stage copy."""
     return root.with_name(f"{root.name}-copy")
 
 

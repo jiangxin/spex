@@ -39,13 +39,7 @@ from spec_artifacts import (
     resolve_artifacts,
     validate_artifact_layout,
 )
-from spec_session import (
-    finish_session,
-    guard_spec,
-    guard_spec_command,
-    start_session,
-    update_session,
-)
+from spec_session import guard_spec, guard_spec_command
 from task_mode import SOFTWARE, TASK_MODES, template_filename
 
 SPEC_NAME_PATTERN = re.compile(r"^\d{4}-\d{2}-\d{2}-\d{2}-\d{2}-[a-z0-9][a-z0-9-]*$")
@@ -61,83 +55,17 @@ def _modify_spec_dir(name):
     return resolve_spec_dir(name, specs_dir=specs_dir)
 
 
-def _start_modify(args):
-    from modify_session import guard_modify
+def _begin_modify(args):
     from published_revision import guard_create
-
-    spec_dir = _modify_spec_dir(args.name)
-    with guard_spec_command(spec_dir, write=True):
-        try:
-            guard_create(spec_dir)
-            guard_modify(spec_dir)
-        except ValueError as exc:
-            sys.exit(str(exc))
-        backup = spec_dir / TODO_LOCK
-        if backup.exists() or backup.is_symlink():
-            sys.exit(f"Unfinished todo transaction: {backup}")
-        record = start_session(spec_dir, "modify", phase="selected")
-        print(json.dumps({"owner": record["owner"]}))
-
-
-def _cancel_modify(args):
-    spec_dir = _modify_spec_dir(args.name)
-    with guard_spec_command(spec_dir, write=True) as active:
-        if not active or active["kind"] != "modify" or active.get("phase") != "selected":
-            sys.exit(f"{spec_dir}: only a modify session before preparation can be canceled")
-        finish_session(spec_dir, active["owner"])
-
-
-def _prepare_owned_modify(spec_dir, active, request):
-    import modify_session
-    from meta_helper import save_modify_request
-
-    phase = active.get("phase")
-    if active["kind"] != "modify" or phase not in ("selected", "snapshot", "saving-request"):
-        sys.exit(f"{spec_dir}: cannot begin modify during {active['kind']} phase {phase}")
-    owner = active["owner"]
-    meta = load_meta(spec_dir)
-    if meta is None or type(meta.version) is not int or meta.version < 1:
-        sys.exit(f"{spec_dir}: expected metadata with a valid baseline version")
-    prompts = meta.prompts if isinstance(meta.prompts, list) else []
-    if phase == "selected":
-        active = update_session(spec_dir, owner, phase="snapshot", baseline_version=meta.version)
-    if phase == "saving-request":
-        saved = prompts[-1] if prompts else None
-        if (request is None or len(prompts) != active.get("request_count")
-                or not isinstance(saved, dict) or saved.get("text") != request):
-            sys.exit(f"{spec_dir}: request save is unverified; inspect the pre-action and metadata")
-    else:
-        modify_session.begin(spec_dir, baseline_version=active["baseline_version"])
-        if request is not None:
-            update_session(spec_dir, owner, phase="saving-request", request_count=len(prompts) + 1)
-            save_modify_request(spec_dir, request)
-    update_session(spec_dir, owner, phase="editing")
-
-
-def _do_modify_session(args):
-    import modify_session
-    from published_revision import guard_create, publication_lock
 
     try:
         spec_dir = _modify_spec_dir(args.name)
-        with publication_lock(spec_dir) as active:
+        with guard_spec_command(spec_dir, write=True, commands={"modify"}) as active:
+            if not active:
+                sys.exit("Acquire the modify lock before preparing a candidate")
             guard_create(spec_dir)
-            if args.staged:
-                if not active or active["kind"] != "modify":
-                    sys.exit("Staged modify preparation requires an owned modify session")
-                request = sys.stdin.read() if args.stdin_flag else None
-                _prepare_staged_modify(spec_dir, active, request)
-            elif active and active.get("staged"):
-                sys.exit("This owned modification requires --staged")
-            elif active:
-                request = sys.stdin.read() if args.stdin_flag else None
-                _prepare_owned_modify(spec_dir, active, request)
-            else:
-                modify_session.begin(spec_dir)
-                if args.stdin_flag:
-                    from meta_helper import save_modify_request
-
-                    save_modify_request(spec_dir)
+            request = sys.stdin.read() if args.stdin_flag else None
+            _prepare_staged_modify(spec_dir, active, request)
     except KeyboardInterrupt:
         if not args.stdin_flag:
             raise
@@ -157,10 +85,7 @@ def _prepare_staged_modify(spec_dir, active, request):
 
     phase = active.get("phase")
     if phase == "selected":
-        active = update_session(
-            spec_dir, active["owner"], phase="stage-copy", staged=True,
-            stage_id=begin_stage(spec_dir)["stage_id"],
-        )
+        active = begin_stage(spec_dir)
         phase = "stage-copy"
     if not active.get("staged") or phase not in (
         "stage-copy", "stage-ready", "stage-request-saving", "editing",
@@ -1149,7 +1074,7 @@ def cli_post_action(argv=None):
     _do_post_action(args)
 
 
-def _commit_finalized_todo(spec_name, todo_path, backup_path, *, modify=False, session=None):
+def _commit_finalized_todo(spec_name, todo_path, backup_path, *, modify=False, staged=False):
     """Commit the todo transaction with a commit-only recovery diagnostic."""
     import todo_helper
 
@@ -1166,12 +1091,11 @@ def _commit_finalized_todo(spec_name, todo_path, backup_path, *, modify=False, s
                 continue
             if modify:
                 logger.error("Todo transaction backup: %s", backup_path)
-            if session:
-                recovery = "resume-modify" if session.get("staged") else "finalize-modify"
+            if staged:
                 logger.error(
-                    "Recovery command with the same SPEX_SPEC_SESSION: "
-                    "spex create-helper %s %s",
-                    recovery, shlex.quote(spec_name),
+                    "Recovery command under the modify lock: "
+                    "spex create-helper resume-modify %s",
+                    shlex.quote(spec_name),
                 )
             else:
                 logger.error(
@@ -1252,7 +1176,7 @@ def _resume_modify(spec_dir, args, active):
             spec_dir, active, phase="stage-request-saving", pre_action="succeeded",
         )
         _prepare_staged_modify(spec_dir, active, request)
-    elif phase in ("selected", "stage-copy", "stage-ready", "stage-request-saving", "editing"):
+    elif phase in ("stage-copy", "stage-ready", "stage-request-saving", "editing"):
         if args.confirm_hook_succeeded:
             raise ValueError(f"no pre-action or post-action to confirm during {phase}")
         if args.stdin_flag or phase == "editing":
@@ -1279,27 +1203,20 @@ def _resume_modify(spec_dir, args, active):
 def _recover_modify(args, *, rollback=False):
     import modify_session
     from modify_publish import rollback as rollback_publication
-    from spec_session import SESSION_FILE
 
     spec_dir = _modify_spec_dir(args.name)
     with guard_spec_command(spec_dir, write=True) as active:
         pending = spec_dir / modify_session.PENDING_NAME
-        if rollback and (pending.exists() or pending.is_symlink()) and (
-            not active or active["kind"] == "modify" and not active.get("staged")
-        ):
+        if rollback and not active and (pending.exists() or pending.is_symlink()):
             try:
                 modify_session.rollback(spec_dir, _restore_branch_description)
-                if active:
-                    finish_session(spec_dir, active["owner"])
             except (OSError, ValueError) as exc:
                 sys.exit(str(exc))
             return
-        if active is None:
+        if not active or active.get("phase") == "selected":
             print(json.dumps({"already_clean": True}))
             return
-        if active["kind"] != "modify" or (
-            not active.get("staged") and active["phase"] not in ("selected", "rolled-back")
-        ):
+        if active["kind"] != "modify" or not active.get("staged"):
             sys.exit(f"{spec_dir}: expected an owned staged modification")
         try:
             if rollback:
@@ -1313,7 +1230,7 @@ def _recover_modify(args, *, rollback=False):
             else:
                 _resume_modify(spec_dir, args, active)
         except (OSError, RuntimeError, ValueError, subprocess.CalledProcessError) as exc:
-            sys.exit(f"{spec_dir / SESSION_FILE}: {exc}")
+            sys.exit(f"{spec_dir}: {exc}")
 
 
 def _finalize_staged(spec_dir, args, active, *, recover=False):
@@ -1321,14 +1238,14 @@ def _finalize_staged(spec_dir, args, active, *, recover=False):
 
     args.event_type = "modify"
 
-    def run_hook(session, before_execute):
+    def run_hook(_stage, before_execute):
         _post_action(
             args, spec_dir, validate_references=False,
             before_execute=before_execute, sync_description=False,
         )
 
-    def commit_todo(todo_path, backup_path, session):
-        _commit_finalized_todo(args.name, todo_path, backup_path, modify=True, session=session)
+    def commit_todo(todo_path, backup_path, _stage):
+        _commit_finalized_todo(args.name, todo_path, backup_path, modify=True, staged=True)
 
     try:
         publish(
@@ -1356,12 +1273,7 @@ def _do_finalize(args, *, modify=False):
                         sys.exit(f"{spec_dir}: expected finalize-modify for the staged candidate")
                     _finalize_staged(spec_dir, args, active)
                     return
-                phase = active.get("phase")
-                if (
-                    not modify or active["kind"] != "modify"
-                    or phase not in ("editing", "committing")
-                ):
-                    sys.exit(f"{spec_dir}: cannot finalize during {active['kind']} phase {phase}")
+                sys.exit(f"{spec_dir}: expected a prepared modification candidate")
             try:
                 if modify:
                     published_revision.guard_create(spec_dir)
@@ -1369,7 +1281,7 @@ def _do_finalize(args, *, modify=False):
                     guard_modify(spec_dir)
             except ValueError as exc:
                 sys.exit(str(exc))
-            _finalize(spec_dir, args, modify=modify, session=active)
+            _finalize(spec_dir, args, modify=modify)
     except published_revision.PublicationBusyError as exc:
         sys.exit(str(exc))
     except (OSError, ValueError) as exc:
@@ -1378,7 +1290,7 @@ def _do_finalize(args, *, modify=False):
         sys.exit(str(exc))
 
 
-def _finalize(spec_dir, args, *, modify, session):
+def _finalize(spec_dir, args, *, modify):
     import modify_session
     import published_revision
     from config import load_config
@@ -1408,12 +1320,8 @@ def _finalize(spec_dir, args, *, modify, session):
             args, spec_dir=spec_dir, before_notify=before_notify,
             validate_references=not modify,
         )
-    if session and session["phase"] != "committing":
-        update_session(spec_dir, session["owner"], phase="committing")
     if has_transaction or pending.exists() or pending.is_symlink():
-        _commit_finalized_todo(args.name, todo_path, backup_path, modify=modify, session=session)
-    if session:
-        finish_session(spec_dir, session["owner"])
+        _commit_finalized_todo(args.name, todo_path, backup_path, modify=modify)
 
 
 def cli_finalize(argv=None):
@@ -1540,13 +1448,6 @@ def _build_parser():
         help="Run pre-action and save the modification request from stdin",
     )
     snapshot.add_argument("--staged", action="store_true", help="Prepare an isolated candidate")
-    for action, help_text in (
-        ("start-modify", "Acquire ownership before reading a modification baseline"),
-        ("cancel-modify", "Release ownership before preparing a modification"),
-    ):
-        subs.add_parser(action, help=help_text).add_argument(
-            "name", type=nonempty_spec_name, metavar="<spec-name>",
-        )
     resume = subs.add_parser("resume-modify", help="Resume an owned staged modification")
     resume.add_argument("name", type=nonempty_spec_name, metavar="<spec-name>")
     resume.add_argument(
@@ -1597,10 +1498,6 @@ def main(argv=None, *, log_route=None):
     elif args.subcmd == "finalize-modify":
         _do_finalize(args, modify=True)
     elif args.subcmd == "begin-modify":
-        _do_modify_session(args)
-    elif args.subcmd == "start-modify":
-        _start_modify(args)
-    elif args.subcmd == "cancel-modify":
-        _cancel_modify(args)
+        _begin_modify(args)
     elif args.subcmd in ("resume-modify", "rollback-modify"):
         _recover_modify(args, rollback=args.subcmd == "rollback-modify")

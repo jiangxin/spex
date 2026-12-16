@@ -56,8 +56,18 @@ def _check_owner(spec_dir, owner, *, write, commands, require_idle):
         if require_idle:
             raise conflict(spec_dir, lock)
         authorize(spec_dir, lock, owner, write=write, commands=commands)
-        # Keep legacy state transitions separate from lock-authorized helpers.
+        if lock["command"] == "modify":
+            from modify_stage import read_stage
+
+            try:
+                return read_stage(spec_dir) or {"kind": "modify", "phase": "selected"}
+            except (ValueError, OSError) as exc:
+                raise SessionError(str(exc)) from exc
         return {**lock, "kind": "lock"}
+    if write or require_idle:
+        from modify_stage import guard_no_stage
+
+        guard_no_stage(spec_dir)
     record = read_session(spec_dir)
     if record is not None and (require_idle or commands is not None or owner != record["owner"]):
         diagnostic = (

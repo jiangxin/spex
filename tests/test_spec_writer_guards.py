@@ -52,15 +52,18 @@ def test_active_apply_blocks_standalone_mutations(bundle, command, argv):
     assert {path: path.read_bytes() for path in bundle.iterdir()} == before
 
 
-def test_owner_can_edit_via_todo_file_and_repair_transaction(bundle, monkeypatch):
-    owner = start_session(bundle, "modify")["owner"]
+def test_modify_owner_cannot_edit_live_todo_without_candidate(bundle, monkeypatch):
+    (bundle / "todo.json.lock").unlink()
+    owner = spec_lock.acquire(bundle, "modify")["owner"]
     todo_path = bundle / "todo.json"
+    before = todo_path.read_bytes()
     command = ["edit", "--todo-file", str(todo_path), "--id", "1", "--details", "Updated"]
-    with pytest.raises(SystemExit, match="occupied by modify session"):
+    with pytest.raises(SystemExit, match="locked by modify"):
         todo_helper.main(command)
     monkeypatch.setenv(SESSION_ENV, owner)
-    todo_helper.main(command)
-    assert json.loads(todo_path.read_text())[0]["details"] == "Updated"
+    with pytest.raises(SystemExit, match="prepared candidate"):
+        todo_helper.main(command)
+    assert todo_path.read_bytes() == before
 
 
 @pytest.mark.slow

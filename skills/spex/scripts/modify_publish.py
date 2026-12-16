@@ -47,7 +47,6 @@ from spec_artifacts import (
     read_artifact,
     resolve_artifacts,
 )
-from spec_session import finish_session
 from todo_helper import validate_todo
 
 _BOUND_METADATA = (
@@ -271,19 +270,12 @@ def _cleanup_stage(spec_dir, active):
             raise ValueError(f"unexpected retired stage contents: {stage}")
         (stage / STAGE_RECORD).unlink(missing_ok=True)
         stage.rmdir()
-    if "owner" in active:
-        finish_session(spec_dir, active["owner"])
 
 
 def rollback(spec_dir, active, *, restore_branch, confirm_hook_no_effect=False):
     """Restore the frozen baseline before releasing its publication guard."""
     phase = active["phase"]
     record = read_stage(spec_dir)
-    if phase == "selected":
-        if record is not None:
-            raise ValueError(f"{spec_dir}: another pending modify candidate")
-        finish_session(spec_dir, active["owner"])
-        return
     if record and record["phase"] != "retired":
         active = {**active, **record}
         phase = active["phase"]
