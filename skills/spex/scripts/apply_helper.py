@@ -122,7 +122,7 @@ def collect_dirty(
         stderr=subprocess.PIPE,
     ).strip()
     porcelain = subprocess.check_output(
-        ["git", "status", "--porcelain"],
+        ["git", "status", "--porcelain", "--untracked-files=all"],
         cwd=cwd,
         text=True,
         stderr=subprocess.PIPE,
@@ -600,6 +600,7 @@ def _precheck(spec_dir, ctx, args, *, active=None):
     try:
         guard_create(spec_dir)
         guard_modify(spec_dir)
+        common.require_no_pending(common.load_todo(spec_dir))
     except ValueError as exc:
         sys.exit(str(exc))
 
@@ -907,7 +908,13 @@ def _do_record_implementation(args):
 def _record_implementation(spec_dir, args):
     """Recheck the commit decision under the owner's write lock before staging."""
     from branch import get_current_branch
-    from common import atomic_write_json, load_meta, local_iso_timestamp, task_phase
+    from common import (
+        atomic_write_json,
+        first_unfinished,
+        load_meta,
+        local_iso_timestamp,
+        task_phase,
+    )
     from config import get_project_context
     from todo_helper import normalize_skip_commit, validate_todo
 
@@ -916,9 +923,7 @@ def _record_implementation(spec_dir, args):
         raise ValueError(f"unfinished todo transaction at {backup}")
     path = spec_dir / "todo.json"
     todo = validate_todo(path)
-    if any("pending_action" in item for item in todo):
-        raise ValueError("resolve pending_action first")
-    task = next((item for item in todo if not item["completed_at"]), None)
+    task = first_unfinished(todo)
     if not task or task["id"] != args.id or task_phase(task) == "review":
         raise ValueError("expected the first unfinished step without a commit")
     meta = load_meta(spec_dir)
@@ -962,7 +967,7 @@ def _do_verify_handoff(args):
 
 def _verify_handoff(spec_dir, args, *, active=None):
     from branch import get_current_branch
-    from common import load_meta, sha_from_commit_title
+    from common import first_unfinished, load_meta, sha_from_commit_title
     from config import get_project_context
     from review_helper import review_completion_head, review_filename, sha_matches
     from todo_helper import normalize_skip_commit, validate_todo
@@ -972,7 +977,7 @@ def _verify_handoff(spec_dir, args, *, active=None):
         if meta is None or meta.task_mode != GENERAL:
             raise ValueError("verify-handoff requires a general-mode spec")
         todo = validate_todo(spec_dir / "todo.json")
-        task = next((item for item in todo if not item["completed_at"]), None)
+        task = first_unfinished(todo)
         if task is None or task["id"] != args.id:
             raise ValueError("handoff task is not the first unfinished step")
         skip_commit = normalize_skip_commit(task.get("skip_commit"))

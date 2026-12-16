@@ -99,7 +99,16 @@ def test_branch_validation_failure_can_retry_without_rerunning_uncertain_hook(
     assert calls == ["hook"]
 
 
-def test_apply_retains_ownership_until_authorized_step_completion(bundle, capsys, monkeypatch):
+@pytest.fixture
+def clean_checkout(bundle, monkeypatch):
+    checkout = {"worktree": str(bundle), "branch": "main", "base_head": "a" * 40}
+    monkeypatch.setattr(apply_commit, "git_checkout", lambda _spec, **_kwargs: checkout)
+    monkeypatch.setattr(apply_helper, "collect_dirty", lambda root, cwd: (False, [], root))
+
+
+def test_apply_retains_ownership_until_authorized_step_completion(
+    bundle, capsys, monkeypatch, clean_checkout,
+):
     apply_helper.main(["start-session", "--name", "example"])
     owner = json.loads(capsys.readouterr().out)["owner"]
     start = ["finish-session", "--name", "example"]
@@ -325,6 +334,68 @@ def test_resume_requires_prior_executor_to_exit(bundle, capsys):
     assert result["owner"] != old_owner and result["resume_phase"] == "precheck"
 
 
+@pytest.mark.parametrize("action", [None, {"action": "post", "started": False},
+                                    {"action": "post", "started": True}])
+def test_pending_tail_precedes_completion(bundle, action):
+    path = bundle / "todo.json"
+    tasks = common.load_todo(bundle)
+    for item in tasks:
+        item["completed_at"] = "2026-12-16T00:00:00Z"
+    tasks[-1]["pending_action"] = action
+    original = json.dumps(tasks)
+    path.write_text(original)
+    spec = common.Spec.from_dir(bundle)
+    assert spec.todo_progress == (2, 2)
+    assert not spec.is_completed and not common.is_spec_completed(bundle)
+    assert common.has_undone_tasks(bundle)
+    assert not common.find_completed_specs(bundle.parent, None, force=True, all_projects=True)
+    with pytest.raises(SystemExit, match="pending_action"):
+        apply_helper.main(["start-session", "--name", "example"])
+    with pytest.raises(SystemExit, match="pending_action"):
+        prompt._build_metadata("apply-one-task", "example")
+    assert path.read_text() == original
+    del tasks[-1]["pending_action"]
+    path.write_text(json.dumps(tasks))
+    assert common.Spec.from_dir(bundle).is_completed and common.is_spec_completed(bundle)
+    assert not common.has_undone_tasks(bundle)
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("untracked", [False, True])
+def test_recovery_checks_changes_before_dispatch(
+    bundle, owned_checkout, capsys, monkeypatch, untracked,
+):
+    if untracked:
+        _git(owned_checkout, "config", "status.showUntrackedFiles", "no")
+        _git(owned_checkout, "rm", "--cached", "new.txt")
+    # Keep the test repository outside the directory ignored by dirty checks.
+    active = read_session(bundle)
+    update_session(bundle, active["owner"], spex_root=str(bundle.parent))
+    resume = ["resume", "example", "--confirm-stopped"]
+    with pytest.raises(SystemExit, match="inspect existing changes.*new.txt"):
+        prompt._build_metadata("apply-one-task", "example")
+    monkeypatch.delenv(SESSION_ENV)
+    with pytest.raises(SystemExit, match="inspect existing changes.*new.txt"):
+        apply_helper.main(resume)
+    tasks = common.load_todo(bundle)
+    tasks[0]["implemented_at"] = "2026-12-16T00:00:00Z"
+    (bundle / "todo.json").write_text(json.dumps(tasks))
+    apply_helper.main(resume)
+    result = json.loads(capsys.readouterr().out)
+    assert result["resume_phase"] == "commit"
+    monkeypatch.setenv(SESSION_ENV, result["owner"])
+    assert prompt._build_metadata("apply-one-task", "example")["resume_phase"] == "commit"
+    if untracked:
+        (owned_checkout / "new.txt").unlink()
+    else:
+        _git(owned_checkout, "rm", "-f", "new.txt")
+    with pytest.raises(SystemExit, match="cannot verify implemented changes"):
+        prompt._build_metadata("apply-one-task", "example")
+    monkeypatch.delenv(SESSION_ENV)
+    with pytest.raises(SystemExit, match="cannot verify implemented changes"):
+        apply_helper.main(resume)
+
+
 @pytest.mark.slow
 def test_recover_precommit_preserves_worktree_and_can_abandon(
     bundle, capsys, monkeypatch, owned_checkout,
@@ -355,6 +426,10 @@ def test_resume_recovers_commit_and_never_creates_a_second_one(
     bundle, capsys, monkeypatch, owned_checkout, recorded,
 ):
     repo = owned_checkout
+    if not recorded:
+        tasks = common.load_todo(bundle)
+        tasks[0]["implemented_at"] = "2026-12-16T00:00:00Z"
+        (bundle / "todo.json").write_text(json.dumps(tasks))
     cmd = ["commit-task", "--name", "example", "--id", "1"]
     git = apply_commit._git
 
@@ -421,11 +496,9 @@ def test_resume_accepts_legacy_commit_trailer(bundle, capsys, monkeypatch, owned
 
 
 @pytest.fixture
-def owned_last_step(bundle, capsys, monkeypatch):
+def owned_last_step(bundle, capsys, monkeypatch, clean_checkout):
     todo = bundle / "todo.json"
     todo.write_text(json.dumps(json.loads(todo.read_text())[:1]), encoding="utf-8")
-    checkout = {"worktree": str(bundle), "branch": "main", "base_head": "a" * 40}
-    monkeypatch.setattr(apply_commit, "git_checkout", lambda _spec, **_kwargs: checkout)
     monkeypatch.setattr(apply_helper, "has_apply_post_action", lambda _spec: True)
     apply_helper.main(["start-session", "--name", "example"])
     monkeypatch.setenv(SESSION_ENV, json.loads(capsys.readouterr().out)["owner"])

@@ -13,7 +13,15 @@ from apply_commit import (
     verify_committed_intent,
     verify_review_checkout,
 )
-from common import atomic_write_json, load_meta
+from apply_session import verify_uncommitted_phase
+from common import (
+    atomic_write_json,
+    first_unfinished,
+    load_meta,
+    load_todo,
+    require_no_pending,
+    task_phase,
+)
 from spec_artifacts import TODO_FILE, TODO_LOCK
 from spec_session import (
     SESSION_ENV,
@@ -57,6 +65,7 @@ def _verify_inactive(active, confirm_stopped):
 def verify_completed_step(spec_dir, active):
     """Verify durable completion against its todo entry and the bound Git tip."""
     todo = validate_todo(spec_dir / TODO_FILE)
+    require_no_pending(todo)
     task_id = active.get("task_id")
     task = next((item for item in todo if item["id"] == task_id), None)
     if not task or not task.get("completed_at"):
@@ -99,6 +108,7 @@ def _recover_completed(spec_dir, active, *, abandon):
 
 
 def _recover_task(spec_dir, active, *, abandon):
+    require_no_pending(load_todo(spec_dir))
     phase = active.get("phase")
     if phase in ("selected", "precheck-validating"):
         return {"resume_phase": "precheck"}
@@ -124,12 +134,12 @@ def _recover_task(spec_dir, active, *, abandon):
         raise ValueError(f"cannot recover an apply session in phase {phase}")
     todo_path = spec_dir / TODO_FILE
     todo = validate_todo(todo_path)
-    task = next((item for item in todo if not item.get("completed_at")), None)
+    task = first_unfinished(todo)
     if not task or task["id"] != active.get("task_id"):
         raise ValueError("apply task is not the first unfinished todo step")
     cwd, head = verify_checkout(spec_dir, active)
     paths = _recovery_paths(spec_dir, active, cwd)
-    if task.get("commit_title"):
+    if task_phase(task) == "review":
         if abandon:
             raise ValueError("cannot abandon a task with a recorded commit; resume its review")
         verify_review_checkout(spec_dir, active, task["id"], cwd, head)
@@ -141,7 +151,8 @@ def _recover_task(spec_dir, active, *, abandon):
             or intent["head_history"] != head_history(cwd)
         ):
             raise ValueError("HEAD history changed after commit intent; inspect the Git state")
-        return {"resume_phase": "implement", "task_id": task["id"], **paths}
+        resume = verify_uncommitted_phase(spec_dir, active, task, cwd)
+        return {"resume_phase": resume, "task_id": task["id"], **paths}
     if abandon:
         raise ValueError("cannot abandon while HEAD differs from the task baseline")
     title = verify_committed_intent(cwd, active, head)

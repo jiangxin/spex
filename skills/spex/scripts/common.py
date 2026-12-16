@@ -43,6 +43,23 @@ def validate_implemented_at(stamp):
         raise ValueError("invalid implemented_at date or time") from exc
 
 
+def pending_steps(todo):
+    """Keep even malformed actions visible until recovery verifies them."""
+    return [item for item in todo or [] if isinstance(item, dict) and "pending_action" in item]
+
+
+def require_no_pending(todo):
+    pending = pending_steps(todo)
+    if pending:
+        ids = ", ".join(str(item.get("id", "?")) for item in pending)
+        raise ValueError(f"resolve pending_action first on step(s) {ids}")
+
+
+def first_unfinished(todo):
+    require_no_pending(todo)
+    return next((item for item in todo or [] if not item.get("completed_at")), None)
+
+
 def task_phase(item):
     """Resolve progress in durable order, including legacy todo entries."""
     validate_implemented_at(item.get("implemented_at", ""))
@@ -172,6 +189,7 @@ class Spec:
     done: int = 0
     total: int = 0
     archived: bool = False
+    pending: bool = False
 
     @classmethod
     def from_dir(cls, spec_dir: Path, *, archived: bool = False) -> Spec | None:
@@ -186,7 +204,8 @@ class Spec:
             return None
         if meta is None:
             return None
-        done, total = get_todo_progress(spec_dir)
+        todo = load_todo(spec_dir)
+        done, total = _todo_counts(todo)
         return cls(
             name=spec_dir.name,
             path=spec_dir,
@@ -194,6 +213,7 @@ class Spec:
             done=done,
             total=total,
             archived=archived,
+            pending=bool(pending_steps(todo)),
         )
 
     @property
@@ -331,7 +351,7 @@ class Spec:
 
     @property
     def is_completed(self) -> bool:
-        return self.total > 0 and self.done == self.total
+        return self.total > 0 and self.done == self.total and not self.pending
 
     @property
     def icon(self) -> str:
@@ -710,9 +730,9 @@ def validate_unique_ids(data, *, allow_missing=False, on_error=None):
 
 
 def is_spec_completed(spec_dir: Path) -> bool:
-    """Return True if all tasks in todo.json have non-empty completed_at."""
+    """Require completed tasks and no outstanding action."""
     data = load_todo(spec_dir)
-    if data is None:
+    if data is None or pending_steps(data):
         return False
     return all(
         isinstance(item, dict) and item.get("completed_at")
@@ -725,7 +745,7 @@ def has_undone_tasks(spec_dir: Path) -> bool:
     data = load_todo(spec_dir)
     if data is None:
         return False
-    return any(
+    return bool(pending_steps(data)) or any(
         isinstance(item, dict) and not item.get("completed_at")
         for item in data
     )
@@ -733,7 +753,10 @@ def has_undone_tasks(spec_dir: Path) -> bool:
 
 def get_todo_progress(spec_dir: Path) -> tuple:
     """Return (completed_count, total_count) from todo.json."""
-    data = load_todo(spec_dir)
+    return _todo_counts(load_todo(spec_dir))
+
+
+def _todo_counts(data):
     if data is None:
         return (0, 0)
     total = len(data)

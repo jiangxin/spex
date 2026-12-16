@@ -23,6 +23,7 @@ from artifact_context import (
 from cli import ArgumentParser, nonempty_spec_name
 from common import (
     find_template_path,
+    first_unfinished,
     get_spec_description,
     get_spex_root,
     get_template,
@@ -30,6 +31,7 @@ from common import (
     load_todo,
     local_iso_timestamp,
     logger,
+    require_no_pending,
     resolve_spec_dir,
     sha_from_commit_title,
     strip_front_matter,
@@ -718,6 +720,7 @@ def _build_task_context(
     spec_content_concise = _trim_spec_content(spec_content, get_spec_description(spec_dir))
 
     todo = load_todo(spec_dir)
+    require_no_pending(todo)
     count = len(todo or [])
     current_details = ""
     if todo:
@@ -818,7 +821,7 @@ def _build_task_context(
 
 
 def _current_task(spec_dir):
-    return next((item for item in load_todo(spec_dir) or [] if not item.get("completed_at")), {})
+    return first_unfinished(load_todo(spec_dir)) or {}
 
 
 def _task_worktree(meta, checkout, spec_dir):
