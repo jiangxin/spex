@@ -66,25 +66,29 @@ $spex_skill_dir/scripts/spex apply-helper resume "$spec_name"
 
 - Check `all_done` at startup, precheck and final exit. True means complete.
   Never start a hook for an empty plan.
-- For `resume_phase=pre-action` or `post-action`, run the matching
-  `apply-helper pre-action --name "$spec_name"` or
-  `apply-helper post-action --name "$spec_name"` only when unstarted.
-  If `started`, verify external effects with the operator. Use
-  `--confirm-succeeded` for confirmed success or `--retry` only with explicit
-  permission and proof of no effect. Otherwise stop. Repeat resume after
-  resolution. Skip precheck after resolving pre-action.
-- For `pending-commit`, inspect task, worktree, branch, HEAD history,
-  index and split scope against `intent`. Only after proving no effect
-  and revalidating checks, retry Phase 5 commit-task once with the same
-  index and base. Never rebuild intent. Uncertain evidence or exhausted
-  retry_count means stop. Verified Git success restores the title.
-- For `commit`, `review`, or resolved pre-action bind absolute `coding_path`
-  and `spex_root` as above and enter Phase 3. Otherwise run precheck for
+- Hook attempts are not tracked. After an interrupted precheck, check
+  external effects before running it again. Stop if replay may cause harm.
+  A completed task list does not prove post-action succeeded. Inspect
+  external effects separately and never replay the hook automatically.
+- For `commit` or `review` bind absolute `coding_path`
+  and `spex_root` as above. For `review` enter Phase 3. Run precheck for
   `precheck` or `implement`. On any doubt about partial changes, branch,
   HEAD, ownership or split isolation, stop and report paths and differences.
   Never redispatch work unless verified unimplemented. Use
   `apply-helper abandon "$spec_name"` to check safe cancellation under
-  ownership. It preserves progress and refuses unresolved actions.
+  ownership. It preserves recorded progress.
+- Before Phase 3 for `commit`, compare the first unfinished task and
+  `implemented_at` with the bound branch, `git log`, `git show HEAD`,
+  index and working tree. Check split scope and any known implementation
+  base. A clean tree alone cannot establish who committed the changes.
+  - If HEAD is the verified task commit, bind its full SHA as
+    `$verified_head` and the task ID as `$current_task_id`. Run
+    `$spex_skill_dir/scripts/spex apply-helper record-commit --name "$spec_name" --id "$current_task_id" --head "$verified_head"`.
+    The helper checks HEAD and saves its title. Repeat resume for review
+    after any required [split cleanup](apply-step-split.md#resume-after-a-post-commit-interruption).
+  - If the work is still uncommitted and the diff belongs to this task,
+    proceed to Phase 3 for commit verification.
+  - Otherwise preserve the checkout and stop for clarification.
 
 ## Phase 3: Build Prompt / Resume Gate
 
@@ -233,9 +237,6 @@ OK skip paths.
 ## Phase 5: Commit (record commit_title only)
 
 - Enter after Phase 4 selects a commit or Phase 3 verifies a commit resume.
-  For a verified `pending-commit` retry from Phase 2, go directly to
-  `commit-task`. Reuse the verified staged tree, base and intent without
-  restaging or recording implementation again.
 - For fresh execution only, after validation and closing any split transaction, before staging or
   returning to main, require a nonempty `implemented_at` from:
 
@@ -277,9 +278,7 @@ EOF
     commits)
   - Do NOT stage any files under `$spex_root/`
 
-- Commit with the owned helper. It saves the staged tree and unique
-  task marker before committing in the bound worktree. Git records the
-  marker in the local reflog. Pass the supplied commit message to Git.
+- Pass the supplied commit message to Git through the owned helper.
 
 ```bash
 $spex_skill_dir/scripts/spex apply-helper commit-task \
@@ -290,7 +289,7 @@ EOF
 
 - Exit 0: bind `$commit_title` and short `$commit_sha` from JSON
   `commit_title` and `commit_sha`. Set `$did_commit` to `true`.
-- The helper saves `commit_title` and clears the Git intent atomically.
+- The helper atomically saves `commit_title` after verifying the commit.
   Leave `completed_at` empty. On failure use [resume](#resume-an-interrupted-apply)
   before retrying. Never repeat a successful commit or edit its title manually.
 - For a split, follow the reference's post-commit cleanup and isolated
@@ -309,7 +308,7 @@ EOF
 ## Phases 4–5 execution-failure retry
 
 ON_FAIL Phases 4–5 **execution** errors only before implementation
-is recorded and only for verified task-owned changes. For implemented work or pending intent always use Phase 2
+is recorded and only for verified task-owned changes. For implemented work always use Phase 2
 resume and preserve changes.
 Intentional Phase 4 STOP is **not** retryable. If a split plan was
 saved, follow the split reference's explicit recovery instead of this
@@ -386,8 +385,8 @@ duplicate the four steps in `apply.md` / `apply-one-step.md`.
     --name "$spec_name" --id "$current_task_id" --head "$acceptance_head" --commit-title "$commit_title"
   ```
 
-- The helper saves completion and any pending final hook atomically,
-  then runs the reserved hook. Accept only `completion=completed` with
+- The helper saves completion before running the final post-action hook.
+  Accept only `completion=completed` with
   positive `remaining` and `finalization=not_needed` or zero `remaining`
   and `finalization=succeeded`. Bind `$remaining` and continue.
 - On failure or unexpected output stop the entire invocation, including
@@ -401,8 +400,7 @@ Keep the same owner between tasks in apply. After the single step in
 apply-one-step, or before leaving each spec in apply, confirm all children
 stopped and transactions ended or left detectable recovery evidence.
 Before reporting final success require `apply-helper resume "$spec_name"`
-to return `all_done=true` when no steps remain. Route pending actions
-through recovery first. Release on every normal exit including errors,
+to return `all_done=true` when no steps remain. Release on every normal exit including errors,
 no work and cancellation:
 
 ```bash

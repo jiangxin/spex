@@ -145,32 +145,6 @@ def test_owned_apply_fails_before_rendering_if_implicit_main_is_missing(
     assert capsys.readouterr().out == ""
 
 
-@pytest.mark.parametrize("action", [None, {"action": "post", "started": False},
-                                    {"action": "post", "started": True}])
-def test_pending_tail_precedes_completion(bundle, action):
-    path = bundle / "todo.json"
-    tasks = common.load_todo(bundle)
-    for item in tasks:
-        item["completed_at"] = "2026-12-16T00:00:00Z"
-    tasks[-1]["pending_action"] = action
-    original = json.dumps(tasks)
-    path.write_text(original)
-    spec = common.Spec.from_dir(bundle)
-    assert spec.todo_progress == (2, 2)
-    assert not spec.is_completed and not common.is_spec_completed(bundle)
-    assert common.has_undone_tasks(bundle)
-    assert not common.find_completed_specs(bundle.parent, None, force=True, all_projects=True)
-    with pytest.raises(SystemExit, match="pending_action"):
-        apply_helper.main(["precheck", "--name", "example"])
-    with pytest.raises(SystemExit, match="pending_action"):
-        prompt._build_metadata("apply-one-task", "example")
-    assert path.read_text() == original
-    del tasks[-1]["pending_action"]
-    path.write_text(json.dumps(tasks))
-    assert common.Spec.from_dir(bundle).is_completed and common.is_spec_completed(bundle)
-    assert not common.has_undone_tasks(bundle)
-
-
 @pytest.mark.slow
 @pytest.mark.parametrize("untracked", [False, True])
 def test_recovery_checks_changes_before_dispatch(
@@ -197,8 +171,9 @@ def test_recovery_checks_changes_before_dispatch(
         _git(owned_checkout, "rm", "-f", "new.txt")
     with pytest.raises(SystemExit, match="cannot verify implemented changes"):
         prompt._build_metadata("apply-one-task", "example")
-    with pytest.raises(SystemExit, match="cannot verify implemented changes"):
-        apply_helper.main(resume)
+    apply_helper.main(resume)
+    assert json.loads(capsys.readouterr().out)["resume_phase"] == "commit"
+    assert not common.load_todo(bundle)[0]["commit_title"]
 
 
 def commit_first(repo, capsys, monkeypatch):
@@ -275,11 +250,10 @@ def test_hold_across_steps_and_resume_tail(bundle, capsys, monkeypatch, owned_ch
     tasks = common.load_todo(bundle)
     tasks[-1]["skip_commit"] = "auto"
     (bundle / "todo.json").write_text(json.dumps(tasks))
-    monkeypatch.setattr(apply_helper, "has_apply_post_action", lambda *_: True)
     calls = []
 
-    def fail_hook(spec, *, before_execute, require_success):
-        before_execute()
+    def fail_hook(spec, *, require_success):
+        assert require_success
         calls.append(spec)
         raise OSError("hook interrupted")
 
@@ -287,17 +261,10 @@ def test_hold_across_steps_and_resume_tail(bundle, capsys, monkeypatch, owned_ch
     with pytest.raises(SystemExit) as failure:
         apply_helper.main(["complete-step", *args, "--id", "2"])
     assert failure.value.code == 5
-    assert not common.is_spec_completed(bundle)
+    assert common.is_spec_completed(bundle)
     spec_lock.release(bundle, owner)
     owner = spec_lock.acquire(bundle, "apply-one-step")["owner"]
     monkeypatch.setenv(SESSION_ENV, owner)
-    apply_helper.main(["resume", "example"])
-    assert json.loads(capsys.readouterr().out)["resume_phase"] == "post-action"
-    with pytest.raises(SystemExit, match="pending_action"):
-        apply_helper.main(["precheck", "--name", "example"])
-    with pytest.raises(SystemExit, match="verify external"):
-        apply_helper.main(["post-action", "--name", "example"])
-    apply_helper.main(["post-action", "--name", "example", "--confirm-succeeded"])
     apply_helper.main(["resume", "example"])
     assert json.loads(capsys.readouterr().out)["all_done"]
     assert calls == [bundle]
@@ -306,13 +273,12 @@ def test_hold_across_steps_and_resume_tail(bundle, capsys, monkeypatch, owned_ch
 
 
 @pytest.mark.parametrize("command", ["apply", "apply-one-step"])
-def test_precheck_and_abandon_preserve_uncertain_hook(bundle, capsys, monkeypatch, command):
+def test_precheck_failure_preserves_task_progress(bundle, capsys, monkeypatch, command):
     owner = spec_lock.acquire(bundle, command)["owner"]
     monkeypatch.setenv(SESSION_ENV, owner)
     calls = []
 
-    def interrupt(*args, before_execute, **kwargs):
-        before_execute()
+    def interrupt(*args, **kwargs):
         calls.append(kwargs["workdir"])
         raise SystemExit("interrupted")
 
@@ -331,13 +297,8 @@ def test_precheck_and_abandon_preserve_uncertain_hook(bundle, capsys, monkeypatc
     monkeypatch.setattr(apply_helper, "_prepare_workspace", lambda *_: None)
     with pytest.raises(SystemExit, match="interrupted"):
         apply_helper.main(precheck)
-    with pytest.raises(SystemExit, match="cannot abandon"):
-        apply_helper.main(["abandon", "example"])
-    with pytest.raises(SystemExit, match="pending_action"):
-        apply_helper.main(precheck)
     apply_helper.main(["resume", "example"])
-    assert json.loads(capsys.readouterr().out)["started"]
-    apply_helper.main(["pre-action", "--name", "example", "--confirm-succeeded"])
+    assert json.loads(capsys.readouterr().out)["resume_phase"] == "precheck"
     assert len(calls) == 1
     assert "pending_action" not in common.load_todo(bundle)[0]
     spec_lock.release(bundle, owner)
@@ -366,6 +327,13 @@ def test_resume_uses_published_checkout_after_git_interrupt(
     apply_helper.main(["resume", "example"])
     result = json.loads(capsys.readouterr().out)
     assert result["coding_path"] == str(repo.resolve())
+    assert result["resume_phase"] == "commit"
+    assert not common.load_todo(bundle)[0]["commit_title"]
+    head = _git(repo, "rev-parse", "HEAD")
+    apply_helper.main(["record-commit", "--name", "example", "--id", "1", "--head", head])
+    assert json.loads(capsys.readouterr().out)["commit_oid"] == head
+    apply_helper.main(["resume", "example"])
+    result = json.loads(capsys.readouterr().out)
     assert result["resume_phase"] == "review"
     assert _git(repo, "rev-list", "--count", "HEAD") == "2"
     assert "pending_action" not in common.load_todo(bundle)[0]

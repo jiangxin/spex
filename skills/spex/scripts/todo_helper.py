@@ -24,7 +24,6 @@ from common import (
     local_iso_timestamp,
     logger,
     number_todo_items,
-    require_no_pending,
     resolve_spec_dir,
     sha_from_commit_title,
     todo_step_label,
@@ -114,11 +113,6 @@ def _implemented_entries(path):
 def _implemented_positions(data):
     if not isinstance(data, list):
         return {}
-    try:
-        require_no_pending(data)
-    except ValueError as exc:
-        logger.error("Error: %s", exc)
-        sys.exit(1)
     return {i: task for i, task in enumerate(data, 1)
             if isinstance(task, dict) and task.get("implemented_at")}
 
@@ -168,7 +162,7 @@ def validate_todo(todo_path, *, allow_empty=True):
     return data
 
 
-def validate_todo_fields(data, *, on_error=None, allow_pending=False):
+def validate_todo_fields(data, *, on_error=None):
     """Validate todo entries independently of their stored IDs."""
     def fail(message, *args):
         if on_error is not None:
@@ -179,8 +173,6 @@ def validate_todo_fields(data, *, on_error=None, allow_pending=False):
     for i, item in enumerate(data):
         if not isinstance(item, dict):
             fail("Error: item[%d] is not an object.", i)
-        if not allow_pending and "pending_action" in item:
-            fail("Error: item[%d]: resolve pending_action first.", i)
         for field in REQUIRED_FIELDS:
             if field not in item:
                 fail(
@@ -453,14 +445,6 @@ def _start_transaction(todo_path, backup_path):
         snapshot = todo_path.read_bytes()
     except FileNotFoundError:
         snapshot = b""
-    try:
-        data = json.loads(snapshot)
-    except ValueError:
-        pass  # Preserve recovery of invalid snapshots.
-    else:
-        if isinstance(data, list):
-            require_no_pending(data)
-
     with tempfile.NamedTemporaryFile(
         dir=backup_path.parent, prefix=f".{backup_path.name}.",
     ) as temporary:

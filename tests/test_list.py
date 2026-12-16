@@ -646,7 +646,7 @@ class TestBuildParser:
         with pytest.raises(SystemExit):
             self._parse(["-h"])
         help_text = " ".join(capsys.readouterr().out.split())
-        assert "pending final hooks" in help_text.split("--must-undone-or-locked")[-1]
+        assert "open todo transactions" in help_text.split("--must-undone-or-locked")[-1]
 
     def test_patterns_positional(self):
         args = self._parse(["foo", "bar"])
@@ -1390,34 +1390,3 @@ class TestDoneUndoneFilter:
 
         out = capsys.readouterr().out
         assert "undone-topic" in out
-
-    @pytest.mark.parametrize("started", [False, True])
-    def test_batch_finds_pending_final_hook(self, tmp_path, monkeypatch, capsys, started):
-        import spec_lock
-
-        self._setup(tmp_path, monkeypatch)
-        spec = tmp_path / "specs" / "done-topic"
-        action = {"kind": "post-action", "started": started}
-        _make_todo(spec, [dict(_task("1"), pending_action=action)])
-
-        def query(*flags):
-            main(["--json", "--prefer-exact", *flags, spec.name])
-            return json.loads(capsys.readouterr().out)
-
-        lock = None
-        for state in ("idle", "held", "taken"):
-            if state == "held":
-                lock = spec_lock.acquire(spec, "apply")
-            elif state == "taken":
-                lock = spec_lock.takeover(spec, lock["id"], confirm_stopped=True)
-            assert not query("--must-done")
-            assert query("--must-undone")
-            assert query("--must-undone-or-locked")
-            lookup = query("--must-done", "--include-unfinished-on-miss")
-            assert lookup["status"] == "unfinished"
-            assert lookup["specs"][0]["done"] == 1
-            assert common_mod.load_todo(spec)[0]["pending_action"] == action
-        spec_lock.release(spec, lock["owner"])
-        _make_todo(spec, [_task("1")])
-        assert not query("--must-undone-or-locked")
-        assert query("--must-done")

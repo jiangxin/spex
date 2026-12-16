@@ -50,7 +50,7 @@ finalization. A STOP ends the entire invocation, including `--all`.
 - IF the `--all` flag was bound:
   - CMD: `$spex_skill_dir/scripts/spex list --json --must-undone-or-locked`
   - Parse stdout as JSON array `$specs` of objects (`spec_name`,
-    `spec_path`). An open todo transaction or pending_action reaches
+    `spec_path`). An open todo transaction reaches
     Phase 2 recovery even when its task list is complete.
   - **Hard rule:** do **not** re-run `list` inside the `--all`
     loop — only iterate this Phase 1 `$specs` array. Branch base
@@ -61,7 +61,7 @@ finalization. A STOP ends the entire invocation, including `--all`.
     commits. Dependent specs must be applied and merged one at a time
   - For each entry in `$specs`: set `$spec_name` / `$spec_path` ->
     Phases 2–9. On a new invocation the same filter skips completed
-    specs without a lock or pending action.
+    specs without a lock or open todo transaction.
   - After Phase 9 for one spec -> next `$specs` item at Phase 2.
     IF none remain -> **STOP**
 - ELSE:

@@ -747,7 +747,7 @@ If apply stops because `apply-helper ensure-branch` failed on a detached HEAD, S
 
 ### How to interrupt and resume development
 
-Older `todo.json` files work without `implemented_at` or `pending_action`.
+Older `todo.json` files work without `implemented_at`.
 No migration is required. Use `spex list --must-undone-or-locked` to find
 work that may need recovery, even when every step has a completion date.
 
@@ -767,21 +767,16 @@ or have recoverable evidence. Never delete the lock by hand.
 **Resume apply.** Rerun `/spex apply` after normal release. Under the apply
 lock, `spex apply-helper resume "$spec_name"` checks progress before new work.
 
-1. Resolve pending hooks first. A final hook blocks completion even at
-   100%. Run an unstarted hook with `pre-action` or `post-action`, for example
-   `spex apply-helper post-action --name "$spec_name"`. If already started,
-   check external effects. Add `--confirm-succeeded` for verified success or
-   `--retry` only with proof of no effect and explicit permission.
-2. Check partial changes against the task, bound worktree, index, branch
-   and Git history before repeating work. Resume restores a missing title
-   only for a verified commit. The first commit permits one retry after
-   proving no effect and rechecking the same base and index. Spex saves
-   `retry_count` before retrying. A crash then consumes the retry. Release,
-   restart and takeover preserve the count. A missing, invalid or exhausted
-   count blocks retries while verification remains available.
-3. If the outcome is unclear, stop and preserve the changes and evidence.
-   `spex apply-helper abandon "$spec_name"` checks for safe cancellation.
-   It preserves progress and refuses unresolved commits or hooks.
+1. If `implemented_at` is set and `commit_title` is empty, the agent checks
+   the task, bound checkout, Git history and diff. If HEAD is the task commit,
+   `spex apply-helper record-commit --name "$spec_name" --id "$id" --head "$sha"`
+   saves its title without committing again. Use the full verified SHA.
+2. Resume uncommitted work only after verifying the changes. If ownership
+   is unclear, stop and preserve the evidence. Use
+   `spex apply-helper abandon "$spec_name"` to check for safe cancellation.
+3. Hook attempts are not tracked. Check external effects before repeating
+   precheck or manually running `spex apply-helper post-action --name "$spec_name"`.
+   Completion is saved before the final hook and survives hook failure.
 
 ---
 

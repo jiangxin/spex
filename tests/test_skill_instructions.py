@@ -1105,9 +1105,7 @@ class TestApplyStepReviewSop:
 
         phase = _h2_section(_read(APPLY_TASK_PHASES), phase_name)
         _index(phase, "Phase 4 selects a commit or Phase 3 verifies a commit resume")
-        _index(phase, "verified `pending-commit` retry from Phase 2, go directly to")
-        _index(phase, "Reuse the verified staged tree, base and intent")
-        _index(phase, "restaging or recording implementation again")
+        _index(phase, "Never repeat a successful commit")
         _index(phase, "From the completed execution")
         _index(phase, "single-line JSON object")
         _index(phase, "`implementation_motivation`")
@@ -1188,8 +1186,8 @@ class TestApplyStepReviewSop:
         _index(normal, "finalization=succeeded")
         _index(normal, "Never retry finalization automatically")
         assert _index(phase2, "lock acquire") < _index(phase2, "apply-helper precheck")
-        _index(phase2, "pending-commit")
-        _index(phase2, "--confirm-succeeded")
+        _index(phase2, "apply-helper record-commit")
+        _index(phase2, "git show")
         assert _index(cleanup, "apply-helper resume") < _index(cleanup, "lock release")
         failures = _h2_section(phases, "Todo status transaction failures")
         _index(failures, "transaction rollback")
@@ -1242,13 +1240,12 @@ class TestApplyStepReviewSop:
         for path in (README_MD, README_ZH):
             text = _read(path)
             for item in (
-                ".spex.lock", "implemented_at", "pending_action", "retry_count",
+                ".spex.lock", "implemented_at", "commit_title", "record-commit",
                 "spex list --must-undone-or-locked",
                 'spex lock status "$spec_path"',
                 'spex lock takeover "$spec_path" --expected "$lock_id" --confirm-stopped',
                 'spex apply-helper resume "$spec_name"',
                 'spex apply-helper post-action --name "$spec_name"',
-                "--confirm-succeeded", "--retry",
                 'spex apply-helper abandon "$spec_name"',
                 'spex lock release "$spec_path"',
             ):
@@ -1739,7 +1736,7 @@ class TestApplyOneStepCompletedSpecAndDedupe:
         _index(phase3, "verify via Phase 2 resume and cleanup")
         _index(phase1, "--must-undone-or-locked")
         _index(phase1, "same filter skips completed")
-        _index(phase1, "pending_action")
+        _index(phase1, "open todo transaction")
         phase8 = _h3_section(apply, "Phase 8: Next Task")
         _index(phase8, "to Phase 9 after [releasing apply ownership]")
         cleanup = _h3_section(_read(APPLY_TASK_PHASES), "Cleanup")

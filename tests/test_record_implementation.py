@@ -84,7 +84,7 @@ def test_decision(handoff, monkeypatch, capsys, command, skip, dirty, result):
         assert final["acceptance_evidence"] == EVIDENCE
 
 
-@pytest.mark.parametrize("case", ["idle", "modify", "forged", "backup", "step", "pending", "title"])
+@pytest.mark.parametrize("case", ["idle", "modify", "forged", "backup", "step", "title"])
 def test_refuse_unsafe_write(handoff, monkeypatch, case):
     path, _, run = handoff
     if case != "idle":
@@ -92,8 +92,6 @@ def test_refuse_unsafe_write(handoff, monkeypatch, case):
         monkeypatch.setenv(SESSION_ENV, "invalid" if case == "forged" else owner)
     if case == "backup":
         path.with_name("todo.json.lock").write_text("[]")
-    if case == "pending":
-        path.write_text(json.dumps([dict(TASK, pending_action={"started": True})]))
     if case == "title":
         path.write_text(json.dumps([dict(TASK, commit_title="abc: subject")]))
     original = path.read_bytes()

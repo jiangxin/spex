@@ -267,12 +267,12 @@ def _build_parser() -> ArgumentParser:
     group.add_argument(
         "--must-undone",
         action="store_true",
-        help="Only show unfinished specs, including those with pending final hooks",
+        help="Only show unfinished specs",
     )
     group.add_argument(
         "--must-undone-or-locked",
         action="store_true",
-        help="Show unfinished specs (including pending final hooks), open todo transactions, "
+        help="Show unfinished specs, open todo transactions, "
         "and specs with apply locks",
     )
     parser.add_argument(

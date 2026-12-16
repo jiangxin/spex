@@ -235,7 +235,7 @@ def test_exclusive_acquisition(tmp_path, after_crash, monkeypatch):
     release(tmp_path, next(filter(None, owners)))
 
 
-@pytest.mark.parametrize("blocker", ["backup", "pending", "review-plan", "modify", "apply"])
+@pytest.mark.parametrize("blocker", ["backup", "review-plan", "modify", "apply"])
 def test_independent_writes_and_publication(tmp_path, monkeypatch, export_metadata, blocker):
     import archive
     import meta_helper
@@ -248,9 +248,7 @@ def test_independent_writes_and_publication(tmp_path, monkeypatch, export_metada
     (spec / "spec.md").write_text("# Spec")
     monkeypatch.setattr(meta_helper, "resolve_spec_dir", lambda name: spec)
     task = {"completed_at": "2026-12-16"}
-    if blocker == "pending":
-        task["pending_action"] = {"kind": "post-action", "started": True}
-    elif blocker == "backup":
+    if blocker == "backup":
         (spec / "todo.json.lock").touch()
     else:
         lock = acquire(spec, blocker)

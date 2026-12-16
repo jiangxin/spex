@@ -31,7 +31,6 @@ from common import (
     load_todo,
     local_iso_timestamp,
     logger,
-    require_no_pending,
     resolve_spec_dir,
     sha_from_commit_title,
     strip_front_matter,
@@ -720,7 +719,6 @@ def _build_task_context(
     spec_content_concise = _trim_spec_content(spec_content, get_spec_description(spec_dir))
 
     todo = load_todo(spec_dir)
-    require_no_pending(todo)
     count = len(todo or [])
     current_details = ""
     if todo:

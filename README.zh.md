@@ -701,7 +701,7 @@ export PATH="$HOME/.local/bin:$PATH"
 
 ### 如何中断和恢复开发
 
-旧版 `todo.json` 即使缺少 `implemented_at` 或 `pending_action` 也无需迁移。
+旧版 `todo.json` 即使缺少 `implemented_at` 也无需迁移。
 用 `spex list --must-undone-or-locked` 查找可能需要恢复的规格，包括每一步都已记下完成时间的规格。
 
 **先检查锁。** `apply`、`apply-one-step`、`modify` 和 `review-plan`
@@ -717,16 +717,15 @@ ID 变化时停止。妥善保管返回的 `owner`，通过 `SPEX_SPEC_SESSION` 
 **恢复执行。** 正常释放后可重新运行 `/spex apply`。持有执行锁时，
 `spex apply-helper resume "$spec_name"` 会在开始新工作前核查进度。
 
-1. 优先处理未决钩子。即使进度达到 100%，最终钩子未解决仍不能视为完成。
-   未启动时使用 `pre-action` 或 `post-action`，例如
-   `spex apply-helper post-action --name "$spec_name"`。已启动时先核实外部结果。
-   确认成功后加 `--confirm-succeeded` 补记。只有证明未生效且得到明确授权才可加 `--retry` 重试。
-2. 遇到部分变更，先核对任务、绑定工作树、暂存区、分支和 Git 历史，再决定能否重做。
-   恢复时仅为核验通过的提交补记标题。首次提交只有一次重试机会，须证明未生效并复核原基准和暂存区。
-   Spex 在重试前保存 `retry_count`，保存后中断仍消耗次数。释放、重启和接管都保留计数。
-   计数缺失、非法或用尽时仍可核查，禁止重试。
-3. 结果不明时停止，保留变更和证据。`spex apply-helper abandon "$spec_name"`
-   检查能否安全取消，保留进度，拒绝丢弃未决提交或钩子。
+1. 若已有 `implemented_at` 但 `commit_title` 为空，代理会核对任务、绑定工作树、Git 历史和差异。
+   确认 HEAD 就是该任务的提交后，用完整 SHA 执行
+   `spex apply-helper record-commit --name "$spec_name" --id "$id" --head "$sha"`
+   补记标题，避免重复提交。
+2. 尚未提交时，先核实变更再继续。归属不明时停止并保留现场。
+   用 `spex apply-helper abandon "$spec_name"` 检查能否安全取消。
+3. Spex 不记录钩子的执行状态。再次运行预检查或手动执行
+   `spex apply-helper post-action --name "$spec_name"` 前，先核对外部结果。
+   最后一步的完成时间在钩子运行前保存，钩子失败也会保留。
 
 ---
 

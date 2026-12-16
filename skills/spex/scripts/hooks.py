@@ -193,12 +193,6 @@ def run_post_action(event_type: str, payload: dict, workdir=None,
     return True
 
 
-def has_post_action(workdir=None) -> bool:
-    """Report whether the configured post-action can execute."""
-    path = find_hook("post-action", workdir)
-    return path is not None and _is_safe_to_execute(path, "post-action", workdir)
-
-
 def run_pre_action(event_type: str, payload: dict, workdir=None,
                    spec_name: str | None = None, *, before_execute=None) -> bool:
     """Convenience wrapper to run the pre-action hook.

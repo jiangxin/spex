@@ -70,7 +70,7 @@ def test_prepares_portable_candidate(source, export_context):
     assert meta.branch == export_context.branch
 
 
-@pytest.mark.parametrize("state", ["locked", "pending", "staged"])
+@pytest.mark.parametrize("state", ["locked", "transaction", "staged"])
 @pytest.mark.parametrize("from_parent", [False, True])
 def test_prepare_rejects_protected_sources(source, export_metadata, state, from_parent):
     directory = source / ("native" if state != "staged" else ".modify-abc/candidate")
@@ -78,9 +78,9 @@ def test_prepare_rejects_protected_sources(source, export_metadata, state, from_
     (directory / "spec.md").write_text("# Protected")
     if state == "locked":
         acquire(directory, "review-plan")
-    elif state == "pending":
+    elif state == "transaction":
         (directory / "meta.json").write_text(json.dumps(export_metadata))
-        (directory / "todo.json").write_text('[{"pending_action":{"kind":"hook"}}]')
+        (directory / "todo.json.lock").touch()
     root = source if from_parent else directory
     with pytest.raises(ArtifactError, match="native specification|unpublished modify"):
         prepare_external(

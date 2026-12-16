@@ -1,12 +1,9 @@
 """Exercise first-commit crash recovery against real Git history."""
 
 import json
-import os
-from unittest.mock import Mock
 
 import apply_commit as commits
 import common
-import pending_action
 import pytest
 import spec_lock
 from spec_session import SESSION_ENV
@@ -44,94 +41,37 @@ def staged(tmp_path, monkeypatch):
     return spec, git, commit
 
 
-@pytest.mark.parametrize("lost", ["git", "title"])
-def test_recover_success_only_writes_title(staged, monkeypatch, lost):
+def test_commit_without_reflog(staged):
     spec, git, commit = staged
-    run = commits._run_commit
-
-    def interrupt(*args):
-        run(*args)
-        raise InterruptedError
-
-    with monkeypatch.context() as patch:
-        if lost == "git":
-            patch.setattr(commits, "_run_commit", interrupt)
-        else:
-            patch.setattr(pending_action, "resolve_action", Mock(side_effect=InterruptedError))
-        with pytest.raises(InterruptedError):
-            commit()
-    assert pending_action.inspect_action(spec)[1]["retry_count"] == 0
-    monkeypatch.setattr(commits, "_run_commit", Mock(side_effect=AssertionError))
-    result = commit() if lost == "git" else commits.recover_commit(spec, 1)
+    git("config", "core.logAllRefUpdates", "false")
+    result = commit()
     assert result["commit_oid"] == git("rev-parse", "HEAD")
-    task, = common.load_todo(spec)
-    assert task["commit_title"] == git("show", "-s", "--format=%h: %s")
+    task = common.load_todo(spec)[0]
+    assert task["commit_title"] == git("log", "-1", "--format=%h: %s")
     assert not task["completed_at"] and "pending_action" not in task
-    assert git("rev-list", "--count", "HEAD") == "2"
 
 
-@pytest.mark.parametrize("drift", ["external", "reverted", "index", "branch"])
-def test_unknown_never_retries(staged, monkeypatch, drift):
+def test_record_existing_commit_checks_head_and_progress(staged):
     spec, git, commit = staged
-    invoke = Mock(side_effect=InterruptedError)
-    monkeypatch.setattr(commits, "_run_commit", invoke)
-    with pytest.raises(InterruptedError):
-        commit()
-    original = pending_action.inspect_action(spec)
-    if drift == "index":
-        git("restore", "--staged", "file")
-    elif drift == "branch":
-        git("switch", "-c", "other")
-    else:
-        git("commit", "-m", "Build")
-        if drift == "reverted":
-            git("reset", "--soft", "HEAD^")
-    with pytest.raises(ValueError, match="inspect step 1"):
-        commit()
-    invoke.assert_called_once()
-    assert pending_action.inspect_action(spec) == original
+    base = git("rev-parse", "HEAD")
+    git("commit", "-m", "Build")
+    head = git("rev-parse", "HEAD")
+    with pytest.raises(ValueError, match="HEAD changed"):
+        commits.commit_step(spec, 1, None, base_head=base)
+    with pytest.raises(ValueError, match="first implemented"):
+        commits.commit_step(spec, 2, None, base_head=head)
+    assert not common.load_todo(spec)[0]["commit_title"]
+    result = commits.commit_step(spec, 1, None, base_head=head)
+    assert result["commit_title"] == git("log", "-1", "--format=%h: %s")
+    with pytest.raises(ValueError, match="first implemented"):
+        commits.commit_step(spec, 1, None, base_head=head)
+    assert git("rev-parse", "HEAD") == head
 
 
-def test_index_changes_during_reservation(staged, monkeypatch):
+def test_open_transaction_blocks_commit(staged):
     spec, git, commit = staged
-    begin = pending_action.begin_action
-
-    def reserve(*args, **kwargs):
-        action = begin(*args, **kwargs)
-        git("restore", "--staged", "file")
-        return action
-
-    monkeypatch.setattr(pending_action, "begin_action", reserve)
-    monkeypatch.setattr(commits, "_run_commit", Mock(side_effect=AssertionError))
-    with pytest.raises(ValueError, match="inspect step 1"):
+    base = git("rev-parse", "HEAD")
+    (spec / "todo.json.lock").touch()
+    with pytest.raises(ValueError, match="unfinished todo transaction"):
         commit()
-    assert pending_action.inspect_action(spec)[1]["retry_count"] == 0
-
-
-@pytest.mark.parametrize("interrupted", [True, False])
-def test_one_retry_across_lock_changes(staged, monkeypatch, interrupted):
-    spec, git, commit = staged
-    run = commits._run_commit
-    invoke = Mock(side_effect=InterruptedError)
-    monkeypatch.setattr(commits, "_run_commit", invoke)
-    with pytest.raises(InterruptedError):
-        commit()
-    spec_lock.release(spec, os.environ[SESSION_ENV])
-    lock = spec_lock.acquire(spec, "apply-one-step")
-    monkeypatch.setenv(SESSION_ENV, lock["owner"])
-    assert commits.recover_commit(spec, 1) is None
-    if interrupted:
-        with pytest.raises(InterruptedError):
-            commit()
-        new = spec_lock.takeover(spec, lock["id"], confirm_stopped=True)
-        monkeypatch.setenv(SESSION_ENV, new["owner"])
-        with pytest.raises(ValueError, match="exhausted"):
-            commit()
-        assert pending_action.inspect_action(spec)[1]["retry_count"] == 1
-        assert git("rev-list", "--count", "HEAD") == "1"
-    else:
-        invoke.side_effect = run
-        assert commit()["commit_title"].endswith(": Build")
-        assert pending_action.inspect_action(spec) is None
-        assert git("rev-list", "--count", "HEAD") == "2"
-    assert invoke.call_count == 2
+    assert git("rev-parse", "HEAD") == base

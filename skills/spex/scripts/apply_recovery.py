@@ -1,11 +1,10 @@
-"""Inspect durable actions, the task list and the bound checkout under an apply lock."""
+"""Inspect task progress and the bound checkout under an apply lock."""
 
 from contextlib import contextmanager
 from subprocess import CalledProcessError
 
-import pending_action
-from apply_commit import git_checkout, recover_commit, verify_review_checkout
-from common import first_unfinished, load_todo, task_phase
+from apply_commit import git_checkout, verify_review_checkout
+from common import first_unfinished, task_phase
 from config import get_project_context
 from spec_session import guard_spec_command
 from todo_helper import normalize_skip_commit
@@ -20,6 +19,19 @@ def guard_apply(spec_dir, *, write=False, required=False):
             yield lock
         except (OSError, ValueError, CalledProcessError) as exc:
             raise SystemExit(f"{spec_dir}: {exc}") from exc
+
+
+def apply_tasks(spec_dir):
+    """Read validated task progress outside any open todo transaction."""
+    from todo_helper import validate_todo
+
+    backup = spec_dir / "todo.json.lock"
+    if backup.exists() or backup.is_symlink():
+        raise ValueError(f"unfinished todo transaction at {backup}")
+    path = spec_dir / "todo.json"
+    if path.is_symlink():
+        raise ValueError(f"invalid todo path: {path}")
+    return validate_todo(path)
 
 
 def bind_task(spec_dir, task, *, completing=False):
@@ -45,7 +57,7 @@ def bind_task(spec_dir, task, *, completing=False):
 
 
 def recover(spec_dir, *, abandon=False):
-    """Reconcile verified Git success. Leave hooks and uncertain attempts for inspection."""
+    """Report the next phase without inferring commit ownership from Git."""
     from apply_helper import has_execution_evidence
     from common import load_meta
     from modify_session import guard_modify
@@ -53,17 +65,7 @@ def recover(spec_dir, *, abandon=False):
 
     guard_create(spec_dir)
     guard_modify(spec_dir)
-    pending = pending_action.inspect_action(spec_dir)
-    if pending:
-        step, action = pending
-        kind = action["kind"]
-        if abandon:
-            raise ValueError(f"inspect {spec_dir}/todo.json step {step}: cannot abandon {kind}")
-        if kind != "commit":
-            return {"resume_phase": kind, "task_id": step, "started": action["started"]}
-        if not recover_commit(spec_dir, step):
-            return {"resume_phase": "pending-commit", "task_id": step, "intent": action}
-    task = first_unfinished(load_todo(spec_dir))
+    task = first_unfinished(apply_tasks(spec_dir))
     if not task:
         return {"all_done": True}
     meta = load_meta(spec_dir)
@@ -71,8 +73,8 @@ def recover(spec_dir, *, abandon=False):
         raise ValueError("missing meta.json")
     if not has_execution_evidence(spec_dir, meta):
         return {"resume_phase": "precheck"}
-    checkout = bind_task(spec_dir, task)
     phase = task_phase(task)
+    checkout = git_checkout(spec_dir) if phase == "commit" else bind_task(spec_dir, task)
     if abandon and phase != "implement":
         raise ValueError(f"cannot abandon step {task['id']} with recorded progress")
     return {"resume_phase": phase, "task_id": task["id"],

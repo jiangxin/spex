@@ -2,29 +2,20 @@
 
 from __future__ import annotations
 
-import hashlib
-import re
-import secrets
 import subprocess
 import sys
 from pathlib import Path
 
-import pending_action
 from common import load_meta, load_todo, sha_from_commit_title
 from config import get_project_context
 from repo_artifacts import bound_git_environment
 from spec_session import guard_spec
-
-TRAILER = "Spex-Apply-Task: "
-REFLOG_ACTION = "spex apply "
+from todo_helper import normalize_skip_commit
 
 
-def _git(cwd, *args, message=None, reflog_action=None):
+def _git(cwd, *args, message=None):
     command = ["git", "--no-replace-objects"]
     env = bound_git_environment()
-    if reflog_action is not None:
-        command.extend(["-c", "core.logAllRefUpdates=true"])
-        env["GIT_REFLOG_ACTION"] = reflog_action
     result = subprocess.run(
         [*command, *args], cwd=cwd, env=env,
         input=message, text=True, capture_output=True,
@@ -52,12 +43,6 @@ def git_checkout(spec_dir):
         raise ValueError(f"checkout branch {branch!r} does not match {meta.spex_branch!r}")
     head = _git(cwd, "rev-parse", "--verify", "HEAD")
     return {"worktree": str(cwd), "branch": branch, "base_head": head}
-
-
-def head_history(cwd, *, skip=0):
-    """Fingerprint recorded HEAD transitions without storing their messages."""
-    reflog = _git(cwd, "reflog", "show", f"--skip={skip}", "--format=%H", "HEAD")
-    return hashlib.sha256(reflog.encode("ascii")).hexdigest() if reflog else None
 
 
 def resolve_task_commit(cwd, commit_title):
@@ -105,93 +90,51 @@ def verify_review_checkout(spec_dir, task_id, cwd, head, *, allow_pending=True):
     raise ValueError(f"HEAD moved to {head}; recover step {task_id} review for {original}")
 
 
-def _verify_commit(cwd, head, base, intent):
-    parents, tree, title = _git(
-        cwd, "show", "-s", "--format=%P%x00%T%x00%h: %s", head,
-    ).split("\0")
-    if parents != base or tree != intent.get("tree"):
-        raise ValueError(f"cannot verify apply commit {head} against durable intent")
-    return title
-
-
-def _run_commit(spec_dir, cwd, message, action):
+def _run_commit(spec_dir, cwd, message):
     meta = load_meta(spec_dir)
     identity = []
     if meta and meta.user_name and meta.user_email:
         identity = ["-c", f"user.name={meta.user_name}", "-c", f"user.email={meta.user_email}"]
     output = _git(
-        cwd, *identity, "commit", "-F-", message=f"{message.rstrip()}\n", reflog_action=action,
+        cwd, *identity, "commit", "-F-", message=f"{message.rstrip()}\n",
     )
     if output:
         print(output, file=sys.stderr)
 
 
-def _verify_pending(spec_dir, task_id, pending):
-    if not pending or pending[0] != task_id or pending[1]["kind"] != "commit":
-        raise ValueError(f"{spec_dir}: expected a pending commit for step {task_id}")
-    intent = pending[1]
-    checkout = git_checkout(spec_dir)
-    cwd, head = checkout["worktree"], checkout["base_head"]
-    action = intent["reflog_action"]
-    diagnostic = (f"inspect step {task_id} in {cwd}: compare branch, HEAD reflog and "
-                  f"staged changes with {intent['base_head']} and tree {intent['tree']}")
-    if (cwd != intent["worktree"] or checkout["branch"] != intent["branch"]
-            or not re.fullmatch(rf"{REFLOG_ACTION}[0-9a-f]{{32}}/{task_id}", action)):
-        raise ValueError(diagnostic)
-    if head == intent["base_head"]:
-        if (head_history(cwd) != intent["head_history"]
-                or _git(cwd, "write-tree") != intent["tree"]):
-            raise ValueError(diagnostic)
-        return None
-    # Only one new transition is allowed, even if HEAD returned to the same commit.
-    entry = _git(cwd, "reflog", "show", "-1", "--format=%H%x09%gs", "HEAD")
-    if (not entry.startswith(f"{head}\t{action}: ")
-            or head_history(cwd, skip=1) != intent["head_history"]):
-        raise ValueError(diagnostic)
-    title = _verify_commit(cwd, head, intent["base_head"], intent)
-    pending_action.resolve_action(spec_dir, task_id, intent, commit_title=title)
+def commit_step(spec_dir, task_id, message, *, base_head):
+    """Commit staged work, or record an agent-verified HEAD when message is None."""
+    from apply_recovery import apply_tasks
+    from common import atomic_write_json, first_unfinished, task_phase
     from debug_log import emit_apply_task
 
-    sha = sha_from_commit_title(title)
-    emit_apply_task(spec_dir, "committed", id=task_id, sha=sha)
-    return {"commit_title": title, "commit_sha": sha, "commit_oid": head}
-
-
-def recover_commit(spec_dir, task_id):
-    """Save only a verified title. Return None for an unchanged checkout and index."""
-    with guard_spec(spec_dir, write=True, commands=("apply", "apply-one-step")):
-        return _verify_pending(spec_dir, task_id, pending_action.inspect_action(spec_dir))
-
-
-def commit_step(spec_dir, task_id, message, *, base_head):
-    """Commit implemented work or reconcile an interrupted attempt under one guard."""
-    with guard_spec(spec_dir, write=True, commands=("apply", "apply-one-step")):
-        pending = pending_action.inspect_action(spec_dir)
-        if pending:
-            result = _verify_pending(spec_dir, task_id, pending)
-            if result:
-                return result
-        if not message.strip() or any(line.startswith(TRAILER) for line in message.splitlines()):
-            raise ValueError("provide a commit message without a Spex task trailer")
+    with guard_spec(spec_dir, write=True, commands=("apply", "apply-one-step")) as lock:
+        if not lock:
+            raise ValueError("an apply lock is required")
+        tasks = apply_tasks(spec_dir)
+        task = first_unfinished(tasks)
+        if (not task or task["id"] != task_id or task_phase(task) != "commit"
+                or normalize_skip_commit(task.get("skip_commit")) == "true"):
+            raise ValueError("expected the first implemented task without a commit")
         checkout = git_checkout(spec_dir)
-        cwd = checkout["worktree"]
-        if checkout["base_head"] != base_head:
-            raise ValueError(f"HEAD changed before commit for step {task_id} in {cwd}")
-        if pending:
-            intent = pending_action.authorize_attempt(spec_dir, task_id, pending[1], retry=True)
-        else:
+        cwd, head = checkout["worktree"], checkout["base_head"]
+        if head != base_head:
+            raise ValueError(f"HEAD changed for step {task_id} in {cwd}")
+        if message is not None:
+            if not message.strip():
+                raise ValueError("provide a commit message")
             tree = _git(cwd, "write-tree")
-            history = head_history(cwd)
-            if not history or tree == _git(cwd, "rev-parse", f"{base_head}^{{tree}}"):
-                raise ValueError(f"step {task_id} in {cwd} needs HEAD history and staged changes")
-            evidence = {**checkout, "tree": tree, "head_history": history,
-                        "reflog_action": f"{REFLOG_ACTION}{secrets.token_hex(16)}/{task_id}"}
-            intent = pending_action.begin_action(spec_dir, task_id, git=evidence)
-        result = _verify_pending(spec_dir, task_id, (task_id, intent))
-        if result:
-            return result
-        _run_commit(spec_dir, cwd, message, intent["reflog_action"])
-        result = recover_commit(spec_dir, task_id)
-        if not result:
-            raise ValueError(f"inspect step {task_id} in {cwd}: Git did not advance HEAD")
-        return result
+            if tree == _git(cwd, "rev-parse", f"{head}^{{tree}}"):
+                raise ValueError("expected staged changes")
+            _run_commit(spec_dir, cwd, message)
+            head = _git(cwd, "rev-parse", "HEAD")
+            if _git(cwd, "show", "-s", "--format=%P %T", head) != f"{base_head} {tree}":
+                raise ValueError("inspect Git history and staged changes before resuming")
+        title = _git(cwd, "show", "-s", "--format=%h: %s", head)
+        if git_checkout(spec_dir) != {**checkout, "base_head": head}:
+            raise ValueError("checkout changed before recording commit")
+        task["commit_title"] = title
+        atomic_write_json(spec_dir / "todo.json", tasks)
+        sha = sha_from_commit_title(title)
+        emit_apply_task(spec_dir, "committed", id=task_id, sha=sha)
+        return {"commit_title": title, "commit_sha": sha, "commit_oid": head}

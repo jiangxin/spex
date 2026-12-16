@@ -21,8 +21,7 @@ class SessionError(ValueError):
 
 
 def require_settled(spec_dir, *, editing_allowed=False):
-    """Reject unrelated work while publication or task recovery is pending."""
-    from common import load_todo, require_no_pending
+    """Reject unrelated work while publication is pending."""
     from modify_session import guard_modify
     from modify_stage import staged_spec_directory
     from published_revision import guard_create
@@ -35,7 +34,6 @@ def require_settled(spec_dir, *, editing_allowed=False):
     try:
         guard_create(spec_dir)
         guard_modify(spec_dir, editing_allowed=editing_allowed)
-        require_no_pending(load_todo(spec_dir))
     except ValueError as exc:
         raise SessionError(str(exc)) from exc
 
