@@ -3,14 +3,17 @@
 from __future__ import annotations
 
 import hashlib
+import re
+import secrets
 import subprocess
 import sys
 from pathlib import Path
 
+import pending_action
 from common import load_meta, load_todo, sha_from_commit_title
 from config import get_project_context
 from repo_artifacts import bound_git_environment
-from spec_session import update_session
+from spec_session import guard_spec, update_session
 
 TRAILER = "Spex-Apply-Task: "
 REFLOG_ACTION = "spex apply "
@@ -61,9 +64,9 @@ def verify_checkout(spec_dir, active):
     return current["worktree"], current["base_head"]
 
 
-def head_history(cwd):
+def head_history(cwd, *, skip=0):
     """Fingerprint recorded HEAD transitions without storing their messages."""
-    reflog = _git(cwd, "reflog", "show", "--format=%H", "HEAD")
+    reflog = _git(cwd, "reflog", "show", f"--skip={skip}", "--format=%H", "HEAD")
     return hashlib.sha256(reflog.encode("ascii")).hexdigest() if reflog else None
 
 
@@ -107,13 +110,20 @@ def verify_review_checkout(spec_dir, active, task_id, cwd, head, *, allow_pendin
     raise ValueError(f"HEAD moved to {head}; recover step {task_id} review for {original}")
 
 
+def _verify_commit(cwd, head, base, intent):
+    parts = _git(cwd, "show", "-s", "--format=%H%x00%P%x00%T%x00%h: %s%x00%B", head).split("\0")
+    oid, parents, tree, title, message = parts
+    if (oid != (intent.get("committed_head") or head)
+            or parents != base or tree != intent.get("tree")):
+        raise ValueError(f"cannot verify apply commit {head} against durable intent")
+    return title, message
+
+
 def verify_committed_intent(cwd, active, head):
     """Return the title only when one observed commit matches all intent evidence."""
     intent = active.get("commit_intent") or {}
-    parts = _git(cwd, "show", "-s", "--format=%H%x00%P%x00%T%x00%h: %s%x00%B", head).split("\0")
-    oid, parents, tree, title, message = parts
-    if (oid != (intent.get("committed_head") or head) or parents != active["git"]["base_head"]
-            or tree != intent.get("tree") or not _matches_commit_record(cwd, active, oid, message)):
+    title, message = _verify_commit(cwd, head, active["git"]["base_head"], intent)
+    if not _matches_commit_record(cwd, active, head, message):
         raise ValueError(f"cannot verify apply commit {head} against durable intent")
     return title
 
@@ -157,6 +167,14 @@ def commit_task(spec_dir, active, task_id, message):
     action = f"{REFLOG_ACTION}{session_id}/{task_id}"
     intent = {"reflog_action": action, "tree": _git(cwd, "write-tree"), "head_history": history}
     active = update_session(spec_dir, active["owner"], commit_intent=intent)
+    _run_commit(spec_dir, cwd, message, action)
+    _, head = verify_checkout(spec_dir, active)
+    title = verify_committed_intent(cwd, active, head)
+    update_session(spec_dir, active["owner"], commit_intent={**intent, "committed_head": head})
+    return {"commit_title": title, "commit_sha": sha_from_commit_title(title), "commit_oid": head}
+
+
+def _run_commit(spec_dir, cwd, message, action):
     meta = load_meta(spec_dir)
     identity = []
     if meta and meta.user_name and meta.user_email:
@@ -166,7 +184,70 @@ def commit_task(spec_dir, active, task_id, message):
     )
     if output:
         print(output, file=sys.stderr)
-    _, head = verify_checkout(spec_dir, active)
-    title = verify_committed_intent(cwd, active, head)
-    update_session(spec_dir, active["owner"], commit_intent={**intent, "committed_head": head})
+
+
+def _verify_pending(spec_dir, task_id, pending):
+    if not pending or pending[0] != task_id or pending[1]["kind"] != "commit":
+        raise ValueError(f"{spec_dir}: expected a pending commit for step {task_id}")
+    intent = pending[1]
+    checkout = git_checkout(spec_dir)
+    cwd, head = checkout["worktree"], checkout["base_head"]
+    action = intent["reflog_action"]
+    diagnostic = (f"inspect step {task_id} in {cwd}: compare branch, HEAD reflog and "
+                  f"staged changes with {intent['base_head']} and tree {intent['tree']}")
+    if (cwd != intent["worktree"] or checkout["branch"] != intent["branch"]
+            or not re.fullmatch(rf"{REFLOG_ACTION}[0-9a-f]{{32}}/{task_id}", action)):
+        raise ValueError(diagnostic)
+    if head == intent["base_head"]:
+        if (head_history(cwd) != intent["head_history"]
+                or _git(cwd, "write-tree") != intent["tree"]):
+            raise ValueError(diagnostic)
+        return None
+    # Only one new transition is allowed, even if HEAD returned to the same commit.
+    entry = _git(cwd, "reflog", "show", "-1", "--format=%H%x09%gs", "HEAD")
+    if (not entry.startswith(f"{head}\t{action}: ")
+            or head_history(cwd, skip=1) != intent["head_history"]):
+        raise ValueError(diagnostic)
+    title, _ = _verify_commit(cwd, head, intent["base_head"], intent)
+    pending_action.resolve_action(spec_dir, task_id, intent, commit_title=title)
     return {"commit_title": title, "commit_sha": sha_from_commit_title(title), "commit_oid": head}
+
+
+def recover_commit(spec_dir, task_id):
+    """Save only a verified title. Return None for an unchanged checkout and index."""
+    with guard_spec(spec_dir, write=True, commands=("apply", "apply-one-step")):
+        return _verify_pending(spec_dir, task_id, pending_action.inspect_action(spec_dir))
+
+
+def commit_step(spec_dir, task_id, message, *, base_head):
+    """Commit implemented work or reconcile an interrupted attempt under one guard."""
+    with guard_spec(spec_dir, write=True, commands=("apply", "apply-one-step")):
+        pending = pending_action.inspect_action(spec_dir)
+        if pending:
+            result = _verify_pending(spec_dir, task_id, pending)
+            if result:
+                return result
+        if not message.strip() or any(line.startswith(TRAILER) for line in message.splitlines()):
+            raise ValueError("provide a commit message without a Spex task trailer")
+        checkout = git_checkout(spec_dir)
+        cwd = checkout["worktree"]
+        if checkout["base_head"] != base_head:
+            raise ValueError(f"HEAD changed before commit for step {task_id} in {cwd}")
+        if pending:
+            intent = pending_action.authorize_attempt(spec_dir, task_id, pending[1], retry=True)
+        else:
+            tree = _git(cwd, "write-tree")
+            history = head_history(cwd)
+            if not history or tree == _git(cwd, "rev-parse", f"{base_head}^{{tree}}"):
+                raise ValueError(f"step {task_id} in {cwd} needs HEAD history and staged changes")
+            evidence = {**checkout, "tree": tree, "head_history": history,
+                        "reflog_action": f"{REFLOG_ACTION}{secrets.token_hex(16)}/{task_id}"}
+            intent = pending_action.begin_action(spec_dir, task_id, git=evidence)
+        result = _verify_pending(spec_dir, task_id, (task_id, intent))
+        if result:
+            return result
+        _run_commit(spec_dir, cwd, message, intent["reflog_action"])
+        result = recover_commit(spec_dir, task_id)
+        if not result:
+            raise ValueError(f"inspect step {task_id} in {cwd}: Git did not advance HEAD")
+        return result
