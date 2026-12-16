@@ -9,7 +9,7 @@ import sys
 from pathlib import Path
 
 from acceptance import validate_acceptance_evidence
-from apply_session import guard_apply, mark_step_completed, verify_task
+from apply_recovery import bind_task, guard_apply
 from cli import ArgumentParser, nonempty_spec_name
 from common import (
     DEFAULT_SPEX_BRANCH_PREFIX,
@@ -141,18 +141,10 @@ def _extract_spec_name_for_branch(spec_dir: Path, meta) -> str:
 def resolve_apply_git_cwd(
     meta: SpecMeta | None,
     fallback: str | Path | None,
-    *,
-    active=None,
 ) -> str | Path | None:
-    """Resolve the published binding or the checkout saved by a legacy session."""
-    from apply_binding import WORKSPACE_BOUND
-
+    """Resolve the published worktree or in-place execution directory."""
     if meta and meta.spex_worktree:
         return meta.spex_worktree
-    if active and not (meta and meta.extras.get(WORKSPACE_BOUND)):
-        checkout = (active.get("git") or {}).get("worktree")
-        if checkout:
-            return checkout
     if meta and meta.workdir:
         return meta.workdir
     return fallback
@@ -496,9 +488,6 @@ def _do_precheck(args):
     ctx = cfg.get_project_context()
     spec_dir = common.resolve_spec_dir(args.name)
     with guard_apply(spec_dir, write=True) as active:
-        if active:
-            if active.get("phase") not in ("selected", "precheck-validating"):
-                sys.exit(f"{spec_dir}: branch setup cannot start in phase {active.get('phase')}")
         _precheck(spec_dir, ctx, args, active=active)
 
 
@@ -593,9 +582,9 @@ def _precheck(spec_dir, ctx, args, *, active=None):
     import config as cfg
     import hooks
     from apply_binding import BindingError
+    from apply_hooks import pre_action
     from modify_session import guard_modify
     from published_revision import guard_create
-    from spec_session import update_session
 
     try:
         guard_create(spec_dir)
@@ -606,7 +595,12 @@ def _precheck(spec_dir, ctx, args, *, active=None):
 
     meta = common.load_meta(spec_dir) or SpecMeta()
     if active:
-        update_session(spec_dir, active["owner"], phase="precheck-validating")
+        from pending_action import inspect_action
+
+        inspect_action(spec_dir)
+    if active and not common.first_unfinished(common.load_todo(spec_dir)):
+        print(json.dumps({"all_done": True}))
+        return
 
     try:
         _prepare_workspace(spec_dir, meta, ctx, args)
@@ -614,26 +608,24 @@ def _precheck(spec_dir, ctx, args, *, active=None):
         sys.exit(str(exc))
 
     meta = common.load_meta(spec_dir) or SpecMeta()
-    git_cwd = resolve_apply_git_cwd(meta, ctx.top_workdir or ctx.cwd, active=active)
+    git_cwd = resolve_apply_git_cwd(meta, ctx.top_workdir or ctx.cwd)
     if active:
-        update_session(spec_dir, active["owner"], phase="precheck-hook-running")
-    hooks.run_pre_action(
-        "apply",
-        {
-            "source_branch": meta.spex_branch or "",
-            "target_branch": meta.branch or "main",
-        },
-        workdir=git_cwd,
-        spec_name=spec_dir.name,
-    )
+        task = common.first_unfinished(common.load_todo(spec_dir))
+        bind_task(spec_dir, task)
+        if common.task_phase(task) == "implement":
+            pre_action(spec_dir, meta, git_cwd)
+    else:
+        hooks.run_pre_action(
+            "apply",
+            {"source_branch": meta.spex_branch or "", "target_branch": meta.branch or "main"},
+            workdir=git_cwd, spec_name=spec_dir.name,
+        )
     coding_path = str(Path(git_cwd).resolve())
     spex_worktree = coding_path if meta.spex_worktree else ""
     if args.json or active:
         # Match a fresh config process in the caller's checkout after branch setup and hooks.
         cfg.clear_config_cache()
         spex_root = cfg.get_project_context(ctx.cwd).spex_root
-        if active:
-            update_session(spec_dir, active["owner"], phase="prechecked", spex_root=spex_root)
     if spex_worktree:
         logger.info("Coding path (spex worktree): %s", coding_path)
     if args.json or spex_worktree:
@@ -667,11 +659,11 @@ def _do_ensure_branch(args):
     import config as cfg
     ctx = cfg.get_project_context()
     spec_dir = common.resolve_spec_dir(args.name)
-    with guard_apply(spec_dir, write=True) as active:
-        _ensure_branch(spec_dir, ctx, active=active)
+    with guard_apply(spec_dir, write=True):
+        _ensure_branch(spec_dir, ctx)
 
 
-def _ensure_branch(spec_dir, ctx, *, active=None):
+def _ensure_branch(spec_dir, ctx):
     import common
     from apply_binding import WORKSPACE_BOUND
     from branch import branch_exists, get_current_branch
@@ -680,7 +672,7 @@ def _ensure_branch(spec_dir, ctx, *, active=None):
     bound = meta.extras.get(WORKSPACE_BOUND)
     if bound and not meta.spex_branch:
         return
-    cwd = resolve_apply_git_cwd(meta, ctx.top_workdir, active=active)
+    cwd = resolve_apply_git_cwd(meta, ctx.top_workdir)
     # Worktree create/reuse still needs the main repo as fallback cwd.
     validate_cwd = ctx.top_workdir
     if meta.use_git_worktree:
@@ -746,39 +738,17 @@ def _do_post_action(args):
     spec_dir = resolve_spec_dir(args.name)
     with guard_apply(spec_dir, write=True) as active:
         if active:
-            _recover_post_action(spec_dir, active, args)
-        elif getattr(args, "confirm_succeeded", False) or getattr(args, "retry", False):
-            sys.exit("Post-action recovery flags require an owned apply session")
+            from apply_hooks import recover_hook
+
+            recover_hook(spec_dir, args.subcmd, confirm_succeeded=args.confirm_succeeded,
+                         retry=args.retry)
+        elif args.subcmd == "pre-action" or args.confirm_succeeded or args.retry:
+            sys.exit("Hook recovery requires an apply lock")
         else:
+            from common import load_todo, require_no_pending
+
+            require_no_pending(load_todo(spec_dir))
             _run_post_action(spec_dir)
-
-
-def _recover_post_action(spec_dir, active, args):
-    from apply_recovery import verify_completed_step
-    from apply_session import finish
-    from apply_tail import execute_post_action, explain_post_action, finish_post_action
-    from spec_artifacts import TODO_LOCK
-
-    backup = spec_dir / TODO_LOCK
-    if backup.exists() or backup.is_symlink():
-        sys.exit(f"{spec_dir}: unfinished todo transaction at {backup}")
-    try:
-        _, remaining, _ = verify_completed_step(spec_dir, active)
-    except (OSError, ValueError) as exc:
-        sys.exit(f"{spec_dir}: {exc}")
-    if remaining or active.get("phase") != "finalizing":
-        sys.exit(f"{spec_dir}: post-action recovery requires completed todo and pending tail")
-    state = active.get("post_action")
-    if state in ("started", "failed") and args.confirm_succeeded:
-        finish_post_action(spec_dir, active, "succeeded")
-    elif state == "pending" and not (args.confirm_succeeded or args.retry):
-        execute_post_action(spec_dir, active, _run_post_action)
-    elif state in ("started", "failed") and args.retry:
-        execute_post_action(spec_dir, active, _run_post_action, retry=True)
-    else:
-        explain_post_action(spec_dir, state)
-        sys.exit(5)
-    finish(spec_dir)
 
 
 def _post_action_target(spec_dir):
@@ -858,11 +828,9 @@ def _do_dirty(args):
     name = getattr(args, "name", None)
     if name:
         spec_dir = common.resolve_spec_dir(name)
-        with guard_apply(spec_dir) as active:
+        with guard_apply(spec_dir):
             meta = common.load_meta(spec_dir)
-            cwd = resolve_apply_git_cwd(meta, cwd, active=active)
-            if active and active.get("spex_root") and not getattr(args, "spex_root", None):
-                spex_root = active["spex_root"]
+            cwd = resolve_apply_git_cwd(meta, cwd)
 
     try:
         dirty, paths, spex_root_abs = collect_dirty(spex_root, cwd=cwd)
@@ -960,12 +928,11 @@ def _do_verify_handoff(args):
     from common import resolve_spec_dir
 
     spec_dir = resolve_spec_dir(args.name)
-    with guard_apply(spec_dir) as active:
-        verify_task(spec_dir, active, args.id)
-        _verify_handoff(spec_dir, args, active=active)
+    with guard_apply(spec_dir):
+        _verify_handoff(spec_dir, args)
 
 
-def _verify_handoff(spec_dir, args, *, active=None):
+def _verify_handoff(spec_dir, args):
     from branch import get_current_branch
     from common import first_unfinished, load_meta, sha_from_commit_title
     from config import get_project_context
@@ -982,8 +949,8 @@ def _verify_handoff(spec_dir, args, *, active=None):
             raise ValueError("handoff task is not the first unfinished step")
         skip_commit = normalize_skip_commit(task.get("skip_commit"))
         ctx = get_project_context()
-        cwd = resolve_apply_git_cwd(meta, ctx.top_workdir or ctx.cwd, active=active)
-        spex_root = (active or {}).get("spex_root") or ctx.spex_root
+        cwd = resolve_apply_git_cwd(meta, ctx.top_workdir or ctx.cwd)
+        spex_root = ctx.spex_root
         if not spex_root:
             raise ValueError("spex_root is not configured")
         if meta.spex_branch and get_current_branch(cwd) != meta.spex_branch:
@@ -1077,74 +1044,70 @@ def _do_complete_step(args):
     from common import resolve_spec_dir
     spec_dir = resolve_spec_dir(args.name)
     with guard_apply(spec_dir, write=True) as active:
-        verify_task(spec_dir, active, args.id)
-        _complete_step(spec_dir, args, active)
+        if active:
+            _complete_owned(spec_dir, args)
+            return
+        changed, remaining = _complete_step_transaction(spec_dir, args, allow_implemented=False)
+        finalization = "not_needed"
+        if not remaining:
+            finalization = _finalize_completed_spec(spec_dir, args.id, changed)
+        elif changed:
+            from debug_log import emit_apply_task
+
+            emit_apply_task(spec_dir, "done", id=args.id)
+        print(json.dumps({"completion": "completed" if changed else "already_completed",
+                          "remaining": remaining, "finalization": finalization}))
+
+
+def _complete_owned(spec_dir, args):
+    import pending_action
+    from apply_hooks import recover_hook
+    from common import first_unfinished, load_todo
+    from debug_log import emit_apply_task
+
+    task = first_unfinished(load_todo(spec_dir))
+    if not task or task["id"] != args.id:
+        raise ValueError("expected the first unfinished task")
+    checkout = bind_task(spec_dir, task, completing=True)
+    if checkout["base_head"] != args.head:
+        raise ValueError("HEAD changed before completion")
+    title = None
+    if task["commit_title"]:
+        title = subprocess.check_output(
+            ["git", "log", "-1", "--format=%h: %s"], cwd=checkout["worktree"], text=True,
+        ).strip()
+        if args.commit_title is not None and args.commit_title != title:
+            raise ValueError("completion title differs from verified HEAD")
+        args.commit_title = title
+    remaining = pending_action.complete_step(spec_dir, args, verified_title=title)
+    try:
+        emit_apply_task(spec_dir, "done", id=args.id)
+        if not remaining and pending_action.inspect_action(spec_dir):
+            recover_hook(spec_dir, "post-action")
+    except (Exception, KeyboardInterrupt, SystemExit) as exc:
+        logger.error("Step persisted: %s. Inspect with apply-helper resume %s", exc, spec_dir.name)
+        sys.exit(5)
+    print(json.dumps({"completion": "completed", "remaining": remaining,
+                      "finalization": "not_needed" if remaining else "succeeded"}))
 
 
 def _do_commit_task(args):
-    from apply_commit import commit_task
+    from apply_commit import commit_step
     from common import resolve_spec_dir
 
     spec_dir = resolve_spec_dir(args.name)
-    with guard_apply(spec_dir, write=True) as active:
-        verify_task(spec_dir, active, args.id)
-        try:
-            result = commit_task(spec_dir, active, args.id, sys.stdin.read())
-        except (OSError, ValueError) as exc:
-            sys.exit(f"{spec_dir}: {exc}")
+    with guard_apply(spec_dir, write=True, required=True):
+        result = commit_step(spec_dir, args.id, sys.stdin.read(), base_head=args.head)
         print(json.dumps(result))
 
 
-def _do_recover_session(args):
+def _do_recover(args):
     from apply_recovery import recover
     from common import resolve_spec_dir
 
     spec_dir = resolve_spec_dir(args.name)
-    try:
-        result = recover(
-            spec_dir, abandon=args.subcmd == "abandon", confirm_stopped=args.confirm_stopped,
-            owner_pid=getattr(args, "owner_pid", None),
-        )
-    except (OSError, ValueError, OverflowError) as exc:
-        sys.exit(f"{spec_dir}: {exc}")
-    print(json.dumps(result))
-
-
-def _complete_step(spec_dir, args, active):
-    from apply_session import verify_completion_tip
-    from apply_tail import execute_post_action, explain_post_action
-    from debug_log import emit_apply_task
-    from spec_session import update_session
-
-    if active:
-        try:
-            verify_completion_tip(spec_dir, active, args.id, args.commit_title)
-        except (OSError, ValueError) as exc:
-            sys.exit(f"{spec_dir}: {exc}")
-        update_session(spec_dir, active["owner"], phase="completing", post_action=None)
-    changed, remaining = _complete_step_transaction(spec_dir, args, allow_implemented=bool(active))
-    finalization = "not_needed"
-    if active and changed and remaining == 0:
-        active = update_session(
-            spec_dir, active["owner"], phase="finalizing", post_action="pending",
-        )
-        try:
-            emit_apply_task(spec_dir, "done", id=args.id)
-        except (OSError, KeyboardInterrupt):
-            explain_post_action(spec_dir, "pending")
-            sys.exit(5)
-        execute_post_action(spec_dir, active, _run_post_action)
-        finalization = "succeeded"
-    elif remaining == 0:
-        finalization = _finalize_completed_spec(spec_dir, args.id, changed)
-    elif changed:
-        emit_apply_task(spec_dir, "done", id=args.id)
-        mark_step_completed(spec_dir, active)
-    print(json.dumps({
-        "completion": "completed" if changed else "already_completed",
-        "remaining": remaining,
-        "finalization": finalization,
-    }))
+    with guard_apply(spec_dir, write=True, required=True):
+        print(json.dumps(recover(spec_dir, abandon=args.subcmd == "abandon")))
 
 
 def _finalize_completed_spec(spec_dir, step_id, changed):
@@ -1176,27 +1139,9 @@ def _build_parser():
     )
     subs = parser.add_subparsers(dest="subcmd", title="Subcommands")
 
-    for action, help_text in (
-        ("start-session", "Acquire ownership before applying a specification"),
-        ("finish-session", "Release ownership after verified step completion"),
-    ):
-        command = subs.add_parser(action, help=help_text)
-        command.add_argument("--name", required=True)
-        if action == "start-session":
-            command.add_argument("--owner-pid", type=int, help="Long-lived executor PID")
-
-    for action, help_text in (
-        ("resume", "Verify an interrupted apply and take over"),
-        ("abandon", "Release a verified uncommitted apply"),
-    ):
-        command = subs.add_parser(action, help=help_text)
+    for action in ("resume", "abandon"):
+        command = subs.add_parser(action, help="Inspect interrupted execution under the apply lock")
         command.add_argument("name", type=nonempty_spec_name, metavar="<spec-name>")
-        command.add_argument(
-            "--confirm-stopped", action="store_true",
-            help="Confirm the prior executor stopped when it did not record a PID",
-        )
-        if action == "resume":
-            command.add_argument("--owner-pid", type=int, help="New long-lived executor PID")
 
     p_precheck = subs.add_parser(
         "precheck",
@@ -1232,17 +1177,12 @@ def _build_parser():
         "--name", required=True, help="Spec name",
     )
 
-    p_post = subs.add_parser(
-        "post-action",
-        description="Run post-action hook and show hint.",
-        help="Run post-action hook and show hint",
-    )
-    p_post.add_argument(
-        "--name", required=True, help="Spec name",
-    )
-    recovery = p_post.add_mutually_exclusive_group()
-    recovery.add_argument("--confirm-succeeded", action="store_true")
-    recovery.add_argument("--retry", action="store_true")
+    for kind in ("pre-action", "post-action"):
+        hook = subs.add_parser(kind, help="Resolve a pending hook under the apply lock")
+        hook.add_argument("--name", required=True)
+        recovery = hook.add_mutually_exclusive_group()
+        recovery.add_argument("--confirm-succeeded", action="store_true")
+        recovery.add_argument("--retry", action="store_true")
 
     p_dirty = subs.add_parser(
         "dirty",
@@ -1284,12 +1224,14 @@ def _build_parser():
     p_handoff.add_argument("--head", required=True, help="Full SHA of the accepted checkout")
 
     p_commit = subs.add_parser("commit-task", help="Record intent and commit the owned task")
+    p_commit.add_argument("--head", required=True, help="Verified implementation base SHA")
     p_commit.add_argument("--name", required=True, help="Spec name")
     p_commit.add_argument("--id", required=True, type=int, help="Current task ID")
 
     p_complete = subs.add_parser(
         "complete-step", help="Commit step completion and report remaining work",
     )
+    p_complete.add_argument("--head", help="Full accepted SHA required under the apply lock")
     p_complete.add_argument("--name", required=True, help="Spec name")
     p_complete.add_argument("--id", required=True, type=int, help="Current task ID")
     p_complete.add_argument("--commit-title", help="Title of the completed step's commit")
@@ -1312,7 +1254,7 @@ def main(argv=None):
         _do_precheck(args)
     elif args.subcmd == "ensure-branch":
         _do_ensure_branch(args)
-    elif args.subcmd == "post-action":
+    elif args.subcmd in ("pre-action", "post-action"):
         _do_post_action(args)
     elif args.subcmd == "dirty":
         _do_dirty(args)
@@ -1325,16 +1267,4 @@ def main(argv=None):
     elif args.subcmd == "commit-task":
         _do_commit_task(args)
     elif args.subcmd in ("resume", "abandon"):
-        _do_recover_session(args)
-    elif args.subcmd in ("start-session", "finish-session"):
-        import apply_session
-        from common import resolve_spec_dir
-
-        spec_dir = resolve_spec_dir(args.name)
-        if args.subcmd == "start-session":
-            try:
-                print(json.dumps(apply_session.start(spec_dir, args.owner_pid)))
-            except (OSError, ValueError, OverflowError) as exc:
-                sys.exit(f"{spec_dir}: {exc}")
-        else:
-            apply_session.finish(spec_dir)
+        _do_recover(args)

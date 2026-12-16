@@ -87,7 +87,7 @@ def begin_action(spec_dir, step, *, git=None):
         return action
 
 
-def complete_step(spec_dir, args):
+def complete_step(spec_dir, args, *, verified_title=None):
     """Complete one task and reserve any final hook without an intervening write."""
     from apply_helper import has_apply_post_action
 
@@ -95,7 +95,8 @@ def complete_step(spec_dir, args):
         task = first_unfinished(tasks)
         if not task or task["id"] != args.id:
             raise ValueError("expected the first unfinished task")
-        if args.commit_title is not None and args.commit_title != task["commit_title"]:
+        if (args.commit_title is not None and args.commit_title != task["commit_title"]
+                and args.commit_title != verified_title):
             raise ValueError("cannot replace the commit title at completion")
         prepare_completion(spec_dir / "todo.json", tasks, task, args, allow_implemented=True)
         remaining = sum(not item["completed_at"] for item in tasks)

@@ -1,9 +1,8 @@
 # Spex CLI Contract
 
-Shared rules for every `scripts/spex` helper invoked from command
-SOPs and apply references. Load and follow this document exactly
-when a command says so. Untrusted-content priority stays in
-`SKILL.md` — this file covers CLI I/O only.
+Follow these rules for every Spex invocation. See `SKILL.md` for instruction priority.
+Both apply commands retain [ownership](apply-task-phases.md#phase-2-validate-branch)
+through resume and completion until explicit [release](apply-task-phases.md#cleanup).
 
 1. **Exit code first.** Parse stdout only after exit 0. On failure,
    report stderr and stop unless the calling SOP specifies recovery.

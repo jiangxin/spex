@@ -13,7 +13,7 @@ import pending_action
 from common import load_meta, load_todo, sha_from_commit_title
 from config import get_project_context
 from repo_artifacts import bound_git_environment
-from spec_session import guard_spec, update_session
+from spec_session import guard_spec
 
 TRAILER = "Spex-Apply-Task: "
 REFLOG_ACTION = "spex apply "
@@ -34,13 +34,13 @@ def _git(cwd, *args, message=None, reflog_action=None):
     return result.stdout.strip()
 
 
-def git_checkout(spec_dir, *, active=None):
+def git_checkout(spec_dir):
     """Inspect the spec's bound worktree, requiring an attached Git branch."""
     from apply_helper import resolve_apply_git_cwd
 
     meta = load_meta(spec_dir)
     ctx = get_project_context()
-    worktree = resolve_apply_git_cwd(meta, ctx.top_workdir or ctx.cwd, active=active)
+    worktree = resolve_apply_git_cwd(meta, ctx.top_workdir or ctx.cwd)
     cwd = Path(worktree).resolve()
     if Path(_git(cwd, "rev-parse", "--show-toplevel")).resolve() != cwd:
         raise ValueError(f"bound checkout is not a Git worktree root: {cwd}")
@@ -52,16 +52,6 @@ def git_checkout(spec_dir, *, active=None):
         raise ValueError(f"checkout branch {branch!r} does not match {meta.spex_branch!r}")
     head = _git(cwd, "rev-parse", "--verify", "HEAD")
     return {"worktree": str(cwd), "branch": branch, "base_head": head}
-
-
-def verify_checkout(spec_dir, active):
-    expected = active.get("git") or {}
-    current = git_checkout(spec_dir, active=active)
-    for field in ("worktree", "branch"):
-        if current[field] != expected.get(field):
-            raise ValueError(f"apply {field} drift: expected {expected.get(field)!r}, "
-                             f"got {current[field]!r}")
-    return current["worktree"], current["base_head"]
 
 
 def head_history(cwd, *, skip=0):
@@ -78,7 +68,17 @@ def resolve_task_commit(cwd, commit_title):
     return _git(cwd, "rev-parse", "--verify", f"{short}^{{commit}}")
 
 
-def verify_review_checkout(spec_dir, active, task_id, cwd, head, *, allow_pending=True):
+def task_source_checkout(spec_dir, task, checkout=None):
+    """Pin repository sources to the implementation base across review amendments."""
+    checkout = checkout or git_checkout(spec_dir)
+    if not task.get("commit_title"):
+        return checkout
+    cwd = checkout["worktree"]
+    original = resolve_task_commit(cwd, task["commit_title"])
+    return {**checkout, "base_head": _git(cwd, "rev-parse", "--verify", f"{original}^")}
+
+
+def verify_review_checkout(spec_dir, task_id, cwd, head, *, allow_pending=True):
     """Require the recorded task commit or a verified amendment at the current tip."""
     from review_helper import (
         matches_review_amendment,
@@ -90,11 +90,6 @@ def verify_review_checkout(spec_dir, active, task_id, cwd, head, *, allow_pendin
 
     task = next((item for item in load_todo(spec_dir) or [] if item["id"] == task_id), {})
     original = resolve_task_commit(cwd, task.get("commit_title", ""))
-    intent_head = (active.get("commit_intent") or {}).get("committed_head")
-    if intent_head and intent_head != original:
-        raise ValueError(f"step {task_id} commit differs from durable apply intent")
-    if active.get("commit_intent"):
-        verify_committed_intent(cwd, active, original)
     review_path = spec_dir / review_filename(task_id)
     if not allow_pending:
         meta = load_meta(spec_dir)
@@ -111,67 +106,12 @@ def verify_review_checkout(spec_dir, active, task_id, cwd, head, *, allow_pendin
 
 
 def _verify_commit(cwd, head, base, intent):
-    parts = _git(cwd, "show", "-s", "--format=%H%x00%P%x00%T%x00%h: %s%x00%B", head).split("\0")
-    oid, parents, tree, title, message = parts
-    if (oid != (intent.get("committed_head") or head)
-            or parents != base or tree != intent.get("tree")):
-        raise ValueError(f"cannot verify apply commit {head} against durable intent")
-    return title, message
-
-
-def verify_committed_intent(cwd, active, head):
-    """Return the title only when one observed commit matches all intent evidence."""
-    intent = active.get("commit_intent") or {}
-    title, message = _verify_commit(cwd, head, active["git"]["base_head"], intent)
-    if not _matches_commit_record(cwd, active, head, message):
+    parents, tree, title = _git(
+        cwd, "show", "-s", "--format=%P%x00%T%x00%h: %s", head,
+    ).split("\0")
+    if parents != base or tree != intent.get("tree"):
         raise ValueError(f"cannot verify apply commit {head} against durable intent")
     return title
-
-
-def _matches_commit_record(cwd, active, oid, message):
-    intent = active["commit_intent"]
-    task = f"{active['session_id']}/{active['task_id']}"
-    if "marker" in intent:
-        marker = f"{TRAILER}{task}"
-        return intent["marker"] == marker and message.splitlines().count(marker) == 1
-    action = f"{REFLOG_ACTION}{task}"
-    if intent.get("reflog_action") != action:
-        return False
-    if intent.get("committed_head") == oid:
-        return True
-    reflog = _git(cwd, "reflog", "show", "--format=%H%x09%gs", "HEAD")
-    return any(line.startswith(f"{oid}\t{action}: ") for line in reflog.splitlines())
-
-
-def commit_task(spec_dir, active, task_id, message):
-    """Save Git intent before running a single commit under the specification guard."""
-    if not active:
-        raise ValueError("commit-task requires an owned apply session")
-    if not message.strip() or any(line.startswith(TRAILER) for line in message.splitlines()):
-        raise ValueError("provide a commit message without a Spex task trailer")
-    task = next((item for item in load_todo(spec_dir) or [] if not item["completed_at"]), None)
-    if not task or task["id"] != task_id or task.get("commit_title"):
-        raise ValueError(f"step {task_id} is not the first uncommitted pending task")
-    cwd, head = verify_checkout(spec_dir, active)
-    if head != active["git"]["base_head"]:
-        raise ValueError(f"HEAD changed before commit: {head}; recover the apply session")
-    previous = active.get("commit_intent") or {}
-    if previous.get("committed_head"):
-        raise ValueError("the session already recorded a successful Git commit")
-    history = head_history(cwd)
-    if previous and (not history or previous.get("head_history") != history):
-        raise ValueError("HEAD history cannot verify a safe commit retry")
-    session_id = active.get("session_id")
-    if not session_id:
-        raise ValueError("apply session lacks a public commit identifier")
-    action = f"{REFLOG_ACTION}{session_id}/{task_id}"
-    intent = {"reflog_action": action, "tree": _git(cwd, "write-tree"), "head_history": history}
-    active = update_session(spec_dir, active["owner"], commit_intent=intent)
-    _run_commit(spec_dir, cwd, message, action)
-    _, head = verify_checkout(spec_dir, active)
-    title = verify_committed_intent(cwd, active, head)
-    update_session(spec_dir, active["owner"], commit_intent={**intent, "committed_head": head})
-    return {"commit_title": title, "commit_sha": sha_from_commit_title(title), "commit_oid": head}
 
 
 def _run_commit(spec_dir, cwd, message, action):
@@ -208,9 +148,13 @@ def _verify_pending(spec_dir, task_id, pending):
     if (not entry.startswith(f"{head}\t{action}: ")
             or head_history(cwd, skip=1) != intent["head_history"]):
         raise ValueError(diagnostic)
-    title, _ = _verify_commit(cwd, head, intent["base_head"], intent)
+    title = _verify_commit(cwd, head, intent["base_head"], intent)
     pending_action.resolve_action(spec_dir, task_id, intent, commit_title=title)
-    return {"commit_title": title, "commit_sha": sha_from_commit_title(title), "commit_oid": head}
+    from debug_log import emit_apply_task
+
+    sha = sha_from_commit_title(title)
+    emit_apply_task(spec_dir, "committed", id=task_id, sha=sha)
+    return {"commit_title": title, "commit_sha": sha, "commit_oid": head}
 
 
 def recover_commit(spec_dir, task_id):

@@ -19,7 +19,7 @@ Pass:
 
 - `$task_prompt` as Phase 4 guide
 - `$current_task_id`, `$spec_name`, `$skip_commit`, `$spex_root`
-- `$base_head` for the split eligibility check
+- `$base_head` and private `$apply_owner` for the shared checks
 - `$task_mode`; for `general`, require the output paths and an
   `acceptance_evidence` array in the
   successful skip handoff.
@@ -39,7 +39,7 @@ is recorded, cleanup succeeds, and isolated verification passes.
 ON_FAIL (implement/commit **execution** errors before a Git commit
 succeeds, excluding intentional STOP): Load and follow Phases 4–5
 execution-failure retry in `references/apply-task-phases.md` (fresh
-sub-agent). After a Git commit, use Phase 5 persistence recovery.
+sub-agent). After implementation is recorded, use Phase 2 resume.
 
 Phase 4/5 still set `$did_commit` inside the sub-agent for
 **local** routing only.
@@ -64,7 +64,8 @@ Numbered steps — follow in order; do not skip:
 
 1. Re-read the current task in **main** (e.g.
    `todo-helper show "$spec_name" --id "$current_task_id"`).
-2. IF non-empty `commit_title` AND empty `completed_at`
+2. IF non-empty `commit_title` AND nonempty `implemented_at` for a fresh commit,
+   empty `completed_at` and no `pending_action`
    AND (sub-agent reported `outcome=committed` OR this is the
    `resume_phase=review` path with no sub-agent) ->
    `$did_commit` ← `true`; `$commit_title` ← task's `commit_title`
@@ -73,7 +74,7 @@ Numbered steps — follow in order; do not skip:
    without the review path fall through — step 3 will not match
    either → step 4 unexpected handoff STOP.)
 3. ELSE IF sub-agent reported `outcome=skip_commit` AND empty
-   `commit_title` AND empty `completed_at` -> recompute `$dirty`
+   `commit_title`, `implemented_at`, `completed_at` and no `pending_action` -> recompute `$dirty`
    in **main** via:
 
    ```bash

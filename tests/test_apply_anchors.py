@@ -267,7 +267,8 @@ class TestReviewAndPostActionAnchors:
         from common import SpecMeta
 
         monkeypatch.setattr("sys.argv", ["spex", "-d", "apply-helper"])
-        args = Namespace(name="my-spec")
+        args = Namespace(name="my-spec",
+            subcmd="post-action", confirm_succeeded=False, retry=False)
 
         class _Ctx:
             top_workdir = tmp_path

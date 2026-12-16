@@ -13,7 +13,7 @@ import sys
 from pathlib import Path, PurePosixPath
 from typing import Optional
 
-from apply_session import bind_task, guard_apply
+from apply_recovery import bind_task, guard_apply
 from artifact_context import (
     TASK_ARTIFACT_CONTEXT_BYTES,
     append_missing_artifact_context,
@@ -855,13 +855,14 @@ def _build_metadata(template_name, spec_name=None):
         with guard_apply(spec_dir, write=select_task) as active:
             try:
                 task = None
-                checkout = (active or {}).get("git") or {}
+                checkout = {}
                 if template_name in _TASK_DESIGN_PROMPTS:
                     task = _current_task(spec_dir)
-                    task_id = task.get("id")
-                    if select_task and active and task_id:
-                        phase = task_phase(task)
-                        checkout = {**checkout, **bind_task(spec_dir, active, task_id, phase)}
+                    if active and task.get("id"):
+                        from apply_commit import task_source_checkout
+
+                        bound = bind_task(spec_dir, task) if select_task else None
+                        checkout = task_source_checkout(spec_dir, task, bound)
                 return _build_spec_metadata(
                     template_name, spec_name, spec_dir, task=task,
                     checkout=checkout, require_main=bool(active and task),
@@ -1324,7 +1325,11 @@ def _do_task_source(args):
             if not task:
                 raise ArtifactError("no unfinished task")
             stored = load_meta(spec_dir)
-            checkout = (active or {}).get("git") or {}
+            checkout = {}
+            if active:
+                from apply_commit import task_source_checkout
+
+                checkout = task_source_checkout(spec_dir, task)
             contents = read_artifact_source(
                 spec_dir, stored.artifacts if stored else [], args.ref,
                 worktree=_task_worktree(stored, checkout, spec_dir),
