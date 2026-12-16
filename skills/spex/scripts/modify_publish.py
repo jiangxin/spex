@@ -9,7 +9,7 @@ import tempfile
 from dataclasses import asdict, dataclass
 from pathlib import Path, PurePosixPath
 
-from artifact_context import validate_task_references
+from artifact_context import task_design, validate_task_references
 from artifact_links import validate_document_links
 from common import (
     SpecMeta,
@@ -18,29 +18,35 @@ from common import (
     logger,
     number_todo_items,
     parse_front_matter_description,
+    task_phase,
     wrap_text,
 )
 from config import get_project_context, load_config
+from hooks import PostActionFailed
 from modify_stage import (
+    STAGE_RECORD,
     bundle_files,
     discard_stage_copy,
     fingerprint,
     read_bundle_metadata,
+    read_stage,
     stage_root,
     staged_todo_path,
+    update_stage,
     verify_baseline,
 )
 from published_revision import finish_publication
 from repo_artifacts import bound_repository_worktree, pin_repository_head
 from spec_artifacts import (
+    ASSETS_DIR,
     META_FILE,
     TODO_FILE,
     TODO_LOCK,
     VERSIONS_DIR,
+    bundle_directory_files,
     read_artifact,
     resolve_artifacts,
 )
-from spec_session import finish_session, read_session, update_session
 from todo_helper import validate_todo
 
 _BOUND_METADATA = (
@@ -67,9 +73,7 @@ def _verify_todo_progress(baseline, candidate):
     for position in range(max(len(baseline), len(candidate))):
         previous = baseline[position] if position < len(baseline) else {}
         proposed = candidate[position] if position < len(candidate) else {}
-        protected = any(
-            task.get("completed_at") or task.get("commit_title") for task in (previous, proposed)
-        )
+        protected = any(task_phase(task) != "implement" for task in (previous, proposed))
         if protected and previous != proposed:
             raise ValueError(f"step-{position + 1}: protected todo entry changed or moved")
 
@@ -134,6 +138,12 @@ def prepare_publication(spec_dir: Path, active: dict) -> PublicationPlan:
     proposed.pop("execution_bindings", None)
     validate_document_links(candidate, artifacts, worktree=worktree, commit_oid=oid)
     validate_task_references(candidate, manifest, todo, skip_completed=True)
+    pending = [task for task in todo if task_phase(task) == "commit"]
+    if pending:
+        original = resolve_artifacts(baseline, read_bundle_metadata(baseline).get("artifacts", []))
+        for task in pending:
+            if task_design(baseline, original, task) != task_design(candidate, artifacts, task):
+                raise ValueError(f"step-{task['id']}: protected implementation design changed")
     if (candidate / TODO_LOCK).exists():
         number_todo_items(todo)
     proposed["artifacts"] = manifest
@@ -163,35 +173,51 @@ def checked_target(spec_dir, name, *, create_parents=False):
     return target
 
 
+def _digest(target):
+    return hashlib.sha256(target.read_bytes()).hexdigest() if target.exists() else None
+
+
 def verify_live_overlay(spec_dir, baseline_files, proposed_files):
     """Check that interrupted publication paths contain only expected bytes."""
-    for name in baseline_files.keys() | proposed_files.keys():
+    names = baseline_files.keys() | proposed_files.keys()
+    for asset in bundle_directory_files(spec_dir / ASSETS_DIR):
+        if asset.relative_to(spec_dir).as_posix() not in names:
+            raise ValueError(f"unexpected live asset: {asset}")
+    for name in names:
         target = checked_target(spec_dir, name)
-        digest = hashlib.sha256(target.read_bytes()).hexdigest() if target.exists() else None
+        digest = _digest(target)
         if digest not in (baseline_files.get(name), proposed_files.get(name)):
             raise ValueError(f"live publication path changed unexpectedly: {target}")
 
 
-def copy_managed_files(source, destination, names, *, expected=None, scratch=None):
+def copy_managed_files(source, destination, names, *, expected, previous, scratch):
     for name in names:
         source_path = checked_target(source, name)
         target = checked_target(destination, name, create_parents=True)
+        if _digest(target) == expected[name]:
+            continue
         with tempfile.NamedTemporaryFile(
-            dir=scratch or target.parent, suffix=".tmp", delete=False,
+            dir=scratch, suffix=".tmp", delete=False,
         ) as stream:
             temporary = Path(stream.name)
             try:
                 with source_path.open("rb") as content:
                     shutil.copyfileobj(content, stream)
                 stream.close()
-                if expected is not None:
-                    digest = hashlib.sha256(temporary.read_bytes()).hexdigest()
-                    if digest != expected[name]:
-                        raise ValueError(f"publication source changed while copying: {source_path}")
+                if _digest(temporary) != expected[name]:
+                    raise ValueError(f"publication source changed while copying: {source_path}")
                 shutil.copymode(source_path, temporary, follow_symlinks=False)
+                if _digest(checked_target(destination, name)) != previous.get(name):
+                    raise ValueError(f"live publication path changed unexpectedly: {target}")
                 os.replace(temporary, target)
             finally:
                 temporary.unlink(missing_ok=True)
+    for name in sorted(previous.keys() - expected.keys()):
+        target = checked_target(destination, name)
+        if target.exists():
+            if _digest(target) != previous[name]:
+                raise ValueError(f"live publication path changed unexpectedly: {target}")
+            target.unlink()
 
 
 def history_path(spec_dir, version):
@@ -221,16 +247,51 @@ def cleanup_published(spec_dir, active):
     if active.get("phase") != "published":
         raise ValueError(f"{spec_dir}: cannot verify the publication completion marker")
     verify_published_contents(spec_dir, active)
+    _cleanup_stage(spec_dir, active)
+
+
+def _cleanup_stage(spec_dir, active):
     stage = stage_root(spec_dir, active)
+    retired = stage.name.endswith("-retired")
+    if not retired:
+        discard_stage_copy(stage)
+    if stage.exists() and not retired:
+        # Preserve the terminal record throughout recursive cleanup.
+        for path in stage.iterdir():
+            if path.name != STAGE_RECORD:
+                if path.is_dir() and not path.is_symlink():
+                    shutil.rmtree(path)
+                else:
+                    path.unlink()
+        # Atomically retire the verified stage before removing its marker.
+        stage = stage.rename(stage.with_name(stage.name + "-retired"))
     if stage.exists():
-        shutil.rmtree(stage)
-    finish_session(spec_dir, active["owner"])
+        if any(path.name != STAGE_RECORD for path in stage.iterdir()):
+            raise ValueError(f"unexpected retired stage contents: {stage}")
+        (stage / STAGE_RECORD).unlink(missing_ok=True)
+        stage.rmdir()
 
 
-def rollback(spec_dir, active, *, restore_branch):
+def rollback(spec_dir, active, *, restore_branch, confirm_hook_no_effect=False):
     """Restore the frozen baseline before releasing its publication guard."""
     phase = active["phase"]
-    owner = active["owner"]
+    record = read_stage(spec_dir)
+    if record and record["phase"] != "retired":
+        active = {**active, **record}
+        phase = active["phase"]
+    resolution = {}
+    if phase == "stage-request-running" or active.get("post_action") == "started":
+        if not confirm_hook_no_effect:
+            raise ValueError("verify the interrupted hook before rollback; "
+                             "use --confirm-hook-no-effect only if it had no effect")
+        if phase == "stage-request-running" and active.get("pre_action") in ("started", "failed"):
+            resolution = {"pre_action": "no_effect"}
+        elif phase == "publish-hook" and active.get("post_action") == "started":
+            resolution = {"post_action": "no_effect"}
+        else:
+            raise ValueError("invalid interrupted hook state")
+    elif confirm_hook_no_effect:
+        raise ValueError("no interrupted hook to confirm")
     stage = stage_root(spec_dir, active)
     before = active.get("baseline_files")
     after = active.get("publish_files")
@@ -243,11 +304,11 @@ def rollback(spec_dir, active, *, restore_branch):
         )
         if history is not None and history.exists():
             raise ValueError(f"{history}: revision is already installed; use resume-modify")
-        update_session(spec_dir, owner, phase="rolling-back")
-        copy_managed_files(baseline, spec_dir, before, expected=before, scratch=stage)
-        for name in sorted(after.keys() - before.keys()):
-            checked_target(spec_dir, name).unlink(missing_ok=True)
+        active = update_stage(spec_dir, active, phase="rolling-back", **resolution)
         restore_branch(spec_dir, active.get("branch_description"))
+        copy_managed_files(
+            baseline, spec_dir, before, expected=before, previous=after, scratch=stage,
+        )
         if history is not None:
             staged_revision = history.with_name(f".publish-{history.name}")
             if staged_revision.exists() or staged_revision.is_symlink():
@@ -263,18 +324,15 @@ def rollback(spec_dir, active, *, restore_branch):
             if directory.is_dir() and not any(directory.iterdir()):
                 directory.rmdir()
     elif phase not in (
-        "selected", "stage-copy", "stage-ready", "stage-request-running",
-        "stage-request-saving", "editing", "rolled-back",
+        "stage-copy", "stage-ready", "stage-request-running",
+        "stage-request-saving", "editing", "rolled-back", "retired",
     ):
         raise ValueError(f"{spec_dir}: cannot roll back during phase {phase}; use resume-modify")
     if before is not None and fingerprint(spec_dir, bundle_files(spec_dir)) != before:
         raise ValueError(f"cannot verify restored specification at {spec_dir}")
-    if phase != "rolled-back":
-        update_session(spec_dir, owner, phase="rolled-back")
-    discard_stage_copy(stage)
-    if stage.exists():
-        shutil.rmtree(stage)
-    finish_session(spec_dir, owner)
+    if phase not in ("rolled-back", "retired") and stage.exists():
+        active = update_stage(spec_dir, active, phase="rolled-back", **resolution)
+    _cleanup_stage(spec_dir, active)
 
 
 def _start_publication(spec_dir, active, capture_branch):
@@ -292,41 +350,30 @@ def _start_publication(spec_dir, active, capture_branch):
     files = fingerprint(plan.candidate, bundle_files(plan.candidate))
     if files != plan.candidate_files:
         raise ValueError(f"staged candidate changed after validation: {plan.candidate}")
-    files = {**plan.candidate_files}
     for name, payload in ((META_FILE, plan.metadata), (TODO_FILE, plan.todo)):
-        files[name] = hashlib.sha256(atomic_json_text(payload).encode("utf-8")).hexdigest()
+        digest = hashlib.sha256(atomic_json_text(payload).encode("utf-8")).hexdigest()
+        if files[name] != digest:
+            if fingerprint(plan.candidate, (name,))[name] != files[name]:
+                raise ValueError(f"staged candidate changed after validation: {name}")
+            atomic_write_json(plan.candidate / name, payload)
+            files[name] = digest
+    # Freeze only the exact bytes derived from the validated plan. A failed
+    # write leaves the stage editable and the next attempt validates it anew.
+    if fingerprint(plan.candidate, bundle_files(plan.candidate)) != files:
+        raise ValueError(f"staged candidate changed after normalization: {plan.candidate}")
     created_directories = {
         str(parent) for name in files for parent in PurePosixPath(name).parents
         if not (spec_dir / parent).exists()
     }
-    return update_session(
-        spec_dir, active["owner"], phase="publishing", baseline_version=plan.version,
+    return update_stage(
+        spec_dir, active, phase="publishing", baseline_version=plan.version,
         publish_files=files, post_action="pending", branch_description=branch_state,
         repository_worktree=str(plan.repository_worktree) if plan.repository_worktree else None,
         repository_oid=plan.repository_oid,
         save_spec_versions=save_versions,
         created_directories=sorted(created_directories, key=lambda name: (-name.count("/"), name)),
         created_versions=created_versions,
-        candidate_files=plan.candidate_files,
-        candidate_normalization={META_FILE: plan.metadata, TODO_FILE: plan.todo},
     )
-
-
-def _normalize_publication_candidate(candidate, active):
-    # The durable intent permits either byte sequence after an interrupted write.
-    normalization = active.get("candidate_normalization")
-    if normalization is None:
-        return
-    before = active["candidate_files"]
-    after = active["publish_files"]
-    actual = fingerprint(candidate, bundle_files(candidate))
-    if actual.keys() != before.keys() or any(
-        digest not in (before[name], after[name]) for name, digest in actual.items()
-    ):
-        raise ValueError(f"staged candidate changed after publication intent: {candidate}")
-    for name, payload in normalization.items():
-        if actual[name] != after[name]:
-            atomic_write_json(candidate / name, payload)
 
 
 def _install_publication(spec_dir, active, candidate):
@@ -335,48 +382,59 @@ def _install_publication(spec_dir, active, candidate):
     verify_live_overlay(spec_dir, before, after)
     names = sorted(after, key=lambda name: (name in (META_FILE, TODO_FILE), name))
     copy_managed_files(
-        candidate, spec_dir, names, expected=after, scratch=stage_root(spec_dir, active),
+        candidate, spec_dir, names, expected=after, previous=before,
+        scratch=stage_root(spec_dir, active),
     )
-    for name in sorted(before.keys() - after.keys()):
-        checked_target(spec_dir, name).unlink(missing_ok=True)
     if fingerprint(spec_dir, bundle_files(spec_dir)) != after:
         raise ValueError(f"installed files do not match publication intent: {spec_dir}")
-    return update_session(spec_dir, active["owner"], phase="publish-hook")
+    return update_stage(spec_dir, active, phase="publish-hook")
 
 
-def _run_publication_hook(spec_dir, active, run_post_action, *, fresh):
-    owner = active["owner"]
-    if not fresh or active["post_action"] != "pending":
-        return update_session(spec_dir, owner, phase="publish-commit", post_action="skipped")
+def _run_publication_hook(spec_dir, active, run_post_action):
+    if active["post_action"] != "pending":
+        raise ValueError("invalid modify post-action state")
+
+    started = False
 
     def before_execute():
-        update_session(spec_dir, owner, post_action="started")
+        nonlocal started
+        update_stage(spec_dir, active, post_action="started")
+        started = True
 
     try:
         run_post_action(active, before_execute)
-    except (Exception, SystemExit) as exc:
+    except PostActionFailed as exc:
+        # Only a reported exit status resolves the action. Transport and
+        # decoding failures can occur after the notification was delivered.
+        if not started:
+            raise
         logger.warning("Could not send modify post-action notification: %s", exc)
-        return update_session(spec_dir, owner, phase="publish-commit", post_action="failed")
-    started = read_session(spec_dir).get("post_action") == "started"
-    return update_session(
-        spec_dir, owner, phase="publish-commit",
+        return update_stage(spec_dir, active, phase="publish-commit", post_action="failed")
+    return update_stage(
+        spec_dir, active, phase="publish-commit",
         post_action="succeeded" if started else "not_needed",
     )
 
 
 def publish(spec_dir, active, *, capture_branch, sync_branch, run_post_action, commit_todo):
     """Publish and finalize an authorized staged candidate."""
+    record = read_stage(spec_dir)
+    if active["phase"] == "retired" and record and record["phase"] == "retired":
+        _cleanup_stage(spec_dir, active)
+        return
+    if record and "publish_files" in record:
+        active = {**active, **record}
     fresh = active["phase"] == "editing"
     if fresh:
         active = _start_publication(spec_dir, active, capture_branch)
     if active["phase"] == "published":
+        verify_published_contents(spec_dir, active)
+        sync_branch(spec_dir, active.get("branch_description"))
         cleanup_published(spec_dir, active)
         return
     if active["phase"] not in ("publishing", "publish-hook", "publish-commit"):
         raise ValueError(f"{spec_dir}: cannot publish during modify phase {active['phase']}")
     _, candidate = verify_baseline(spec_dir, active)
-    if active["phase"] == "publishing":
-        _normalize_publication_candidate(candidate, active)
     if fingerprint(candidate, bundle_files(candidate)) != active["publish_files"]:
         raise ValueError(f"staged candidate changed after publication intent: {candidate}")
     if not fresh:
@@ -386,13 +444,21 @@ def publish(spec_dir, active, *, capture_branch, sync_branch, run_post_action, c
             candidate, artifacts, worktree=active.get("repository_worktree"),
             commit_oid=active.get("repository_oid"),
         )
+    if active["save_spec_versions"]:
+        history = history_path(spec_dir, active["baseline_version"] + 1)
+        if history.exists():
+            if active["phase"] != "publish-commit":
+                raise ValueError(f"unexpected specification revision at {history}")
+            verify_published_contents(spec_dir, active)
     if active["phase"] == "publishing":
         active = _install_publication(spec_dir, active, candidate)
     if fingerprint(spec_dir, bundle_files(spec_dir)) != active["publish_files"]:
         raise ValueError(f"live specification changed after installation: {spec_dir}")
+    if active["post_action"] == "started":
+        raise ValueError("verify post-action outcome; use resume-modify --confirm-hook-succeeded")
+    sync_branch(spec_dir, active.get("branch_description"))
     if active["phase"] == "publish-hook":
-        sync_branch(spec_dir, active.get("branch_description"))
-        active = _run_publication_hook(spec_dir, active, run_post_action, fresh=fresh)
+        active = _run_publication_hook(spec_dir, active, run_post_action)
     todo_path = staged_todo_path(candidate)
     if fingerprint(candidate, (TODO_FILE,))[TODO_FILE] != active["publish_files"][TODO_FILE]:
         raise ValueError(f"candidate todo changed after publication intent: {todo_path}")
@@ -402,5 +468,5 @@ def publish(spec_dir, active, *, capture_branch, sync_branch, run_post_action, c
         spec_dir, active["baseline_version"] + 1, active["publish_files"], active,
     )
     verify_published_contents(spec_dir, active)
-    active = update_session(spec_dir, active["owner"], phase="published")
+    active = update_stage(spec_dir, active, phase="published")
     cleanup_published(spec_dir, active)

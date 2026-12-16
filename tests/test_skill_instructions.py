@@ -669,6 +669,17 @@ class TestModifyPlanOnlySop:
         assert "never confirms `$request`" not in phase2
         assert "not** confirming" not in phase2
 
+    def test_modify_lock_lifetime(self):
+        text = _read(MODIFY_MD)
+        assert _index(text, "list --read-only") < _index(
+            text, 'lock acquire "$spec_path" --command modify'
+        ) < _index(text, "If empty after selection") < _index(
+            text, "baseline main document"
+        ) < _index(text, "create-helper finalize-modify") < _index(
+            text, 'lock release "$spec_path"'
+        )
+        assert "including success, cancellation, failure" in text
+
     def test_phase3_loads_spec_assets(self):
         phase3 = _h3_section(_read(MODIFY_MD), "Phase 3: Save Request")
         _index(
@@ -790,7 +801,9 @@ class TestModifyPlanOnlySop:
         phase8 = _h3_section(_read(MODIFY_MD), "Phase 8: Post-Action")
         _index(phase8, "modify-staging.md#recover-an-interrupted-revision")
         staged = _read(PLAN_COMMAND_COMMON.with_name("modify-staging.md"))
-        _index(staged, "without sending another notification")
+        _index(staged, '--expected "$lock_id" --confirm-stopped')
+        _index(staged, "--confirm-hook-succeeded")
+        _index(staged, "Never replay it")
         _index(staged, "before the numbered snapshot is atomically installed")
         _index(shared, "`$spec_path`")
 
@@ -1088,8 +1101,11 @@ class TestApplyStepReviewSop:
         for command in (APPLY_MD, APPLY_ONE_STEP_MD):
             phase = _h3_section(_read(command), phase_name)
             _index(phase, "Load and follow `references/apply-task-phases.md` Phase 5 exactly")
+            _index(phase, "commit resume")
 
         phase = _h2_section(_read(APPLY_TASK_PHASES), phase_name)
+        _index(phase, "Phase 4 selects a commit or Phase 3 verifies a commit resume")
+        _index(phase, "Never repeat a successful commit")
         _index(phase, "From the completed execution")
         _index(phase, "single-line JSON object")
         _index(phase, "`implementation_motivation`")
@@ -1136,8 +1152,9 @@ class TestApplyStepReviewSop:
         phase5 = _h2_section(phases, "Phase 5: Commit (record commit_title only)")
         _index(phase5, "`$did_commit`")
         _index(phase5, "Leftover dirty paths poison")
-        persist = _index(phase5, "--commit-title")
-        commit = _index(phase5, "transaction commit")
+        record = _index(phase5, "apply-helper record-implementation")
+        commit = _index(phase5, "apply-helper commit-task")
+        persist = _index(phase5, "saves `commit_title`")
         recompute = _index(phase5, "Recompute `$dirty`")
         outcome = _index(phase5, "outcome=committed")
         assert persist < recompute, (
@@ -1148,7 +1165,8 @@ class TestApplyStepReviewSop:
         )
         _index(phase5, "only allowed **after** persist")
         _index(phase5, "do **not** skip persisting on residual dirty")
-        assert _index(phase5, "transaction start") < persist < commit < recompute
+        assert record < commit < persist < recompute
+        assert "transaction start" not in phase5
 
         # Phase 6 is Load-only pointer; STOP/6c live in review-loop
         phase6 = _h2_section(phases, "Phase 6: Review Loop")
@@ -1160,17 +1178,17 @@ class TestApplyStepReviewSop:
         phase7 = _h2_section(phases, "Phase 7: Mark Task Complete")
         _index(phase7, "`$did_commit`")
         _index(phase7, "Refresh `$commit_title` if needed")
-        normal, recovery = phase7.split("### Recover a completion or finalization")
+        normal, cleanup = phase7.split("### Cleanup")
         assert normal.count("apply-helper complete-step") == 2  # one per task mode
         assert "todo-helper" not in normal
         assert _index(normal, "verify-handoff") < _index(normal, "complete-step \\")
         _index(normal, "completion=completed")
         _index(normal, "finalization=succeeded")
-        _index(normal, "Never\n  retry finalization automatically")
-        assert _index(recovery, "todo-helper transaction commit") < _index(
-            recovery, "todo-helper show"
-        ) < _index(recovery, "If none remain, offer standalone")
-        _index(recovery, "apply-helper post-action")
+        _index(normal, "Never retry finalization automatically")
+        assert _index(phase2, "lock acquire") < _index(phase2, "apply-helper precheck")
+        _index(phase2, "apply-helper record-commit")
+        _index(phase2, "git show")
+        assert _index(cleanup, "apply-helper resume") < _index(cleanup, "lock release")
         failures = _h2_section(phases, "Todo status transaction failures")
         _index(failures, "transaction rollback")
         _index(failures, "before starting another transaction")
@@ -1217,6 +1235,21 @@ class TestApplyStepReviewSop:
                 assert "step_review" in text, (
                     f"{path.name} must name step_review"
                 )
+
+    def test_readme_lock_recovery(self):
+        for path in (README_MD, README_ZH):
+            text = _read(path)
+            for item in (
+                ".spex.lock", "implemented_at", "commit_title", "record-commit",
+                "spex list --must-undone-or-locked",
+                'spex lock status "$spec_path"',
+                'spex lock takeover "$spec_path" --expected "$lock_id" --confirm-stopped',
+                'spex apply-helper resume "$spec_name"',
+                'spex apply-helper post-action --name "$spec_name"',
+                'spex apply-helper abandon "$spec_name"',
+                'spex lock release "$spec_path"',
+            ):
+                assert item in text, (path.name, item)
 
     def test_readme_lists_step_review_true(self):
         for path in (README_MD, README_ZH):
@@ -1510,10 +1543,10 @@ class TestSharedSopReferences:
         _index(text, "outcome=skip_commit")
         _index(text, "`$did_commit`")
         phase5 = _h2_section(text, "Phase 5: Commit (record commit_title only)")
-        persist = _index(phase5, "--commit-title")
+        persist = _index(phase5, "saves `commit_title`")
         outcome = _index(phase5, "outcome=committed")
         assert persist < outcome, (
-            "Phase 5 must persist --commit-title before outcome=committed"
+            "Phase 5 must save `commit_title` before outcome=committed"
         )
         _index(phase5, "do **not** skip persisting on residual dirty")
         _index(text, "Paths")
@@ -1538,7 +1571,7 @@ class TestSharedSopReferences:
             "Require a clean baseline",
             "confirm HEAD still matches",
             "first unfinished",
-            "empty `commit_title`",
+            "empty `implemented_at` and `commit_title`",
             "Require a closed todo transaction",
             "attribution is unclear",
         ):
@@ -1569,7 +1602,7 @@ class TestSharedSopReferences:
         assert (
             _index(phase5, "scoped staging rules")
             < _index(phase5, "Otherwise, prefer staging")
-            < _index(phase5, "--commit-title")
+            < _index(phase5, "saves `commit_title`")
             < _index(phase5, "post-commit cleanup and isolated")
             < _index(phase5, "Recompute")
             < _index(phase5, "outcome=committed")
@@ -1700,11 +1733,16 @@ class TestApplyOneStepCompletedSpecAndDedupe:
         _index(phase1, "must **not** switch branches by hand")
         phase3 = _h3_section(apply, "Phase 3: Build Prompt / Resume Gate")
         _index(phase3, '"all_done": true')
-        _index(phase3, "is unknown. Follow the standalone recovery")
-        _index(phase3, "STOP the current invocation")
+        _index(phase3, "verify via Phase 2 resume and cleanup")
         _index(phase1, "--must-undone-or-locked")
         _index(phase1, "same filter skips completed")
-        _index(phase1, "Use the standalone recovery from the prior diagnostic")
+        _index(phase1, "open todo transaction")
+        phase8 = _h3_section(apply, "Phase 8: Next Task")
+        _index(phase8, "to Phase 9 after [releasing apply ownership]")
+        cleanup = _h3_section(_read(APPLY_TASK_PHASES), "Cleanup")
+        assert _index(cleanup, 'lock release "$spec_path"') < _index(
+            cleanup, "Acquire separately for the next spec in `--all`"
+        )
 
 
 class TestHandoffChecklistAndRetryPreconditions:
@@ -1867,6 +1905,25 @@ class TestCliContractReference:
             _index(_read(path), needle)
         _index(_read(APPLY_TASK_PHASES), needle)
         _index(_read(APPLY_REVIEW_LOOP), needle)
+
+    def test_shared_spec_lock_contract(self):
+        from spec_lock import COMMANDS
+
+        _index(_skill_body(), "references/spec-lock.md")
+        _index(_read(self.CLI_CONTRACT), "(spec-lock.md)")
+        contract = _read(self.CLI_CONTRACT.with_name("spec-lock.md"))
+        for command in COMMANDS:
+            _index(contract, f"`{command}`")
+        for action in ("acquire", "status", "takeover", "release"):
+            _index(contract, f'spex lock {action} "$spec_path"')
+        _index(contract, "SPEX_SPEC_SESSION")
+        _index(contract, "cancellation, failure and no work")
+        _index(contract, "released=true")
+        assert _index(contract, "operator confirms") < _index(
+            contract, '--expected "$lock_id" --confirm-stopped'
+        )
+        cleanup = _read(APPLY_TASK_PHASES).split("### Cleanup", 1)[1]
+        assert _index(cleanup, "lock release") < _index(cleanup, "next spec in `--all`")
 
     def test_modify_phase9_uses_json_spex_result_fence(self):
         phase9 = _h3_section(_read(MODIFY_MD), "Phase 9: Output")

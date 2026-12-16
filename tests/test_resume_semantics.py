@@ -140,12 +140,12 @@ class TestPhase5PersistOrderingDocs:
         nxt = text.find("\n## ", start + 1)
         phase5 = text[start:] if nxt == -1 else text[start:nxt]
 
-        persist = phase5.find("--commit-title")
+        persist = phase5.find("saves `commit_title`")
         outcome = phase5.lower().find("outcome=committed")
-        assert persist != -1, "Phase 5 missing --commit-title persist"
+        assert persist != -1, "Phase 5 missing saves `commit_title` persist"
         assert outcome != -1, "Phase 5 missing outcome=committed"
         assert persist < outcome, (
-            "Phase 5 must persist --commit-title before outcome=committed"
+            "Phase 5 must save `commit_title` before outcome=committed"
         )
 
     def test_residual_dirty_requires_persist_first(self):
@@ -158,7 +158,7 @@ class TestPhase5PersistOrderingDocs:
 
         assert "do not persist `commit_title`" not in phase5
         assert "do **not** skip persisting on residual dirty" in phase5
-        persist = phase5.find("--commit-title")
+        persist = phase5.find("saves `commit_title`")
         recompute = phase5.find("Recompute `$dirty`")
         assert persist != -1 and recompute != -1
         assert persist < recompute, (

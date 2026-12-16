@@ -13,7 +13,7 @@ import sys
 from pathlib import Path, PurePosixPath
 from typing import Optional
 
-from apply_session import bind_task, guard_apply
+from apply_recovery import bind_task, guard_apply
 from artifact_context import (
     TASK_ARTIFACT_CONTEXT_BYTES,
     append_missing_artifact_context,
@@ -23,6 +23,7 @@ from artifact_context import (
 from cli import ArgumentParser, nonempty_spec_name
 from common import (
     find_template_path,
+    first_unfinished,
     get_spec_description,
     get_spex_root,
     get_template,
@@ -33,6 +34,7 @@ from common import (
     resolve_spec_dir,
     sha_from_commit_title,
     strip_front_matter,
+    task_phase,
     todo_step_label,
 )
 from config import get_project_context
@@ -743,10 +745,7 @@ def _build_task_context(
             current_task_id = task_id
             current_task_description = _format_item_verbose(current, count)
             current_commit_title = current.get("commit_title") or ""
-            # commit_title set but completed_at empty → resume at review
-            resume_phase = (
-                "review" if current_commit_title.strip() else "implement"
-            )
+            resume_phase = task_phase(current)
             skip_commit = normalize_skip_commit(current.get("skip_commit"))
 
             future = undone[1:]
@@ -820,7 +819,7 @@ def _build_task_context(
 
 
 def _current_task(spec_dir):
-    return next((item for item in load_todo(spec_dir) or [] if not item.get("completed_at")), {})
+    return first_unfinished(load_todo(spec_dir)) or {}
 
 
 def _task_worktree(meta, checkout, spec_dir):
@@ -854,14 +853,14 @@ def _build_metadata(template_name, spec_name=None):
         with guard_apply(spec_dir, write=select_task) as active:
             try:
                 task = None
-                checkout = (active or {}).get("git") or {}
+                checkout = {}
                 if template_name in _TASK_DESIGN_PROMPTS:
                     task = _current_task(spec_dir)
-                    task_id = task.get("id")
-                    if select_task and active and task_id:
-                        title = (task.get("commit_title") or "").strip()
-                        phase = "review" if title else "implement"
-                        checkout = {**checkout, **bind_task(spec_dir, active, task_id, phase)}
+                    if active and task.get("id"):
+                        from apply_commit import task_source_checkout
+
+                        bound = bind_task(spec_dir, task) if select_task else None
+                        checkout = task_source_checkout(spec_dir, task, bound)
                 return _build_spec_metadata(
                     template_name, spec_name, spec_dir, task=task,
                     checkout=checkout, require_main=bool(active and task),
@@ -961,7 +960,7 @@ def _build_spec_metadata(
                 metadata["artifact_recovery"] = (
                     "Read each omitted source before acting. Use the exact reference with "
                     f"`spex prompt task-source {name} --ref '<reference>'` "
-                    "under the current apply session."
+                    "under the current apply lock."
                 )
                 if context.binary:
                     metadata["artifact_recovery"] += (
@@ -1324,7 +1323,11 @@ def _do_task_source(args):
             if not task:
                 raise ArtifactError("no unfinished task")
             stored = load_meta(spec_dir)
-            checkout = (active or {}).get("git") or {}
+            checkout = {}
+            if active:
+                from apply_commit import task_source_checkout
+
+                checkout = task_source_checkout(spec_dir, task)
             contents = read_artifact_source(
                 spec_dir, stored.artifacts if stored else [], args.ref,
                 worktree=_task_worktree(stored, checkout, spec_dir),

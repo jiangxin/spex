@@ -161,6 +161,10 @@ def _run_found_hook(hook_name, hook_path, event_data, workdir, *, before_execute
     return result
 
 
+class PostActionFailed(RuntimeError):
+    """A completed post-action reported a nonzero exit status."""
+
+
 def run_post_action(event_type: str, payload: dict, workdir=None,
                     spec_name: str | None = None, *, before_execute=None,
                     require_success: bool = False) -> bool:
@@ -185,14 +189,8 @@ def run_post_action(event_type: str, payload: dict, workdir=None,
     else:
         result = _run_found_hook(hook_name, hook_path, data, workdir, before_execute=before_execute)
     if require_success and result is not None and result.returncode:
-        raise RuntimeError(f"post-action exited with status {result.returncode}")
+        raise PostActionFailed(f"post-action exited with status {result.returncode}")
     return True
-
-
-def has_post_action(workdir=None) -> bool:
-    """Report whether the configured post-action can execute."""
-    path = find_hook("post-action", workdir)
-    return path is not None and _is_safe_to_execute(path, "post-action", workdir)
 
 
 def run_pre_action(event_type: str, payload: dict, workdir=None,

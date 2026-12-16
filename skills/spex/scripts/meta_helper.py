@@ -185,9 +185,10 @@ def run_metadata_pre_action(spec_dir, meta, event_type, *, before_execute=None):
 
 def save_modify_request(spec_dir, request=None, *, target_dir=None):
     """Run the modify pre-action and atomically append the stdin request."""
-    from spec_session import guard_spec_command
+    from spec_session import guard_spec_command, require_settled
 
-    with guard_spec_command(spec_dir, write=True):
+    with guard_spec_command(spec_dir, write=True, require_idle=True):
+        require_settled(spec_dir, editing_allowed=True)
         meta_path = (target_dir or spec_dir) / "meta.json"
         meta = _read_meta(meta_path)
         run_metadata_pre_action(spec_dir, meta, "modify")
@@ -206,17 +207,14 @@ def main(argv=None):
     args = parser.parse(argv)
 
     spec_dir = resolve_spec_dir(args.spec_name)
-    from modify_session import guard_modify
     from modify_stage import editing_directory
-    from published_revision import guard_create
-    from spec_session import guard_spec_command
+    from spec_session import guard_spec_command, require_settled
 
     write = bool(args.pre_action or args.value is not None or args.stdin_flag or args.add_images)
     with guard_spec_command(spec_dir, write=write) as active:
         try:
             if write:
-                guard_create(spec_dir)
-                guard_modify(spec_dir, editing_allowed=True)
+                require_settled(spec_dir)
             candidate = editing_directory(spec_dir, active, write=write)
             _run_subcommand(spec_dir, candidate, args)
         except (OSError, ValueError) as exc:

@@ -12,9 +12,10 @@ import meta_helper
 import modify_session
 import modify_stage
 import pytest
+import spec_lock
 import todo_helper
 from published_revision import fingerprint, install
-from spec_session import SESSION_ENV, guard_spec, read_session
+from spec_session import SESSION_ENV, guard_spec
 
 
 @pytest.fixture
@@ -55,7 +56,7 @@ def _version(spec):
 
 def test_publication_preserves_registered_paths(publication):
     spec, _ = publication
-    _command("begin-modify")
+    modify_session.begin(spec)
     (spec / "guide").mkdir()
     (spec / "guide/start.md").write_text("[Notes](notes.md)\n")
     (spec / "guide/notes.md").write_text("# Notes\n")
@@ -81,7 +82,8 @@ def test_consecutive_modifications_preserve_published_versions(publication, monk
     data[0]["completed_at"] = "2026-12-01"
     todo.write_text(json.dumps(data))
     monkeypatch.setattr("sys.stdin", StringIO("Revise the spec\n"))
-    _command("begin-modify", "--stdin")
+    modify_session.begin(spec)
+    meta_helper.save_modify_request(spec)
     assert _version(spec) == 1
     assert json.loads((spec / "meta.json").read_text())["prompts"][0]["text"] == "Revise the spec\n"
     assert not (spec / "versions/2").exists()
@@ -92,7 +94,7 @@ def test_consecutive_modifications_preserve_published_versions(publication, monk
     assert (spec / "versions/2/assets/new.txt").read_text() == "New asset"
     assert not (spec / "versions/2/assets/original.txt").exists()
     assert json.loads(todo.read_text())[0]["completed_at"] == "2026-12-01"
-    _command("begin-modify")
+    modify_session.begin(spec)
     (spec / "spec.md").write_text("# Third\n")
     (spec / "assets" / "new.txt").write_text("Updated asset")
     _command("finalize-modify")
@@ -106,7 +108,7 @@ def test_consecutive_modifications_preserve_published_versions(publication, monk
 @pytest.mark.parametrize("installed", [False, True])
 def test_recovers_both_sides_of_atomic_rename(publication, monkeypatch, installed):
     spec, notification = publication
-    _command("begin-modify")
+    modify_session.begin(spec)
     _change(spec)
     target = spec / "versions/2"
     rename = Path.rename
@@ -142,7 +144,7 @@ def test_rollback_restores_live_state_and_reuses_version(publication, monkeypatc
     data[0]["completed_at"] = "2026-12-01"
     todo.write_text(json.dumps(data))
     before = fingerprint(spec)
-    _command("begin-modify")
+    modify_session.begin(spec)
     _change(spec)
     with monkeypatch.context() as patch:
         patch.setattr(Path, "rename", Mock(side_effect=OSError("rename failed")))
@@ -154,7 +156,7 @@ def test_rollback_restores_live_state_and_reuses_version(publication, monkeypatc
     assert fingerprint(spec) == before
     assert fingerprint(spec / "versions/1") == original
     assert not (spec / "todo.json.lock").exists()
-    _command("begin-modify")
+    modify_session.begin(spec)
     _change(spec)
     _command("finalize-modify")
     assert fingerprint(spec / "versions/2") == fingerprint(spec)
@@ -165,7 +167,7 @@ def test_rollback_restores_live_state_and_reuses_version(publication, monkeypatc
 def test_notification_does_not_control_publication(publication, interrupted):
     spec, notification = publication
     notification.side_effect = KeyboardInterrupt if interrupted else OSError("notification failed")
-    _command("begin-modify")
+    modify_session.begin(spec)
     _change(spec)
     if interrupted:
         with pytest.raises(KeyboardInterrupt):
@@ -179,7 +181,7 @@ def test_notification_does_not_control_publication(publication, interrupted):
 
 def test_rejects_conflicting_new_revision(publication):
     spec, notification = publication
-    _command("begin-modify")
+    modify_session.begin(spec)
     _change(spec)
     target = spec / "versions/2"
     target.mkdir()
@@ -201,7 +203,7 @@ def test_disabled_snapshots_leave_history_alone(publication, monkeypatch, has_hi
     settings = {"save_spec_versions": False}
     monkeypatch.setattr("config.load_config", lambda *_: settings)
 
-    _command("begin-modify")
+    modify_session.begin(spec)
     _change(spec)
     _command("finalize-modify")
     assert _version(spec) == 2
@@ -212,7 +214,7 @@ def test_disabled_snapshots_leave_history_alone(publication, monkeypatch, has_hi
         assert not versions.exists()
 
     settings["save_spec_versions"] = True
-    _command("begin-modify")
+    modify_session.begin(spec)
     _command("finalize-modify")
     assert _version(spec) == 3
     assert not (versions / "2").exists()
@@ -226,7 +228,7 @@ def test_recovery_uses_recorded_snapshot_setting(publication, monkeypatch, enabl
     settings = {"save_spec_versions": enabled}
     monkeypatch.setattr("config.load_config", lambda *_: settings)
     notification.side_effect = KeyboardInterrupt
-    _command("begin-modify")
+    modify_session.begin(spec)
     _change(spec)
     with pytest.raises(KeyboardInterrupt):
         _command("finalize-modify")
@@ -243,7 +245,7 @@ def test_rollback_without_snapshot_directory(publication, monkeypatch):
     monkeypatch.setattr("config.load_config", lambda *_: {"save_spec_versions": False})
     notification.side_effect = KeyboardInterrupt
     original = fingerprint(spec)
-    _command("begin-modify")
+    modify_session.begin(spec)
     _change(spec)
     with pytest.raises(KeyboardInterrupt):
         _command("finalize-modify")
@@ -259,7 +261,7 @@ def test_disabled_snapshot_commit_boundary(publication, monkeypatch, committed):
     shutil.rmtree(spec / "versions")
     monkeypatch.setattr("config.load_config", lambda *_: {"save_spec_versions": False})
     original = fingerprint(spec)
-    _command("begin-modify")
+    modify_session.begin(spec)
     _change(spec)
     pending = spec / modify_session.PENDING_NAME
     baseline = spec / modify_session.BASELINE
@@ -305,7 +307,7 @@ def test_todo_edit_is_serialized_with_publication(publication, monkeypatch):
 
     spec, notification = publication
     todo = spec / "todo.json"
-    _command("begin-modify")
+    modify_session.begin(spec)
     _change(spec)
 
     edit = todo_helper.cmd_edit
@@ -332,11 +334,63 @@ def _meta(spec_dir):
     return json.loads((spec_dir / "meta.json").read_text())
 
 
+@pytest.mark.parametrize("problem", [
+    None, "multiple", "live-backup", "candidate-backup", "drift", "pending", "request",
+])
+def test_modify_candidate_after_lock_takeover(spec_dir, monkeypatch, capsys, problem):
+    calls = []
+
+    def pre_action(*args, before_execute, **kwargs):
+        before_execute()
+        assert modify_stage.read_stage(spec_dir)["pre_action"] == "started"
+        calls.append("executed")
+        return True
+
+    monkeypatch.setattr(hooks, "run_pre_action", pre_action)
+    original = spec_lock.acquire(spec_dir, "modify")
+    with guard_spec(spec_dir, write=True, owner=original["owner"], commands={"modify"}):
+        create_helper._prepare_staged_modify(spec_dir, modify_stage.begin_stage(spec_dir), "Revise")
+    candidate = Path(json.loads(capsys.readouterr().out)["staging_path"])
+    (candidate / "spec.md").write_text("# Edited")
+    record = candidate.parent / modify_stage.STAGE_RECORD
+    evidence = record.read_bytes()
+    assert original["owner"].encode() not in evidence
+    if problem == "multiple":
+        shutil.copytree(candidate.parent, spec_dir / (".modify-" + "a" * 32))
+    elif problem == "live-backup":
+        (spec_dir / "todo.json.lock").touch()
+    elif problem == "candidate-backup":
+        (candidate / "todo.json.lock").touch()
+    elif problem == "drift":
+        (spec_dir / "spec.md").write_text("# External edit")
+    elif problem == "pending":
+        (spec_dir / "modify-pending.json").touch()
+    elif problem == "request":
+        meta = _meta(candidate)
+        meta["prompts"][-1]["text"] = "Replacement"
+        (candidate / "meta.json").write_text(json.dumps(meta))
+    new = spec_lock.takeover(spec_dir, original["id"], confirm_stopped=True)
+    monkeypatch.setenv(SESSION_ENV, new["owner"])
+    monkeypatch.setattr(create_helper, "_modify_spec_dir", lambda _name: spec_dir)
+    def resume():
+        _command("resume-modify")
+
+    if problem:
+        with pytest.raises(SystemExit, match="multiple|unfinished|changed|request differs"):
+            resume()
+    else:
+        resume()
+        assert Path(json.loads(capsys.readouterr().out)["staging_path"]) == candidate
+        assert len(_meta(candidate)["prompts"]) == 1
+    assert calls == ["executed"]
+    assert record.read_bytes() == evidence
+    assert (candidate / "spec.md").read_text() == "# Edited"
+
+
 @pytest.fixture
 def owned_modify(spec_dir, monkeypatch, capsys):
     monkeypatch.setattr(create_helper, "resolve_spec_dir", lambda *_args, **_kwargs: spec_dir)
-    create_helper.main(["start-modify", "example"])
-    return json.loads(capsys.readouterr().out)["owner"]
+    return spec_lock.acquire(spec_dir, "modify")["owner"]
 
 
 def test_modify_selection_permits_pending_review_to_reach_publication_gate(
@@ -350,12 +404,11 @@ def test_modify_selection_permits_pending_review_to_reach_publication_gate(
     ]), encoding="utf-8")
     before = fingerprint(spec_dir)
 
-    create_helper.main(["start-modify", "example"])
-    owner = json.loads(capsys.readouterr().out)["owner"]
+    owner = spec_lock.acquire(spec_dir, "modify")["owner"]
     monkeypatch.setenv(SESSION_ENV, owner)
     with guard_spec(spec_dir, write=True) as active:
         assert active["phase"] == "selected"
-    create_helper.main(["cancel-modify", "example"])
+    spec_lock.release(spec_dir, owner)
 
     assert fingerprint(spec_dir) == before
     monkeypatch.delenv(SESSION_ENV)
@@ -369,74 +422,55 @@ def test_owned_modify_blocks_other_commands_and_allows_early_cancel(
     import prompt
 
     monkeypatch.setattr(prompt, "resolve_spec_dir", lambda _name: spec_dir)
-    with pytest.raises(SystemExit, match="occupied by modify session"):
+    with pytest.raises(SystemExit, match="locked by modify"):
         prompt._build_metadata("modify-spec", "example")
-    with pytest.raises(SystemExit, match="occupied by modify session"):
+    with pytest.raises(SystemExit, match="locked by modify"):
         create_helper.main(["begin-modify", "example"])
-    assert read_session(spec_dir)["phase"] == "selected"
+    assert spec_lock.status(spec_dir)["command"] == "modify"
     monkeypatch.setenv(SESSION_ENV, owned_modify)
     assert "# Original" in prompt._build_metadata("modify-spec", "example")["spec_content"]
-    create_helper.main(["cancel-modify", "example"])
-    assert read_session(spec_dir) is None
+    spec_lock.release(spec_dir, owned_modify)
+    assert modify_stage.read_stage(spec_dir) is None
     assert _meta(spec_dir) == {"custom": True, "version": 1}
 
 
-@pytest.mark.parametrize("interrupted", ["snapshot", "request"])
-def test_owned_modify_recovers_without_duplicate_snapshot_or_request(
-    spec_dir, owned_modify, monkeypatch, interrupted,
+@pytest.mark.parametrize("after_rollback", [False, True])
+def test_modify_without_candidate_is_read_only(
+    spec_dir, owned_modify, monkeypatch, capsys, after_rollback,
 ):
+    monkeypatch.setattr(meta_helper, "resolve_spec_dir", lambda _name: spec_dir)
     monkeypatch.setenv(SESSION_ENV, owned_modify)
-    calls = []
-    monkeypatch.setattr(hooks, "run_pre_action", lambda *args, **kwargs: calls.append(args))
-    module, name = (
-        (modify_session, "atomic_write_json")
-        if interrupted == "snapshot" else (meta_helper, "atomic_write_json")
-    )
-    original = getattr(module, name)
-
-    def terminate(*args):
-        original(*args)
-        raise KeyboardInterrupt
-
-    with monkeypatch.context() as patch:
-        patch.setattr(module, name, terminate)
-        patch.setattr("sys.stdin", StringIO("Revise this"))
-        with pytest.raises(SystemExit, match="Check the spec state"):
-            create_helper.main(["begin-modify", "example", "--stdin"])
-    monkeypatch.setattr("sys.stdin", StringIO("Revise this"))
-    create_helper.main(["begin-modify", "example", "--stdin"])
-    assert read_session(spec_dir)["phase"] == "editing"
-    assert _meta(spec_dir)["version"] == 1
-    assert not (spec_dir / "versions/2").exists()
-    assert [entry["text"] for entry in _meta(spec_dir)["prompts"]] == ["Revise this"]
-    assert len(calls) == 1
+    before = (spec_dir / "meta.json").read_bytes()
+    if after_rollback:
+        _command("begin-modify", "--staged")
+        _command("rollback-modify")
+    capsys.readouterr()
+    meta_helper.main(["example", "version"])
+    assert capsys.readouterr().out.strip() == "1"
+    with pytest.raises(SystemExit) as error:
+        meta_helper.main(["example", "description", "Changed"])
+    assert error.value.code == 1
+    assert (spec_dir / "meta.json").read_bytes() == before
 
 
-def test_owned_finalize_retries_commit_only_and_releases_session(
-    spec_dir, owned_modify, monkeypatch, caplog,
+def test_modify_requires_lock_and_blocks_other_commands_after_release(
+    spec_dir, monkeypatch,
 ):
-    monkeypatch.setenv(SESSION_ENV, owned_modify)
-    todo = spec_dir / "todo.json"
-    task = {"id": 1, "name": "Task", "details": "", "completed_at": "", "commit_title": ""}
-    todo.write_text(json.dumps([task]), encoding="utf-8")
-    create_helper.main(["begin-modify", "example"])
-    todo_helper.cmd_transaction(todo, "start")
-    calls = []
-    monkeypatch.setattr(hooks, "run_post_action", lambda *args, **kwargs: calls.append(args))
-    def fail(*_, **_kwargs):
-        raise SystemExit(1)
-
-    with monkeypatch.context() as patch:
-        patch.setattr(todo_helper, "cmd_transaction", fail)
-        with pytest.raises(SystemExit) as error:
-            create_helper.main(["finalize-modify", "example"])
-    assert error.value.code == 3
-    assert "finalize-modify example" in caplog.text
-    assert read_session(spec_dir)["phase"] == "committing"
-    create_helper.main(["finalize-modify", "example"])
-    assert len(calls) == 1
-    assert read_session(spec_dir) is None
-    assert not (spec_dir / "todo.json.lock").exists()
+    monkeypatch.setattr(create_helper, "resolve_spec_dir", lambda *_args, **_kwargs: spec_dir)
+    with pytest.raises(SystemExit, match="modify lock"):
+        _command("begin-modify")
+    owner = spec_lock.acquire(spec_dir, "modify")["owner"]
+    monkeypatch.setenv(SESSION_ENV, owner)
+    _command("begin-modify", "--staged")
+    spec_lock.release(spec_dir, owner)
+    for command in ("apply", "apply-one-step", "review-plan"):
+        with pytest.raises(ValueError, match="pending modification"):
+            spec_lock.acquire(spec_dir, command)
+    owner = spec_lock.acquire(spec_dir, "modify")["owner"]
+    monkeypatch.setenv(SESSION_ENV, owner)
+    _command("rollback-modify")
+    spec_lock.release(spec_dir, owner)
+    assert spec_lock.status(spec_dir) == {"locked": False}
 
 
 def test_staged_prepare_keeps_registered_bundle_and_metadata_isolated(
@@ -463,7 +497,7 @@ def test_staged_prepare_keeps_registered_bundle_and_metadata_isolated(
     result = json.loads(capsys.readouterr().out)
     stage = Path(result["staging_path"])
     assert result["main_path"] == "design/计划.md"
-    baseline, candidate = modify_stage.verify_baseline(spec_dir, read_session(spec_dir))
+    baseline, candidate = modify_stage.verify_baseline(spec_dir, modify_stage.read_stage(spec_dir))
     assert stage == candidate
     assert _meta(candidate)["version"] == 4
     assert _meta(candidate)["execution_bindings"] == metadata["execution_bindings"]
@@ -493,7 +527,7 @@ def test_stage_prepare_rejects_invalid_replay_without_losing_edits(
     document.write_text("# Candidate edits", encoding="utf-8")
     meta = candidate / "meta.json"
     before = meta.read_bytes()
-    active = read_session(spec_dir)
+    active = modify_stage.read_stage(spec_dir)
     if replay == "symlinked-meta":
         external = spec_dir.parent / "external.json"
         meta.rename(external)
@@ -510,7 +544,7 @@ def test_stage_prepare_rejects_invalid_replay_without_losing_edits(
 
     assert document.read_text(encoding="utf-8") == "# Candidate edits"
     assert meta.read_bytes() == before
-    assert read_session(spec_dir) == active
+    assert modify_stage.read_stage(spec_dir) == active
     assert len(calls) == 1
 
 
@@ -524,7 +558,7 @@ def test_stage_request_write_failure_preserves_hook_outcome(
     def pre_action(*_args, before_execute, **_kwargs):
         if hook_exists:
             before_execute()
-            assert read_session(spec_dir)["pre_action"] == "started"
+            assert modify_stage.read_stage(spec_dir)["pre_action"] == "started"
             calls.append("executed")
         return hook_exists
 
@@ -538,7 +572,7 @@ def test_stage_request_write_failure_preserves_hook_outcome(
         failing.setattr(meta_helper, "atomic_write_json", fail_write)
         with pytest.raises(SystemExit, match="Cannot save candidate request"):
             create_helper.main(command)
-    active = read_session(spec_dir)
+    active = modify_stage.read_stage(spec_dir)
     outcome = "succeeded" if hook_exists else "not_needed"
     assert active["phase"] == "stage-request-saving" and active["pre_action"] == outcome
     _, candidate = modify_stage.verify_baseline(spec_dir, active)
@@ -553,8 +587,30 @@ def test_stage_request_write_failure_preserves_hook_outcome(
     assert [entry["text"] for entry in _meta(candidate)["prompts"]] == [
         "Keep the verified hook outcome",
     ]
-    assert read_session(spec_dir)["pre_action"] == outcome
+    assert modify_stage.read_stage(spec_dir)["pre_action"] == outcome
     assert len(calls) == int(hook_exists)
+
+
+def test_cancel_failed_pre_action_requires_verified_no_effect(spec_dir, owned_modify, monkeypatch):
+    monkeypatch.setenv(SESSION_ENV, owned_modify)
+    attempts = []
+    original = fingerprint(spec_dir)
+
+    def veto(*args, before_execute, **kwargs):
+        before_execute()
+        attempts.append(True)
+        raise SystemExit("veto")
+
+    monkeypatch.setattr(hooks, "run_pre_action", veto)
+    monkeypatch.setattr("sys.stdin", StringIO("Original request"))
+    with pytest.raises(SystemExit):
+        _command("begin-modify", "--staged", "--stdin")
+    assert modify_stage.read_stage(spec_dir)["pre_action"] == "failed"
+    with pytest.raises(SystemExit, match="verify"):
+        _command("rollback-modify")
+    _command("rollback-modify", "--confirm-hook-no-effect")
+    assert fingerprint(spec_dir) == original and attempts == [True]
+    assert modify_stage.read_stage(spec_dir) is None
 
 
 def test_resume_interrupted_pre_action_verifies_outcome_and_request(
@@ -572,7 +628,7 @@ def test_resume_interrupted_pre_action_verifies_outcome_and_request(
     monkeypatch.setattr("sys.stdin", StringIO("Original request"))
     with pytest.raises(SystemExit, match="request save interrupted"):
         create_helper.main(["begin-modify", "example", "--staged", "--stdin"])
-    active = read_session(spec_dir)
+    active = modify_stage.read_stage(spec_dir)
     assert active["phase"] == "stage-request-running"
     resume = ["resume-modify", "example"]
     with pytest.raises(SystemExit, match="pre-action may have external side effects"):
@@ -581,14 +637,56 @@ def test_resume_interrupted_pre_action_verifies_outcome_and_request(
     monkeypatch.setattr("sys.stdin", StringIO("A different request"))
     with pytest.raises(SystemExit, match="supply the original request"):
         create_helper.main(confirmed)
-    assert read_session(spec_dir) == active
+    assert modify_stage.read_stage(spec_dir) == active
     monkeypatch.setattr("sys.stdin", StringIO("Original request"))
     create_helper.main(confirmed)
-    recovered = read_session(spec_dir)
+    recovered = modify_stage.read_stage(spec_dir)
     _, candidate = modify_stage.verify_baseline(spec_dir, recovered)
     assert recovered["phase"] == "editing"
     assert _meta(candidate)["prompts"][0]["text"] == "Original request"
     assert attempts == [True]
+
+
+@pytest.mark.parametrize("phase", ["stage-copy", "stage-ready"])
+@pytest.mark.parametrize("request_text", ["Revise", None])
+def test_takeover_before_pre_action(spec_dir, monkeypatch, phase, request_text):
+    calls = []
+
+    def pre_action(*args, before_execute, **kwargs):
+        before_execute()
+        calls.append("executed")
+        return True
+
+    monkeypatch.setattr(hooks, "run_pre_action", pre_action)
+    original = spec_lock.acquire(spec_dir, "modify")
+    with guard_spec(spec_dir, write=True, owner=original["owner"], commands={"modify"}):
+        active = modify_stage.begin_stage(spec_dir)
+        operation = "_assemble_stage" if phase == "stage-copy" else "update_stage"
+        install = getattr(modify_stage, operation)
+
+        def interrupt(*args, **kwargs):
+            install(*args, **kwargs)
+            raise KeyboardInterrupt
+
+        with monkeypatch.context() as patch:
+            patch.setattr(modify_stage, operation, interrupt)
+            with pytest.raises(KeyboardInterrupt):
+                create_helper._prepare_staged_modify(spec_dir, active, request_text)
+
+    new = spec_lock.takeover(spec_dir, original["id"], confirm_stopped=True)
+    with guard_spec(spec_dir, write=True, owner=new["owner"], commands={"modify"}):
+        active = modify_stage.read_stage(spec_dir)
+        assert active["phase"] == phase
+        for wrong in ([None, "Changed"] if request_text else ["Added"]):
+            with pytest.raises(ValueError, match="original staged request"):
+                create_helper._prepare_staged_modify(spec_dir, active, wrong)
+            assert modify_stage.read_stage(spec_dir) == active
+            assert not calls
+        create_helper._prepare_staged_modify(spec_dir, active, request_text)
+        editing = modify_stage.read_stage(spec_dir)
+        assert editing["phase"] == "editing"
+        create_helper._prepare_staged_modify(spec_dir, editing, None)
+        assert calls == (["executed"] if request_text else [])
 
 
 def test_stage_prepare_reuses_verified_interrupted_copy(spec_dir, owned_modify, monkeypatch):
@@ -604,13 +702,13 @@ def test_stage_prepare_reuses_verified_interrupted_copy(spec_dir, owned_modify, 
         patch.setattr(modify_stage, "materialize", interrupt)
         with pytest.raises(KeyboardInterrupt):
             create_helper.main(command)
-    active = read_session(spec_dir)
+    active = modify_stage.read_stage(spec_dir)
     stage = modify_stage.stage_root(spec_dir, active)
     identity = stage.stat().st_ino
     assert active["phase"] == "stage-copy"
     create_helper.main(command)
     assert stage.stat().st_ino == identity
-    baseline, _ = modify_stage.verify_baseline(spec_dir, read_session(spec_dir))
+    baseline, _ = modify_stage.verify_baseline(spec_dir, modify_stage.read_stage(spec_dir))
     (baseline / "spec.md").write_text("Corrupted", encoding="utf-8")
     with pytest.raises(SystemExit, match="baseline no longer matches"):
         create_helper.main(command)
@@ -635,7 +733,7 @@ def test_staging_copy_recovery_removes_only_owned_scratch(
         patch.setattr(modify_stage.shutil, "copyfile", interrupt)
         with pytest.raises(KeyboardInterrupt):
             create_helper.main(["begin-modify", "example", "--staged"])
-    active = read_session(spec_dir)
+    active = modify_stage.read_stage(spec_dir)
     assert active["phase"] == "stage-copy"
     stage = modify_stage.stage_root(spec_dir, active)
     scratch = modify_stage.stage_copy_path(stage)
@@ -649,7 +747,7 @@ def test_staging_copy_recovery_removes_only_owned_scratch(
         assert (stage / "baseline/meta.json").read_bytes() == original["meta.json"]
     else:
         create_helper.main(["rollback-modify", "example"])
-        assert read_session(spec_dir) is None
+        assert modify_stage.read_stage(spec_dir) is None
         assert not stage.exists()
     assert not scratch.exists()
     assert (unrelated / "keep").read_text(encoding="utf-8") == "Unrelated"
@@ -663,8 +761,7 @@ def test_stage_prepare_rejects_symlinked_assets(spec_dir, owned_modify, monkeypa
     (assets / "alias.png").symlink_to(spec_dir / "spec.md")
     with pytest.raises(SystemExit, match="expected a regular file or directory"):
         create_helper.main(["begin-modify", "example", "--staged"])
-    active = read_session(spec_dir)
-    assert not modify_stage.stage_root(spec_dir, active).exists()
+    assert modify_stage.read_stage(spec_dir) is None
     assert _meta(spec_dir) == {"custom": True, "version": 1}
 
 
@@ -687,7 +784,7 @@ def test_modify_prompts_and_writers_use_only_the_owned_candidate(
     monkeypatch.setenv(SESSION_ENV, owned_modify)
     create_helper.main(["begin-modify", "example", "--staged"])
     candidate = Path(json.loads(capsys.readouterr().out)["staging_path"])
-    baseline, _ = modify_stage.verify_baseline(spec_dir, read_session(spec_dir))
+    baseline, _ = modify_stage.verify_baseline(spec_dir, modify_stage.read_stage(spec_dir))
     live = {name: (spec_dir / name).read_bytes() for name in modify_stage.bundle_files(spec_dir)}
     (candidate / "design").mkdir()
     main = candidate / "design/main.md"
@@ -748,10 +845,10 @@ def test_explicit_staged_todo_paths_require_the_owning_candidate(
 
     monkeypatch.setenv(SESSION_ENV, owned_modify)
     create_helper.main(["begin-modify", "example", "--staged"])
-    baseline, candidate = modify_stage.verify_baseline(spec_dir, read_session(spec_dir))
+    baseline, candidate = modify_stage.verify_baseline(spec_dir, modify_stage.read_stage(spec_dir))
     args = ["show", "--todo-file"]
     with pytest.raises(SystemExit, match="only the owned candidate todo"):
         todo_helper.main([*args, str(baseline / "todo.json")])
     monkeypatch.delenv(SESSION_ENV)
-    with pytest.raises(SystemExit, match="occupied by modify session"):
+    with pytest.raises(SystemExit, match="locked by modify"):
         todo_helper.main([*args, str(candidate / "todo.json")])

@@ -74,6 +74,8 @@ Command file paths are relative to this `SKILL.md` directory.
 
 - Role: router, not assistant
 - Resolve command -> load command file -> follow every Phase
+- For `apply`, `apply-one-step`, `modify` and `review-plan`, follow the
+  [specification lock contract](references/spec-lock.md) after selection.
 - `$spex_skill_dir` = absolute directory containing this `SKILL.md`
 - Redact secrets in user text, then bind `$user_prompt` = redacted text
   **minus** the recognized command name/alias token **only when that

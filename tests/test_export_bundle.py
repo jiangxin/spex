@@ -47,6 +47,25 @@ def test_native_directory(native, tmp_path, monkeypatch, target, direct):
         publish_export(native, target)
 
 
+def test_private_files_excluded_from_exports_and_snapshots(native, tmp_path):
+    from archive import archive_single_spec
+    from published_revision import fingerprint
+    from spec_lock import acquire, release
+
+    original = fingerprint(native)
+    lock = acquire(native, "apply")
+    assert fingerprint(native) == original
+    release(native, lock["owner"])
+    for name in ("temp.tmp", ".todo.json.lock.partial", ".modify-stale"):
+        (native / name).write_text("temporary")
+    assert fingerprint(native) == original
+    output = tmp_path / "bundle.zip"
+    publish_export(native, str(output))
+    with zipfile.ZipFile(output) as bundle:
+        assert not any(bundle.read(name) == b"temporary" for name in bundle.namelist())
+    assert archive_single_spec(native.name, tmp_path, tmp_path / "out", force=True) is None
+
+
 def test_publish_race_does_not_overwrite_empty_directory(native, tmp_path, monkeypatch):
     from export_bundle import _copy_directory
 

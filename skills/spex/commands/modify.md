@@ -34,20 +34,28 @@ $spex_skill_dir/scripts/spex list --read-only --json -- "<probe>"
 
 ### Phase 2: Understand Context and Clarify
 
+- Acquire the modify lock immediately after read-only selection, before
+  reading the baseline or asking for clarification.
+
+```bash
+$spex_skill_dir/scripts/spex lock acquire "$spec_path" --command modify
+```
+
+- Bind `$modify_owner` privately from JSON `owner`. On conflict STOP or use
+  [verified takeover](../references/modify-staging.md#recover-an-interrupted-revision).
+  On any other failure STOP. Prefix every spec helper, including image
+  and todo helpers, with `SPEX_SPEC_SESSION="$modify_owner"`.
+  Hold the lock through publication or rollback. Follow
+  [cleanup](#failure-handling) on every exit.
 - If `$spec_path/todo.json.lock` exists, use the existing-backup
   recovery in `references/plan-command-common.md` and STOP.
+  If `modify-pending.json` exists, report the legacy recovery instructions
+  in that reference and STOP. For an existing `.modify-*/` candidate,
+  follow [recovery](../references/modify-staging.md#recover-an-interrupted-revision)
+  before reading any baseline. STOP on a pending create.
 - On skip-confirm paths S1/S2/S3, adopt non-empty `$request` without
   another confirmation. If empty after selection, ask for the changes
   and use the full reply as `$request`.
-- Acquire ownership before reading the baseline:
-
-```bash
-$spex_skill_dir/scripts/spex create-helper start-modify "$spec_name"
-```
-
-- On exit 0 bind `$modify_owner` from JSON `owner`. STOP on other failures.
-  Prefix each spec-specific CLI call through Phase 8 with
-  `SPEX_SPEC_SESSION="$modify_owner"`, including image and todo helpers.
 - Resolve the [baseline main document](../references/modify-staging.md#resolve-the-main-document).
   Limit exploration to relevant references and patterns under the shared
   read-only whitelist.
@@ -145,9 +153,10 @@ SPEX_SPEC_SESSION="$modify_owner" $spex_skill_dir/scripts/spex prompt modify-tod
     shifts a completed step is unsafe, including a rebuild that would
     remove unfinished entries before it. Use targeted edits that keep
     those positions, or stop before editing if none fit.
-  - Preserve review recovery: for each step with `commit_title` and no
-    `completed_at`, keep its contents and position. Phase 8 checks
-    whether the revised design affects the pending review.
+  - Preserve review recovery for each unfinished step with `implemented_at`
+    or `commit_title`. Always keep its contents and position and preserve
+    the related design. Stop before
+    publication if the revision would invalidate the implementation.
   - Small batches: each new step is a minimal, independently verifiable
     increment. Steps that produce commits are independently committable.
   - Self-contained: production code + tests in same step — never split
@@ -195,11 +204,10 @@ SPEX_SPEC_SESSION="$modify_owner" $spex_skill_dir/scripts/spex create-helper fin
 ```
 
 - If `todo.json.lock` exists in the candidate, the helper commits after post-action.
-- Exit `0` releases ownership. Proceed to Phase 9.
-- Exit `1` -> report the failure and inspect the session phase.
-  If publication rejected a pending-review design change and released
-  the session, use its `/spex apply-one-step` command to report how to
-  recover the review, then STOP. Retry modify from the resulting baseline.
+- Exit `0` completes publication. Proceed to Phase 9.
+- Exit `1` -> report the failure. For a pending-review design conflict,
+  verify rollback before directing the user to `/spex apply-one-step`,
+  then STOP. Retry modify from the resulting baseline.
   In `editing`, correct validation errors in the candidate and retry
   finalization. Use Phase 7 for todo fixes. Once publication starts,
   follow the staged recovery reference.
@@ -207,7 +215,7 @@ SPEX_SPEC_SESSION="$modify_owner" $spex_skill_dir/scripts/spex create-helper fin
   Follow the shared commit
   failure rule: report stderr, the backup path, and the recovery
   `resume-modify` command, then STOP before output. Recovery uses
-  the same owner and retries the todo commit without notifying again.
+  the current modify lock and retries the todo commit without notifying again.
 - Other exit or process interruption -> report unknown state, preserve
   any backup for inspection, and STOP before output. Follow
   [staged recovery](../references/modify-staging.md#recover-an-interrupted-revision)
@@ -231,13 +239,18 @@ SPEX_SPEC_SESSION="$modify_owner" $spex_skill_dir/scripts/spex create-helper fin
 
 ## Failure Handling
 
-- If abandoning before Phase 3 starts, release ownership:
+- On every exit after acquisition, including success, cancellation, failure
+  and early STOP, first stop all delegated work. After Phase 3 starts,
+  follow [staged recovery](../references/modify-staging.md#recover-an-interrupted-revision).
+  Verify completion, rollback or durable evidence of any unfinished work.
+  Then release only your own lock before returning the result.
 
 ```bash
-SPEX_SPEC_SESSION="$modify_owner" $spex_skill_dir/scripts/spex create-helper cancel-modify "$spec_name"
+SPEX_SPEC_SESSION="$modify_owner" $spex_skill_dir/scripts/spex lock release "$spec_path"
 ```
 
-- After Phase 3 starts, follow the staged recovery reference.
+- If safety cannot be verified or release fails, report the retained lock.
+  Never delete lock files or transaction evidence manually.
 - Follow `references/cli-contract.md` for diagnostics.
 - Out-of-scope write -> immediate STOP and rollback when possible
   per `references/plan-command-common.md`.

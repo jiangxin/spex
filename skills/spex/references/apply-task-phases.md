@@ -5,32 +5,29 @@ Load and follow `references/cli-contract.md` exactly.
 
 ## Phase 2: Validate Branch
 
-- Apply the Todo status recovery gate below before running precheck.
-- If an interrupted apply session exists, use
-  [Resume an interrupted apply](#resume-an-interrupted-apply).
-- Acquire apply ownership before branch setup or task selection.
+After read-only selection acquire once per spec before reading baselines.
+Set `$apply_command` to `apply` or `apply-one-step` for the caller.
 
 ```bash
-$spex_skill_dir/scripts/spex apply-helper start-session --name "$spec_name"
+$spex_skill_dir/scripts/spex lock acquire "$spec_path" --command "$apply_command"
 ```
 
-- On exit 0 bind `$apply_owner` from JSON `owner`. If `all_done` is true,
-  stop with the caller's completed-spec result. On other failures follow
-  the CLI diagnostic and stop. Use `--owner-pid <pid>` when the
-  executor has a process that remains alive for the entire apply.
-- Prefix every later spec-specific Spex invocation for this spec with
-  `SPEX_SPEC_SESSION="$apply_owner"`. Pass this owner explicitly to
-  implementation, review, and fix sub-agents. It stays bound across
-  all tasks in `apply`. Preserve the session on failure.
-- Side effects: with branch management enabled, prepares
-  `spex/<name>` based on `meta.branch`, recording `spex_branch` in
-  `meta.json` and setting the branch description as needed. After
-  successful setup, runs the apply pre-action hook when configured.
+Stop on conflict without touching the spec. Bind JSON `owner` privately as
+`$apply_owner`. Prefix every later spec invocation with
+`SPEX_SPEC_SESSION="$apply_owner"`. Pass ownership privately to delegated
+implementation, review and fix agents. Never display or trace credentials.
+Keep ownership across tasks in apply. Route every exit through [cleanup](#cleanup).
+
+Apply the Todo status recovery gate and [resume](#resume-an-interrupted-apply)
+before precheck. For fresh work and verified clean implement routes, run:
 
 ```bash
 $spex_skill_dir/scripts/spex apply-helper precheck --name "$spec_name" --json
 ```
 
+- Side effects include preparing `spex/<name>` from `meta.branch` when
+  branch management is enabled, recording `spex_branch` in `meta.json`,
+  setting the branch description and running the configured pre-action hook.
 - For a named or single-step apply with `--worktree`, include
   `--worktree` in precheck. For batch apply with `--worktree`, use
   `--worktree-if-unbound` to keep any existing or pending bindings.
@@ -58,48 +55,40 @@ $spex_skill_dir/scripts/spex apply-helper precheck --name "$spec_name" --json
 
 ### Resume an interrupted apply
 
-Verify the prior executor has exited, then run:
+For a retained lock use `spex lock status "$spec_path"`. Only after confirming
+the prior executor and children stopped, use
+`spex lock takeover "$spec_path" --expected "$lock_id" --confirm-stopped`
+with the observed id for the same command. Bind the new owner privately.
 
 ```bash
 $spex_skill_dir/scripts/spex apply-helper resume "$spec_name"
 ```
 
-If no PID was recorded, use `--confirm-stopped` only after confirming
-the prior executor stopped. If the helper reports a live PID, preserve
-the session and stop. A successful takeover returns a new `owner`.
-Reuse the existing branch and worktree. Route `resume_phase=precheck`
-to branch validation without starting another session. An owned precheck
-may retry branch validation after a failure before pre-action. If the
-helper reports an unverified pre-action outcome, inspect the hook and
-preserve the session without rerunning it. Route
-`select-task`, `implement`, or `review` through Phase 3 without
-rerunning pre-action. For those three routes, bind and validate
-`spex_root` and `coding_path` from the resume JSON using the
-same path contract as precheck. A verified nonfinal task completion resumes at
-the next unfinished task.
-The helper restores a missing commit title only after verifying the
-commit's task marker, parent, and tree. New commits keep the marker
-in the local Git reflog. Legacy sessions still verify their saved trailer.
-
-For `resume_phase=finished`, report verified completion and stop.
-For `resume_phase=post-action`, report that todo is committed and use
-the new owner for manual recovery. When `post_action=pending`, give
-the operator this command:
-
-```bash
-SPEX_SPEC_SESSION="$apply_owner" $spex_skill_dir/scripts/spex apply-helper post-action --name "$spec_name"
-```
-
-When `post_action=started` or `failed`, ask the operator to verify
-the external outcome. Use `--confirm-succeeded` to record verified
-success or `--retry` only when the operator chooses to rerun the hook.
-These actions release ownership after success. Never run either action
-automatically during resume.
-
-Use `apply-helper abandon "$spec_name"` to release a confirmed
-uncommitted session. Follow the same executor check for takeover.
-The current owner may abandon explicitly using its session variable.
-Preserve the worktree and todo state.
+- Check `all_done` at startup, precheck and final exit. True means complete.
+  Never start a hook for an empty plan.
+- Hook attempts are not tracked. After an interrupted precheck, check
+  external effects before running it again. Stop if replay may cause harm.
+  A completed task list does not prove post-action succeeded. Inspect
+  external effects separately and never replay the hook automatically.
+- For `commit` or `review` bind absolute `coding_path`
+  and `spex_root` as above. For `review` enter Phase 3. Run precheck for
+  `precheck` or `implement`. On any doubt about partial changes, branch,
+  HEAD, ownership or split isolation, stop and report paths and differences.
+  Never redispatch work unless verified unimplemented. Use
+  `apply-helper abandon "$spec_name"` to check safe cancellation under
+  ownership. It preserves recorded progress.
+- Before Phase 3 for `commit`, compare the first unfinished task and
+  `implemented_at` with the bound branch, `git log`, `git show HEAD`,
+  index and working tree. Check split scope and any known implementation
+  base. A clean tree alone cannot establish who committed the changes.
+  - If HEAD is the verified task commit, bind its full SHA as
+    `$verified_head` and the task ID as `$current_task_id`. Run
+    `$spex_skill_dir/scripts/spex apply-helper record-commit --name "$spec_name" --id "$current_task_id" --head "$verified_head"`.
+    The helper checks HEAD and saves its title. Repeat resume for review
+    after any required [split cleanup](apply-step-split.md#resume-after-a-post-commit-interruption).
+  - If the work is still uncommitted and the diff belongs to this task,
+    proceed to Phase 3 for commit verification.
+  - Otherwise preserve the checkout and stop for clarification.
 
 ## Phase 3: Build Prompt / Resume Gate
 
@@ -117,7 +106,7 @@ Parse JSON stdout and route as follows.
   - `$current_task_id` ← `"task_id"` (integer, starting at 1). Pass
     its decimal value as `--id` to todo-helper and `--step` to
     review-helper. Use the `step-<num>/<count>` label in summaries.
-  - `$resume_phase` ← `"resume_phase"` (`implement` or `review`)
+  - `$resume_phase` ← `"resume_phase"` (`implement`, `commit` or `review`)
   - `$commit_title` ← `"commit_title"` (may be empty)
   - `$skip_commit` ← `"skip_commit"` (`false` | `auto` | `true`;
     missing → `false`)
@@ -140,11 +129,15 @@ Parse JSON stdout and route as follows.
   implement/commit)
 
 - **Route (shared):**
-  - IF `$resume_phase` is `review` -> `$did_commit` ← `true`
+  - IF `$resume_phase` is `review`, verify clean isolation, prior split cleanup
+    and review evidence. Never repeat an existing amendment. Then -> `$did_commit` ← `true`
     (commit already happened; durable: non-empty `commit_title`
     and empty `completed_at`); skip Phases 4–5 -> Phase 6. Do
     NOT set `$commit_sha` from `HEAD` here — Phase 6
     **6-entry** resolves it (prefer review file's `commit_sha`)
+  - IF `$resume_phase` is `commit`, verify the existing diff, task,
+    branch, base, split scope and checks. Reconstruct acceptance evidence
+    and the implementation report. Stop if uncertain. Enter Phase 5 only.
   - IF `$resume_phase` is `implement` -> Phase 4 (then Phase 5
     only when `$skip_commit` requires a commit). Caller may wrap
     Phases 4–5 in a sub-agent (`apply` — see
@@ -243,8 +236,17 @@ OK skip paths.
 
 ## Phase 5: Commit (record commit_title only)
 
-- Enter only when Phase 4 routed here (`$skip_commit=false`, or
-  `$skip_commit=auto` with `$dirty`)
+- Enter after Phase 4 selects a commit or Phase 3 verifies a commit resume.
+- For fresh execution only, after validation and closing any split transaction, before staging or
+  returning to main, require a nonempty `implemented_at` from:
+
+```bash
+$spex_skill_dir/scripts/spex apply-helper record-implementation \
+  --name "$spec_name" --id "$current_task_id" --head "$base_head"
+```
+
+- For general tasks supply the successful acceptance evidence JSON array
+  on stdin. Stop on failure or a changed commit decision.
 - From the completed execution, build `$implementation_report_json`
   as a single-line JSON object with these string fields:
   - `implementation_motivation`: the reason for the change.
@@ -276,52 +278,20 @@ EOF
     commits)
   - Do NOT stage any files under `$spex_root/`
 
-- Commit with the owned helper. It saves the staged tree and unique
-  task marker before committing in the bound worktree. Git records the
-  marker in the local reflog. Pass the supplied commit message to Git.
+- Pass the supplied commit message to Git through the owned helper.
 
 ```bash
 $spex_skill_dir/scripts/spex apply-helper commit-task \
-  --name "$spec_name" --id "$current_task_id" <<'EOF'
+  --name "$spec_name" --id "$current_task_id" --head "$base_head" <<'EOF'
 <commit message>
 EOF
 ```
 
 - Exit 0: bind `$commit_title` and short `$commit_sha` from JSON
   `commit_title` and `commit_sha`. Set `$did_commit` to `true`.
-- If the helper fails before Git changes HEAD, fix and retry once.
-  On HEAD drift or unverified commit evidence, preserve the session and
-  stop. Verify the existing commit before any recovery write.
-
-- **Persist commit_title now — do NOT set `completed_at` yet**
-  (review/fix may still be pending; enables interrupt resume).
-  Persist **before** any return to main or residual-dirty STOP:
-  `commit_title` routes the next task prompt to review. An owned task
-  whose HEAD moved before its title was saved must recover the commit
-  intent before rendering another implementation prompt.
-  Use a short transaction for this edit:
-
-```bash
-$spex_skill_dir/scripts/spex todo-helper transaction start "$spec_name"
-```
-
-```bash
-$spex_skill_dir/scripts/spex todo-helper edit "$spec_name" \
-  --id "$current_task_id" --commit-title "$commit_title"
-```
-
-- After the edit succeeds:
-
-```bash
-$spex_skill_dir/scripts/spex todo-helper transaction commit "$spec_name"
-```
-
-- ON_FAIL of start, edit, or commit: follow Todo status transaction
-  failures below and STOP. Report the task ID and existing Git commit
-  title. Resolve any backup and verify the recorded title before
-  resuming apply. If the title is missing, repeat only the transaction
-  for saving the existing title. Withhold a successful handoff until
-  persistence succeeds.
+- The helper atomically saves `commit_title` after verifying the commit.
+  Leave `completed_at` empty. On failure use [resume](#resume-an-interrupted-apply)
+  before retrying. Never repeat a successful commit or edit its title manually.
 - For a split, follow the reference's post-commit cleanup and isolated
   verification after persisting `commit_title`, before the dirty gate
   and before handing off to review. Stop if any check fails.
@@ -337,8 +307,9 @@ $spex_skill_dir/scripts/spex todo-helper transaction commit "$spec_name"
 
 ## Phases 4–5 execution-failure retry
 
-ON_FAIL Phases 4–5 **execution** errors only before a Git commit
-succeeds. After a Git commit, use Phase 5 persistence recovery.
+ON_FAIL Phases 4–5 **execution** errors only before implementation
+is recorded and only for verified task-owned changes. For implemented work always use Phase 2
+resume and preserve changes.
 Intentional Phase 4 STOP is **not** retryable. If a split plan was
 saved, follow the split reference's explicit recovery instead of this
 retry path. For eligible failures,
@@ -348,7 +319,7 @@ report and retry **once** with these preconditions:
    capture current state
 2. Choose explicitly between:
    - **(a) default**: keep dirty changes; pass "partial implementation + dirty paths" as context to the retry (`apply`: fresh Phases 4–5 sub-agent; `apply-one-step`: in-session retry — same protocol, no new sub-agent)
-   - **(b)**: `git restore` to a clean tree, then re-run
+   - **(b)**: only with explicit permission and proven task ownership, use `git restore` to a clean tree, then re-run
 3. The report **must** state which option was taken
 4. IF still fails -> STOP
 
@@ -364,7 +335,7 @@ duplicate the four steps in `apply.md` / `apply-one-step.md`.
 - Only after Phase 6 finishes successfully, or when Phase 4/5
   skipped review because `$did_commit` is false. Set
   **`completed_at`** through `complete-step`. A step is complete
-  after its todo transaction commits.
+  after the atomic todo write succeeds.
 
 - For `general` in either apply entrypoint, use the pre-execution SHA
   as `$acceptance_head` after a clean skip. After a commit, compare the
@@ -398,76 +369,46 @@ duplicate the four steps in `apply.md` / `apply-one-step.md`.
 
   ```bash
   $spex_skill_dir/scripts/spex apply-helper complete-step \
-    --name "$spec_name" --id "$current_task_id" --commit-title "$commit_title" \
+    --name "$spec_name" --id "$current_task_id" --head "$acceptance_head" --commit-title "$commit_title" \
     --acceptance-evidence-stdin <<'EOF'
   <validated JSON array of acceptance evidence>
   EOF
   ```
 
-- For software tasks, refresh `$commit_title` if needed (from todo
+- For software tasks, use the verified full final HEAD as `$acceptance_head`
+  after a commit and `$base_head` after a clean skip. Refresh `$commit_title` if needed (from todo
   or `git log -1 --pretty="%h: %s"`) when `$did_commit` is true.
   Otherwise omit `--commit-title`.
 
   ```bash
   $spex_skill_dir/scripts/spex apply-helper complete-step \
-    --name "$spec_name" --id "$current_task_id" --commit-title "$commit_title"
+    --name "$spec_name" --id "$current_task_id" --head "$acceptance_head" --commit-title "$commit_title"
   ```
 
-- The helper starts, updates and commits the todo transaction and
-  runs post-action only after this call commits the last unfinished step.
-  An owned apply records the todo and hook phases separately. If the
-  response is interrupted after todo persistence, follow
-  [Resume an interrupted apply](#resume-an-interrupted-apply).
-- Exit 0: read JSON `completion`, `remaining` and `finalization`.
-  Bind `$remaining` only for `completion=completed` with a matching
-  pair: positive `remaining` and `finalization=not_needed`, or zero
-  `remaining` and `finalization=succeeded`. Display the helper output
-  and continue in the caller. For `already_completed`, report the
-  duplicate and stop. If its finalization is `unknown`, give the
-  recovery below. On any unexpected result, stop with status unknown.
-- Nonzero exit: report stderr and STOP the current invocation, including
-  any `--all` loop. Follow the helper's recovery diagnostic exactly;
-  do not infer rollback from a lock alone. Exit 3 means commit failed.
-  Exit 4 means rollback failed. Exit 5 means completion persisted but
-  finalization failed. For interruption or an unknown result, inspect
-  the current todo and lock before reporting what persisted. Never
-  retry finalization automatically.
+- The helper saves completion before running the final post-action hook.
+  Accept only `completion=completed` with
+  positive `remaining` and `finalization=not_needed` or zero `remaining`
+  and `finalization=succeeded`. Bind `$remaining` and continue.
+- On failure or unexpected output stop the entire invocation, including
+  `--all`. Exit 5 indicates saved completion. Inspect via
+  [resume](#resume-an-interrupted-apply), do not infer rollback from a lock alone.
+  Never retry finalization automatically.
 
-### Release successful apply ownership
+### Cleanup
 
-After a successful step, release ownership before the summary if using
-`apply-one-step` or if the spec has no remaining tasks. In `apply` with
-unfinished tasks, keep the same owner and return to Phase 3.
+Keep the same owner between tasks in apply. After the single step in
+apply-one-step, or before leaving each spec in apply, confirm all children
+stopped and transactions ended or left detectable recovery evidence.
+Before reporting final success require `apply-helper resume "$spec_name"`
+to return `all_done=true` when no steps remain. Release on every normal exit including errors,
+no work and cancellation:
 
 ```bash
-SPEX_SPEC_SESSION="$apply_owner" $spex_skill_dir/scripts/spex apply-helper finish-session --name "$spec_name"
+SPEX_SPEC_SESSION="$apply_owner" $spex_skill_dir/scripts/spex lock release "$spec_path"
 ```
 
-On failure, report stderr and preserve the current state. Start a new
-session for each subsequent spec in `--all`.
-
-### Recover a completion or finalization
-
-- If the helper reports an open transaction, let its owner resolve it.
-  When the intended completion is present, the owner may run
-  `spex todo-helper transaction commit <spec-name>` if directed by
-  the diagnostic. After success, check
-  `spex todo-helper show <spec-name> --undone`. That command has no
-  `--json` flag: JSON is the default output; add `--format markdown`
-  for text. If steps remain, resume through the normal entrypoint.
-  If none remain, offer standalone post-action as below. If rollback is
-  chosen per the diagnostic, resume with the restored todo; Phase 5's
-  separately committed title is available for review. On recovery
-  command failure, stop and report the remaining backup and exact
-  failed command.
-- If the todo is committed and finalization failed or is unknown,
-  report the full resolved spec name and offer the operator this
-  standalone recovery command. Check whether post-action already ran
-  before using it. Stop the current invocation.
-
-  ```bash
-  $spex_skill_dir/scripts/spex apply-helper post-action --name "$spec_name"
-  ```
+On uncertain cleanup or failed release report the retained lock and stop.
+Acquire separately for the next spec in `--all`.
 
 ## Todo status recovery gate
 

@@ -3,7 +3,6 @@
 import io
 import json
 import subprocess
-from contextlib import nullcontext
 from types import SimpleNamespace
 
 import pytest
@@ -32,7 +31,7 @@ def repo(tmp_path):
     return path
 
 
-def test_general_handoff_uses_legacy_session_checkout(repo, tmp_path, monkeypatch, capsys):
+def test_general_handoff_uses_bound_checkout(repo, tmp_path, monkeypatch, capsys):
     checkout = tmp_path / "linked"
     git(repo, "worktree", "add", "-b", "execution", str(checkout))
     git(checkout, "-c", "user.name=Test", "-c", "user.email=test@example.org",
@@ -41,18 +40,17 @@ def test_general_handoff_uses_legacy_session_checkout(repo, tmp_path, monkeypatc
     spec = root / "specs" / "guide"
     spec.mkdir(parents=True)
     atomic_write_json(spec / "meta.json", {
-        "workdir": str(repo), "task_mode": "general", "spex_branch": "execution",
+        "workdir": str(repo), "spex_worktree": str(checkout),
+        "task_mode": "general", "spex_branch": "execution",
     })
     atomic_write_json(spec / "todo.json", [{
         "id": 1, "name": "Write guide", "details": "", "completed_at": "",
         "commit_title": "", "skip_commit": True,
     }])
-    active = {"git": {"worktree": str(checkout)}, "spex_root": str(root)}
-    ctx = SimpleNamespace(top_workdir=repo, cwd=repo, spex_root=tmp_path / "other")
+
+    ctx = SimpleNamespace(top_workdir=repo, cwd=repo, spex_root=root)
     monkeypatch.setattr("common.resolve_spec_dir", lambda name: spec)
     monkeypatch.setattr("config.get_project_context", lambda: ctx)
-    monkeypatch.setattr("apply_helper.guard_apply", lambda path: nullcontext(active))
-    monkeypatch.setattr("apply_helper.verify_task", lambda *_: None)
     evidence = [{
         "kind": "inspection", "criterion": "Guide checked",
         "location": "guide.md", "observation": "Guide exists",

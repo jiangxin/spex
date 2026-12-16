@@ -132,7 +132,8 @@ def test_legacy_fixture_publishes_repository_reference(tmp_path, case_id, filena
         return result.stdout
 
     name = spec_dir.name
-    env["SPEX_SPEC_SESSION"] = json.loads(spex("create-helper", "start-modify", name))["owner"]
+    acquired = spex("lock", "acquire", name, "--command", "modify")
+    env["SPEX_SPEC_SESSION"] = json.loads(acquired)["owner"]
     draft = json.loads(spex(
         "create-helper", "begin-modify", name, "--staged", "--stdin", stdin="Add a source link.",
     ))
@@ -140,6 +141,7 @@ def test_legacy_fixture_publishes_repository_reference(tmp_path, case_id, filena
     with (Path(draft["staging_path"]) / draft["main_path"]).open("a", encoding="utf-8") as spec:
         spec.write(f"\nSee [{filename}](spex-repo:/{filename}).\n")
     spex("create-helper", "finalize-modify", name)
+    spex("lock", "release", name)
     del env["SPEX_SPEC_SESSION"]
     spex("prompt", "review-plan", "--stdin", "--", str(spec_dir))
     published = json.loads(meta_path.read_text(encoding="utf-8"))

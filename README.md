@@ -388,7 +388,8 @@ change the published revisions.
 Spex validates each revision in a temporary directory before installing it
 atomically. Follow the reported commit-only recovery command if publication
 fails during finalization. To abandon a modification before its revision
-is installed, run `spex create-helper rollback-modify <spec-name>`.
+is installed, run `spex create-helper rollback-modify <spec-name>` under
+the same `modify` lock with its private `SPEX_SPEC_SESSION` credential.
 Once installed, recover the publication using the existing revision.
 With version saving disabled, rollback is available until Spex records
 that the live publication is committed. After that point, commit-only
@@ -746,9 +747,36 @@ If apply stops because `apply-helper ensure-branch` failed on a detached HEAD, S
 
 ### How to interrupt and resume development
 
-- **Interrupt**: Simply stop `/spex apply`. Progress is saved in `todo.json`.
-- **Resume**: Run `/spex apply` again. Spex automatically finds the first incomplete step and continues.
-- **Check progress**: `spex list [spec-name]` to see how many steps are done.
+Older `todo.json` files work without `implemented_at`.
+No migration is required. Use `spex list --must-undone-or-locked` to find
+work that may need recovery, even when every step has a completion date.
+
+**Check ownership first.** Each of `apply`, `apply-one-step`, `modify` and
+`review-plan` holds the same exclusive `.spex.lock` for its entire operation
+on one spec, including waits and delegated work. Even two reviews conflict.
+`apply --all` locks one spec at a time. Other specs can proceed independently.
+On conflict, wait for release. After an interruption, inspect
+`spex lock status "$spec_path"`. Only after confirming the previous agent
+and all its children have stopped may the same command take over with
+`spex lock takeover "$spec_path" --expected "$lock_id" --confirm-stopped`.
+Use the observed ID. Stop if it changes. Keep the returned `owner` private
+and pass it as `SPEX_SPEC_SESSION` to subsequent helpers. Release with
+`spex lock release "$spec_path"` after workers stop and transactions finish
+or have recoverable evidence. Never delete the lock by hand.
+
+**Resume apply.** Rerun `/spex apply` after normal release. Under the apply
+lock, `spex apply-helper resume "$spec_name"` checks progress before new work.
+
+1. If `implemented_at` is set and `commit_title` is empty, the agent checks
+   the task, bound checkout, Git history and diff. If HEAD is the task commit,
+   `spex apply-helper record-commit --name "$spec_name" --id "$id" --head "$sha"`
+   saves its title without committing again. Use the full verified SHA.
+2. Resume uncommitted work only after verifying the changes. If ownership
+   is unclear, stop and preserve the evidence. Use
+   `spex apply-helper abandon "$spec_name"` to check for safe cancellation.
+3. Hook attempts are not tracked. Check external effects before repeating
+   precheck or manually running `spex apply-helper post-action --name "$spec_name"`.
+   Completion is saved before the final hook and survives hook failure.
 
 ---
 

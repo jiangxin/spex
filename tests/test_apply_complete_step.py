@@ -34,8 +34,8 @@ def test_complete_reports_own_snapshot_after_next_commit(complete, monkeypatch, 
     transaction = todo_helper.cmd_transaction
     finalized = []
 
-    def interleave(path, action):
-        transaction(path, action)
+    def interleave(path, action, **kwargs):
+        transaction(path, action, **kwargs)
         if action == "commit":
             monkeypatch.setattr(todo_helper, "cmd_transaction", transaction)
             run(2)
@@ -216,12 +216,12 @@ def test_complete_preserves_recovery_on_failure(complete, monkeypatch, caplog, s
     before = todo.read_bytes()
     transaction = todo_helper.cmd_transaction
 
-    def fail_transaction(path, action):
+    def fail_transaction(path, action, **kwargs):
         if action == stage:
             if action == "start":
                 backup.write_bytes(before)
             raise SystemExit(1)
-        transaction(path, action)
+        transaction(path, action, **kwargs)
 
     monkeypatch.setattr(todo_helper, "cmd_transaction", fail_transaction)
     if stage in {"update", "rollback"}:

@@ -16,7 +16,8 @@ from export_sources import (
     prepare_external,
 )
 from spec_artifacts import ArtifactError
-from spec_session import SessionError, start_session
+from spec_lock import acquire
+from spec_session import SessionError
 
 
 @pytest.fixture
@@ -67,6 +68,39 @@ def test_prepares_portable_candidate(source, export_context):
     assert meta.extras == {"example": {"active": True}, "task": "todo.json"}
     assert not (meta.workdir or meta.main_worktree or meta.remote_url)
     assert meta.branch == export_context.branch
+
+
+@pytest.mark.parametrize("state", ["locked", "transaction", "staged"])
+@pytest.mark.parametrize("from_parent", [False, True])
+def test_prepare_rejects_protected_sources(source, export_metadata, state, from_parent):
+    directory = source / ("native" if state != "staged" else ".modify-abc/candidate")
+    directory.mkdir(parents=True)
+    (directory / "spec.md").write_text("# Protected")
+    if state == "locked":
+        acquire(directory, "review-plan")
+    elif state == "transaction":
+        (directory / "meta.json").write_text(json.dumps(export_metadata))
+        (directory / "todo.json.lock").touch()
+    root = source if from_parent else directory
+    with pytest.raises(ArtifactError, match="native specification|unpublished modify"):
+        prepare_external(
+            root, name="copy", spec=str((directory / "spec.md").relative_to(root)),
+            task_mode="software",
+        )
+
+
+@pytest.mark.parametrize("options", [
+    {"documents": ["nested/.modify-abc/candidate/spec.md"]},
+    {"assets": ["nested"]},
+    {"task": "nested/.modify-abc/candidate/todo.json"},
+])
+def test_external_preparation_rejects_staged_supplements(source, options):
+    directory = source / "nested/.modify-abc/candidate"
+    directory.mkdir(parents=True)
+    (directory / "spec.md").write_text("# Draft")
+    (directory / "todo.json").write_text("[]")
+    with pytest.raises(ArtifactError, match="unpublished modify"):
+        prepare(source, **options)
 
 
 def test_rejects_unresolved_links_and_cleans_up(source):
@@ -197,10 +231,10 @@ def test_loads_native_candidate_without_changes(tmp_path, export_metadata):
     with open_native_candidate(tmp_path) as meta:
         assert meta.name == "Legacy"
     assert (tmp_path / "meta.json").read_bytes() == original
-    start_session(tmp_path, "modify")
-    with pytest.raises(SessionError, match="occupied"):
+    acquire(tmp_path, "modify")
+    with pytest.raises(SessionError, match="locked by modify"):
         with open_native_candidate(tmp_path):
-            pytest.fail("Session was not enforced")
+            pytest.fail("Lock was not enforced")
 
 
 @pytest.mark.parametrize("name", [

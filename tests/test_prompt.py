@@ -445,9 +445,9 @@ def test_apply_templates_preserve_layout_after_config_change(
 def test_task_source_reads_omitted_repository_material_at_apply_checkout(
     tmp_path, monkeypatch, capsys, owned,
 ):
-    import apply_session
+    import spec_lock
     from prompt import main
-    from spec_session import SESSION_ENV, read_session
+    from spec_session import SESSION_ENV
 
     name = "omitted-source"
     details = "[Design](spec.md#local)"
@@ -463,7 +463,6 @@ def test_task_source_reads_omitted_repository_material_at_apply_checkout(
     guide.write_text('<a id="manual"></a>\n## Procedure\n' + "Original procedure. " * 250)
     subprocess.run(["git", "add", "manual.md"], check=True, capture_output=True)
     subprocess.run(["git", "commit", "-m", "Document procedure"], check=True, capture_output=True)
-    oid = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
 
     def advance_head():
         guide.write_text('<a id="manual"></a>\n## Procedure\nReplacement procedure.')
@@ -472,9 +471,11 @@ def test_task_source_reads_omitted_repository_material_at_apply_checkout(
         )
 
     if owned:
-        task = _make_task(1, details=details, commit_title=f"{oid[:12]}: Document procedure")
+        advance_head()
+        oid = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+        task = _make_task(1, details=details, commit_title=f"{oid[:12]}: Replace procedure")
         (spec_dir / "todo.json").write_text(json.dumps([task]))
-        monkeypatch.setenv(SESSION_ENV, apply_session.start(spec_dir)["owner"])
+        monkeypatch.setenv(SESSION_ENV, spec_lock.acquire(spec_dir, "apply")["owner"])
 
     override = repo / ".spex" / "templates" / "apply-one-task.md"
     override.parent.mkdir()
@@ -486,9 +487,22 @@ def test_task_source_reads_omitted_repository_material_at_apply_checkout(
     assert f"spex prompt task-source {name}" in rendered
     assert "Original procedure." not in rendered and "Replacement procedure." not in rendered
     if owned:
-        assert read_session(spec_dir)["git"]["base_head"] == oid
+        assert spec_lock.status(spec_dir)["command"] == "apply"
         assert "execution_bindings" not in json.loads((spec_dir / "meta.json").read_text())
-    advance_head()
+        import prompt
+
+        monkeypatch.setattr(prompt, "TASK_ARTIFACT_CONTEXT_BYTES", 16000)
+        for template in ("apply-review", "apply-fix"):
+            if template == "apply-fix":
+                guide.unlink()
+                subprocess.run(
+                    ["git", "commit", "--amend", "-a", "--no-edit"],
+                    check=True, capture_output=True,
+                )
+            context = prompt._build_metadata(template, name)["artifact_context"]
+            assert "Original procedure." in context and "Replacement procedure." not in context
+    else:
+        advance_head()
     main(["task-source", name, "--ref", ref])
     returned = capsys.readouterr().out
     assert ("Original procedure." in returned) is owned

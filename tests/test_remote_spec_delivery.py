@@ -229,7 +229,7 @@ def test_create_and_modify_deliver_a_plan_without_original_sources(
     assert rejected.returncode == 1 and "fixed when" in rejected.stderr
     assert (live / "meta.json").read_bytes() == metadata_before
     request = original.read_text() + f"\nUse [private draft]({untracked}) for failure recovery."
-    owner = json.loads(run("create-helper", "start-modify", name).stdout)["owner"]
+    owner = json.loads(run("lock", "acquire", name, "--command", "modify").stdout)["owner"]
     monkeypatch.setenv(SESSION_ENV, owner)
     candidate = Path(json.loads(run(
         "create-helper", "begin-modify", name, "--staged", "--stdin", text=request,
@@ -269,6 +269,7 @@ def test_create_and_modify_deliver_a_plan_without_original_sources(
         assert not (history / "2").exists()
         late_file.unlink()
     run("create-helper", "finalize-modify", name)
+    run("lock", "release", name)
     monkeypatch.delenv(SESSION_ENV)
     published = json.loads((live / "meta.json").read_text())
     assert published["multi_spec"] is multi_spec

@@ -12,7 +12,7 @@ Follow [the CLI contract](cli-contract.md) and
   worktree. Require a clean baseline outside Spex storage.
 - Before opening the split transaction, confirm HEAD still matches
   that baseline and the current task is still the first unfinished
-  step with an empty `commit_title`. Require a closed todo transaction.
+  step with empty `implemented_at` and `commit_title`. Require a closed todo transaction.
 - Use the split commit path only for a first replacement that requires
   a commit under the existing `skip_commit` matrix.
 - Verify that each proposed step can be delivered and checked
@@ -28,7 +28,7 @@ Follow [the CLI contract](cli-contract.md) and
   position for the first replacement step. Plan insertions directly
   after it, in dependency order. Stop before editing if the proposed
   changes would alter the contents or positions of completed steps or
-  unfinished steps with a recorded `commit_title`.
+  unfinished steps with a recorded `implemented_at` or `commit_title`.
 - Use one existing `todo-helper transaction`. Edit the current step
   and insert each follow-up using current positions from `show`.
   Give each follow-up its own scope, deliverable, and acceptance
@@ -60,7 +60,7 @@ Follow [the CLI contract](cli-contract.md) and
 - Verify the narrowed first step and use its actual outcomes in the
   commit report. Run any required repository checks before committing.
   Confirm HEAD still matches the base, then make one commit in Phase 5
-  and persist only its `commit_title`.
+  after recording `implemented_at` before staging. Verify its persisted `commit_title`.
 
 ## Clean and Verify After the First Commit
 
@@ -120,7 +120,7 @@ Follow [the CLI contract](cli-contract.md) and
 - Callers recovering a known split must complete these steps before
   rerunning either apply entry point for review. Verify the first-step
   Git commit against the narrowed todo and current HEAD. If its
-  `commit_title` is missing, use the Phase 5 persistence recovery to
+  `commit_title` is missing, use Phase 2 resume to
   record the existing commit.
 - Use the same scoped cleanup rules. When provenance cannot be
   established after interruption, preserve those changes and stop for

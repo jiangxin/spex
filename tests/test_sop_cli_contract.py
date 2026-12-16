@@ -58,6 +58,7 @@ _UNQUOTED_SPEC_NAME_RE = re.compile(r"""(?<![\w"'])\$spec_name\b""")
 
 # Top-level commands that expose a nested subcommand (second positional).
 NESTED_COMMANDS = frozenset({
+    "lock",
     "apply-helper",
     "create-helper",
     "todo-helper",
@@ -269,6 +270,7 @@ def _parser_for_command(command: str) -> argparse.ArgumentParser:
     """Return the argparse parser for a top-level spex command."""
     builders = {
         "list": lambda: _load_module("list")._build_parser(),
+        "lock": lambda: _load_module("spec_lock")._build_parser(),
         "init": lambda: _load_module("init")._build_parser(),
         "open": lambda: _load_module("open")._build_parser(),
         "show": lambda: _load_module("show")._build_parser(),

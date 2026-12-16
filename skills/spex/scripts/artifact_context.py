@@ -80,6 +80,14 @@ def _reference_content(spec_dir, artifacts, references, source):
             raise ArtifactError(f"{source}: {reference!r}: {exc}") from exc
 
 
+def task_design(spec_dir, artifacts, task):
+    """Read the complete referenced design, falling back to the main document."""
+    references = task_artifact_references(spec_dir, artifacts, task["details"])
+    if not references:
+        references = ((artifacts[0].path, "", artifacts[0].path),)
+    return tuple(_reference_content(spec_dir, artifacts, references, "implemented task"))
+
+
 def validate_task_references(
     spec_dir: Path, manifest: list, tasks: list[dict], *, skip_completed: bool = False,
     require_anchors: bool = False,

@@ -294,7 +294,7 @@ def test_rollback_restores_branch_description(tmp_path, run_modify, monkeypatch,
     if previous is not None:
         _git(repo, "config", "--local", KEY, previous)
     before = meta_path.read_bytes()
-    create_helper.main(["begin-modify", "example"])
+    modify_session.begin(meta_path.parent)
     with monkeypatch.context() as patch:
         patch.setattr(Path, "rename", Mock(side_effect=OSError("installation failed")))
         with pytest.raises(SystemExit) as error:

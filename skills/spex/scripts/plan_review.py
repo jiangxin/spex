@@ -15,7 +15,7 @@ from common import (
     validate_unique_ids,
 )
 from config import get_project_context
-from modify_stage import read_bundle_metadata
+from modify_stage import guard_no_stage, read_bundle_metadata
 from repo_artifacts import bound_repository_worktree
 from spec_artifacts import (
     DEFAULT_MAIN,
@@ -26,7 +26,7 @@ from spec_artifacts import (
     read_artifact,
     resolve_artifacts,
 )
-from spec_session import guard_spec_command
+from spec_session import guard_spec_command, require_settled
 from template import TemplateError
 from todo_helper import validate_todo_fields
 
@@ -54,10 +54,12 @@ def _artifact_context(spec_dir, artifacts):
 
 def build_plan_review_context(spec_path, focus):
     """Resolve current review inputs without mutating the bundle."""
-    with guard_spec_command(spec_path, require_idle=True):
+    with guard_spec_command(spec_path, commands=("review-plan",)):
+        guard_no_stage(spec_path)
         lock = spec_path / TODO_LOCK
         if lock.exists() or lock.is_symlink():
             raise TemplateError(f"Unfinished todo transaction: {lock}")
+        require_settled(spec_path)
         metadata_path = spec_path / META_FILE
         metadata = read_bundle_metadata(spec_path) if (
             metadata_path.exists() or metadata_path.is_symlink()

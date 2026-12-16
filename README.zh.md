@@ -368,7 +368,8 @@ spec。`create-helper prepare-spec` 的 `--name` 是新 spec 的短名。
 即可比较两版。之后的任务进度不会改变已发布版本。
 
 Spex 在临时目录校验版本，再原子安装。如果最终发布失败，按提示执行
-仅提交恢复命令。如要在版本安装前放弃修改，运行
+仅提交恢复命令。如要在版本安装前放弃修改，持有原 `modify` 锁并通过
+`SPEX_SPEC_SESSION` 私下传入凭据，运行
 `spex create-helper rollback-modify <spec-name>`。版本安装后，
 恢复流程会沿用已有版本。关闭版本保存时，可在 Spex 记录当前发布已提交前
 回滚，之后使用仅提交恢复命令完成清理。通知失败不影响发布结果。
@@ -700,9 +701,31 @@ export PATH="$HOME/.local/bin:$PATH"
 
 ### 如何中断和恢复开发
 
-- **中断**：直接停止 `/spex apply` 即可，进度已保存在 `todo.json` 中。
-- **恢复**：再次运行 `/spex apply`，Spex 会自动找到第一个未完成的步骤继续。
-- **查看进度**：`spex list [spec-name]` 查看已完成的步骤数。
+旧版 `todo.json` 即使缺少 `implemented_at` 也无需迁移。
+用 `spex list --must-undone-or-locked` 查找可能需要恢复的规格，包括每一步都已记下完成时间的规格。
+
+**先检查锁。** `apply`、`apply-one-step`、`modify` 和 `review-plan`
+对同一份规格全程独占同一把 `.spex.lock`，包括等待和委派期间。两次评审也互斥。
+`apply --all` 逐份获取和释放锁，不同规格可并行。冲突时等待释放。
+中断后用 `spex lock status "$spec_path"` 查看锁。只有确认原代理和所有子代理均已停止，
+才可用查到的 ID 为同一命令接管锁，执行
+`spex lock takeover "$spec_path" --expected "$lock_id" --confirm-stopped`。
+ID 变化时停止。妥善保管返回的 `owner`，通过 `SPEX_SPEC_SESSION` 私下传给后续助手。
+确认子代理已停止、事务已结束或留下可恢复的证据后，执行
+`spex lock release "$spec_path"`。不要手动删除锁。
+
+**恢复执行。** 正常释放后可重新运行 `/spex apply`。持有执行锁时，
+`spex apply-helper resume "$spec_name"` 会在开始新工作前核查进度。
+
+1. 若已有 `implemented_at` 但 `commit_title` 为空，代理会核对任务、绑定工作树、Git 历史和差异。
+   确认 HEAD 就是该任务的提交后，用完整 SHA 执行
+   `spex apply-helper record-commit --name "$spec_name" --id "$id" --head "$sha"`
+   补记标题，避免重复提交。
+2. 尚未提交时，先核实变更再继续。归属不明时停止并保留现场。
+   用 `spex apply-helper abandon "$spec_name"` 检查能否安全取消。
+3. Spex 不记录钩子的执行状态。再次运行预检查或手动执行
+   `spex apply-helper post-action --name "$spec_name"` 前，先核对外部结果。
+   最后一步的完成时间在钩子运行前保存，钩子失败也会保留。
 
 ---
 

@@ -267,12 +267,13 @@ def _build_parser() -> ArgumentParser:
     group.add_argument(
         "--must-undone",
         action="store_true",
-        help="Only show specs with undone steps",
+        help="Only show unfinished specs",
     )
     group.add_argument(
         "--must-undone-or-locked",
         action="store_true",
-        help="Only show specs with undone steps, open todo transactions, or apply sessions",
+        help="Show unfinished specs, open todo transactions, "
+        "and specs with apply locks",
     )
     parser.add_argument(
         "patterns",
@@ -321,19 +322,20 @@ def main(argv=None):
     elif args.must_undone:
         specs = [t for t in specs if not t.is_completed]
     elif args.must_undone_or_locked:
-        from spec_session import SessionError, read_session
+        from spec_lock import status
+        from spec_session import SessionError
 
         def needs_recovery(spec_dir):
             try:
-                session = read_session(spec_dir)
+                lock = status(spec_dir)
             except SessionError:
                 return True
-            return bool(session and session["kind"] == "apply")
+            return lock.get("command") in ("apply", "apply-one-step")
 
         specs = [
             t for t in specs
             if not t.is_completed or (t.path / "todo.json.lock").exists()
-            or needs_recovery(t.path)
+            or (t.path / "todo.json.lock").is_symlink() or needs_recovery(t.path)
         ]
 
     if args.json:

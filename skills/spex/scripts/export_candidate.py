@@ -28,7 +28,7 @@ from spec_artifacts import (
     resolve_artifacts,
     validate_artifact_layout,
 )
-from spec_session import guard_spec
+from spec_session import guard_spec, require_settled
 
 _COMMIT_POLICIES = {"required": "false", "if-changed": "auto", "none": "true"}
 
@@ -80,7 +80,8 @@ def validate_external_todo(directory, meta):
 
     path, _ = locate_bundle_file(directory, PurePosixPath(TODO_FILE))
     tasks = validate_todo(path, allow_empty=False)
-    if any(task["completed_at"] != "" or task.get("commit_title", "") != "" for task in tasks):
+    if any(task["completed_at"] != "" or task.get("commit_title", "") != ""
+           or task.get("implemented_at") for task in tasks):
         raise ArtifactError(f"{path}: external export tasks must be unfinished")
     if any(not isinstance(task["name"], str) or not task["name"].strip() for task in tasks):
         raise ArtifactError(f"{path}: task names must be nonempty text")
@@ -136,6 +137,7 @@ def open_export_candidate(path, *, preview=False):
             or (generated and not pending and marker["todo_digest"] != todo_digest(directory))
         ):
             raise ArtifactError(f"{directory}: export TODO must be committed before publication")
+        require_settled(directory)
         meta = external_meta(directory)
         artifacts = resolve_artifacts(directory, meta.artifacts)
         validate_artifact_layout(directory, artifacts, meta.format)

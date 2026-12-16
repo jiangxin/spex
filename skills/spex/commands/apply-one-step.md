@@ -56,12 +56,8 @@ Apply a single step from a specification's todo list.
 
     - IF hit (non-empty array) -> run the Todo status recovery gate in
       `references/apply-task-phases.md` using the returned spec path
-      for each hit. If the gate allows continuation and an apply session
-      exists, follow [Resume an interrupted apply](../references/apply-task-phases.md#resume-an-interrupted-apply).
-      For legacy specs without a session, report that the spec is
-      already complete and offer
-      `$spex_skill_dir/scripts/spex apply-helper post-action --name "$spec_name"`
-      to finish the tail -> **STOP**
+      for each hit under the Phase 2 lock. Verify already completed
+        specs via resume and cleanup. Never replay post-action.
     - IF still `[]` -> report no match -> **STOP**
   - ELSE (empty / missing `$spec_name`) → report no match /
     no undone work → **STOP**
@@ -94,6 +90,7 @@ $spex_skill_dir/scripts/spex prompt apply-one-task --json "$spec_name"
   Phases 4–5, IF `$did_commit` -> Phase 6; ELSE -> Phase 7).
   Phase 4 intentional STOP ends the command — do **not** Phase 7.
   Only Phase 4 skip arms (`$did_commit=false`) continue to Phase 7
+- IF `$resume_phase` is `commit` -> shared Phase 3 verification then Phase 5 only before review.
 - IF `$resume_phase` is `review` -> shared Phase 3 route -> Phase 6
 
 ### Phase 4: Execute Task
@@ -107,7 +104,7 @@ $spex_skill_dir/scripts/spex prompt apply-one-task --json "$spec_name"
 ### Phase 5: Commit (record commit_title only)
 
 - Load and follow `references/apply-task-phases.md` Phase 5 exactly
-  when Phase 4 routes here
+  when Phase 4 routes here or shared Phase 3 verifies a commit resume
 
 ### Phase 6: Review Loop
 
@@ -118,7 +115,7 @@ $spex_skill_dir/scripts/spex prompt apply-one-task --json "$spec_name"
 ### Phase 7: Mark Task Complete
 
 - Load and follow `references/apply-task-phases.md` Phase 7 exactly
-- [Release apply ownership](../references/apply-task-phases.md#release-successful-apply-ownership)
+- [Release apply ownership](../references/apply-task-phases.md#cleanup)
   after confirmed completion.
 
 ### Phase 8: Summary and Stop
@@ -144,5 +141,5 @@ $spex_skill_dir/scripts/spex prompt apply-one-task --json "$spec_name"
   `commit_title` first; STOP without Phase 6/7 / `completed_at`)
 - Phase 6 abnormal STOP -> end invocation per
   `apply-review-loop.md` (no Phase 7/8)
-- After a Git commit, follow Phase 5 persistence recovery on failure.
-- ON_FAIL Phase 7 todo transaction -> follow Phase 7 recovery and STOP
+- After a Git commit, follow Phase 2 resume on failure.
+- ON_FAIL Phase 7 completion -> follow Phase 7 recovery and STOP

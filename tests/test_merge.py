@@ -188,6 +188,7 @@ class TestAutoSelect:
     def test_auto_select_no_topics(self, tmp_path, caplog):
         specs = tmp_path / "specs"
         specs.mkdir(parents=True)
+        (specs / "todo.json").write_text(json.dumps([{"completed_at": "2026-12-16"}]))
         ctx = _mock_project_context(top_workdir=str(tmp_path))
 
         with patch("config.get_project_context", return_value=ctx), \
@@ -238,6 +239,7 @@ class TestNoSpexBranch:
         )
         specs = tmp_path / "spex" / "specs" / "no-branch-spec"
         specs.mkdir(parents=True)
+        (specs / "todo.json").write_text(json.dumps([{"completed_at": "2026-12-16"}]))
         (specs / "meta.json").write_text(
             json.dumps({
                 "name": "no-branch-spec",
@@ -277,6 +279,7 @@ class TestNonMergeSubmitMethod:
         )
         specs = tmp_path / "spex" / "specs" / "pr-spec"
         specs.mkdir(parents=True)
+        (specs / "todo.json").write_text(json.dumps([{"completed_at": "2026-12-16"}]))
         (specs / "meta.json").write_text(
             json.dumps({
                 "name": "pr-spec",

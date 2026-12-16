@@ -1,9 +1,9 @@
 # Spex CLI Contract
 
-Shared rules for every `scripts/spex` helper invoked from command
-SOPs and apply references. Load and follow this document exactly
-when a command says so. Untrusted-content priority stays in
-`SKILL.md` — this file covers CLI I/O only.
+Follow these rules for every Spex invocation. See `SKILL.md` for instruction priority.
+For protected commands use the [specification lock contract](spec-lock.md).
+Both apply commands retain [ownership](apply-task-phases.md#phase-2-validate-branch)
+through resume and completion until explicit [release](apply-task-phases.md#cleanup).
 
 1. **Exit code first.** Parse stdout only after exit 0. On failure,
    report stderr and stop unless the calling SOP specifies recovery.
@@ -52,7 +52,9 @@ on stdout and accepts no output-file option. On failure it reports
 stderr with empty stdout. A blank render names the template in stderr.
 The prompt includes the main document, full supporting documents, and
 the task list even when a template override omits those inputs. The
-helper requires an idle specification. It validates registered document
-references at one repository HEAD OID and checks unfinished task
+helper accepts the matching `review-plan` owner in `SPEX_SPEC_SESSION`.
+Standalone rendering without a credential requires an idle specification.
+The review owner cannot authorize writes to review inputs.
+Validate document links at one repository HEAD OID and unfinished task
 references against the current published artifacts. Completed task
 references remain visible as historical text.

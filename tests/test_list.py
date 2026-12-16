@@ -642,9 +642,11 @@ class TestBuildParser:
         with pytest.raises(SystemExit):
             self._parse(["--unknown"])
 
-    def test_help_exits(self):
+    def test_help_exits(self, capsys):
         with pytest.raises(SystemExit):
             self._parse(["-h"])
+        help_text = " ".join(capsys.readouterr().out.split())
+        assert "open todo transactions" in help_text.split("--must-undone-or-locked")[-1]
 
     def test_patterns_positional(self):
         args = self._parse(["foo", "bar"])
@@ -1348,7 +1350,7 @@ class TestDoneUndoneFilter:
     def test_must_undone_or_locked_retains_pending_local_specs(
         self, tmp_path, monkeypatch, capsys,
     ):
-        from spec_session import start_session
+        from spec_lock import acquire
 
         self._setup(tmp_path, monkeypatch)
         specs = tmp_path / "specs"
@@ -1364,7 +1366,7 @@ class TestDoneUndoneFilter:
         finalizing = specs / "finalizing"
         _setup_topic(finalizing, str(tmp_path / "project-a"))
         _make_todo(finalizing, [_task("1")])
-        start_session(finalizing, "apply", phase="finalizing")
+        acquire(finalizing, "apply-one-step")
         main(["--json", "--must-undone-or-locked"])
         result = json.loads(capsys.readouterr().out)
         expected = {"locked-topic", "undone-topic", "finalizing"}

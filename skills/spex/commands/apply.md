@@ -50,7 +50,7 @@ finalization. A STOP ends the entire invocation, including `--all`.
 - IF the `--all` flag was bound:
   - CMD: `$spex_skill_dir/scripts/spex list --json --must-undone-or-locked`
   - Parse stdout as JSON array `$specs` of objects (`spec_name`,
-    `spec_path`). An open todo transaction or apply session reaches
+    `spec_path`). An open todo transaction reaches
     Phase 2 recovery even when its task list is complete.
   - **Hard rule:** do **not** re-run `list` inside the `--all`
     loop — only iterate this Phase 1 `$specs` array. Branch base
@@ -61,8 +61,7 @@ finalization. A STOP ends the entire invocation, including `--all`.
     commits. Dependent specs must be applied and merged one at a time
   - For each entry in `$specs`: set `$spec_name` / `$spec_path` ->
     Phases 2–9. On a new invocation the same filter skips completed
-    specs without a lock or an apply session.
-    Use the standalone recovery from the prior diagnostic for that spec.
+    specs without a lock or open todo transaction.
   - After Phase 9 for one spec -> next `$specs` item at Phase 2.
     IF none remain -> **STOP**
 - ELSE:
@@ -88,12 +87,8 @@ finalization. A STOP ends the entire invocation, including `--all`.
 
       - IF hit (non-empty array) -> run the Todo status recovery gate in
         `references/apply-task-phases.md` using the returned spec path
-        for each hit. If the gate allows continuation and an apply session
-        exists, follow [Resume an interrupted apply](../references/apply-task-phases.md#resume-an-interrupted-apply).
-        For legacy specs without a session, report that the spec is
-        already complete and offer
-        `$spex_skill_dir/scripts/spex apply-helper post-action --name "$spec_name"`
-        to finish the tail -> **STOP**
+        for each hit under the Phase 2 lock. Verify already completed
+        specs via resume and cleanup. Never replay post-action.
       - IF still `[]` -> report no match -> **STOP**
     - ELSE (empty / missing `$spec_name`) → report no match /
       no undone work → **STOP**
@@ -120,9 +115,7 @@ $spex_skill_dir/scripts/spex prompt apply-one-task --json "$spec_name"
 
 - IF non-zero exit -> report stderr -> STOP
 - ELSE parse JSON stdout:
-  - IF `"all_done": true` -> report that todo is complete but finalization
-    is unknown. Follow the standalone recovery in
-    `references/apply-task-phases.md` and STOP the current invocation.
+  - IF `"all_done": true` -> verify via Phase 2 resume and cleanup.
   - ELSE -> Load and follow `references/apply-task-phases.md`
     Phase 3 exactly (bind `$task_prompt` / `$current_task_id` /
     `$resume_phase` / `$commit_title` / `$skip_commit`; shared
@@ -130,6 +123,7 @@ $spex_skill_dir/scripts/spex prompt apply-one-task --json "$spec_name"
 - IF `$resume_phase` is `implement` ->
   Load and follow `references/apply-subagent-handoff.md` exactly
   (launch Phases 4–5 sub-agent; main checklist before Phase 6/7)
+- IF `$resume_phase` is `commit` -> shared Phase 3 verification then Phase 5 only before review.
 - IF `$resume_phase` is `review` -> shared Phase 3 route -> Phase 6
   in main (no sub-agent)
 
@@ -140,7 +134,8 @@ $spex_skill_dir/scripts/spex prompt apply-one-task --json "$spec_name"
 
 ### Phase 5: Commit (record commit_title only)
 
-- Run only inside the Phases 4–5 sub-agent when Phase 4 routes here
+- Use the Phases 4–5 sub-agent when Phase 4 routes here.
+  For a verified commit resume, run Phase 5 in main.
 - Load and follow `references/apply-task-phases.md` Phase 5 exactly
 
 ### Phase 6: Review Loop
@@ -158,7 +153,7 @@ $spex_skill_dir/scripts/spex prompt apply-one-task --json "$spec_name"
 - If `$remaining` > 0, return to Phase 3. Use a fresh sub-agent
   for Phases 4–5 when `resume_phase` is `implement`.
 - If `$remaining` == 0 and Phase 7 confirmed finalization, go directly
-  to Phase 9 after [releasing apply ownership](../references/apply-task-phases.md#release-successful-apply-ownership).
+  to Phase 9 after [releasing apply ownership](../references/apply-task-phases.md#cleanup).
   Phase 7 already ran post-action.
 
 ### Phase 9: Summary
@@ -196,5 +191,5 @@ $spex_skill_dir/scripts/spex prompt apply-one-task --json "$spec_name"
   Phase 7
 - Phase 6 abnormal STOP -> end entire `/spex apply` per
   `apply-review-loop.md` (no 7/8/9 / next task / next `$specs`)
-- After a Git commit, follow Phase 5 persistence recovery on failure.
-- ON_FAIL Phase 7 todo transaction -> follow Phase 7 recovery and STOP
+- After a Git commit, follow Phase 2 resume on failure.
+- ON_FAIL Phase 7 completion -> follow Phase 7 recovery and STOP
