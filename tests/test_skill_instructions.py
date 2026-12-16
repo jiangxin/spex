@@ -1238,6 +1238,22 @@ class TestApplyStepReviewSop:
                     f"{path.name} must name step_review"
                 )
 
+    def test_readme_lock_recovery(self):
+        for path in (README_MD, README_ZH):
+            text = _read(path)
+            for item in (
+                ".spex.lock", "implemented_at", "pending_action", "retry_count",
+                "spex list --must-undone-or-locked",
+                'spex lock status "$spec_path"',
+                'spex lock takeover "$spec_path" --expected "$lock_id" --confirm-stopped',
+                'spex apply-helper resume "$spec_name"',
+                'spex apply-helper post-action --name "$spec_name"',
+                "--confirm-succeeded", "--retry",
+                'spex apply-helper abandon "$spec_name"',
+                'spex lock release "$spec_path"',
+            ):
+                assert item in text, (path.name, item)
+
     def test_readme_lists_step_review_true(self):
         for path in (README_MD, README_ZH):
             text = _read(path)

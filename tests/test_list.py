@@ -642,9 +642,11 @@ class TestBuildParser:
         with pytest.raises(SystemExit):
             self._parse(["--unknown"])
 
-    def test_help_exits(self):
+    def test_help_exits(self, capsys):
         with pytest.raises(SystemExit):
             self._parse(["-h"])
+        help_text = " ".join(capsys.readouterr().out.split())
+        assert "pending final hooks" in help_text.split("--must-undone-or-locked")[-1]
 
     def test_patterns_positional(self):
         args = self._parse(["foo", "bar"])
