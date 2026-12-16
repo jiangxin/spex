@@ -54,7 +54,7 @@ def _artifact_context(spec_dir, artifacts):
 
 def build_plan_review_context(spec_path, focus):
     """Resolve current review inputs without mutating the bundle."""
-    with guard_spec_command(spec_path, require_idle=True):
+    with guard_spec_command(spec_path, commands=("review-plan",)):
         lock = spec_path / TODO_LOCK
         if lock.exists() or lock.is_symlink():
             raise TemplateError(f"Unfinished todo transaction: {lock}")

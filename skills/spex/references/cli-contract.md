@@ -52,7 +52,9 @@ on stdout and accepts no output-file option. On failure it reports
 stderr with empty stdout. A blank render names the template in stderr.
 The prompt includes the main document, full supporting documents, and
 the task list even when a template override omits those inputs. The
-helper requires an idle specification. It validates registered document
-references at one repository HEAD OID and checks unfinished task
+helper accepts the matching `review-plan` owner in `SPEX_SPEC_SESSION`.
+Standalone rendering without a credential requires an idle specification.
+The review owner cannot authorize writes to review inputs.
+Validate document links at one repository HEAD OID and unfinished task
 references against the current published artifacts. Completed task
 references remain visible as historical text.

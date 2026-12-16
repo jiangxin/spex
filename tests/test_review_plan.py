@@ -35,6 +35,14 @@ def test_review_plan_requires_a_read_only_probe_and_manual_handoff():
     assert sop.count("scripts/spex list ") == 1
     assert "Run the lookup once. On `[]`, report no match and stop." in sop
     assert "resolve-spec-list.md#candidate-selection" in sop
+    acquire = 'lock acquire "$spec_path" --command review-plan'
+    release = 'lock release "$spec_path"'
+    assert sop.index("list --read-only") < sop.index(acquire) < sop.index("prompt review-plan")
+    assert sop.index("prompt review-plan") < sop.index("Prepare Findings") < sop.index(release)
+    assert sop.count('SPEX_SPEC_SESSION="$review_owner"') == 2
+    assert "without credentials or inherited ownership" in sop
+    assert "cancellation, render failure or any other early return" in sop
+    assert "confirm all delegated work has stopped" in sop
     assert 'prompt review-plan --stdin -- "$spec_path" <<\'EOF\'' in sop
     assert "cli-contract.md#read-only-plan-review-prompt" in sop
     contract = (SPEX_DIR / "references" / "cli-contract.md").read_text(encoding="utf-8")
@@ -128,11 +136,12 @@ def plan_prompt_project(tmp_path, monkeypatch):
         config.write_text(f'[spex]\nspex_root = "{root}"\n')
         configs.append(config)
 
-    def run(args, *, root=0, focus=""):
+    def run(args, *, root=0, focus="", debug=True):
         monkeypatch.setenv("SPEX_CONFIG_FILE", str(configs[root]))
         monkeypatch.setenv("SPEX_LOG_DIR", str(tmp_path / "trace"))
         return subprocess.run(
-            [*cli, *args], cwd=project, input=focus, capture_output=True, text=True,
+            [*(cli if debug else cli[:-1]), *args],
+            cwd=project, input=focus, capture_output=True, text=True,
         )
 
     def snapshot():
@@ -144,6 +153,57 @@ def plan_prompt_project(tmp_path, monkeypatch):
         }
 
     return roots, run, snapshot
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("failed_render", [False, True])
+def test_review_lock_spans_render_and_conclusion(
+    plan_prompt_project, tmp_path, monkeypatch, failed_render,
+):
+    (root, _), run, snapshot = plan_prompt_project
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.delenv(SESSION_ENV, raising=False)
+    spec = root / "specs" / "review-target"
+    if failed_render:
+        (root / "templates" / "review-plan.md").write_text(" ")
+
+    def git_status():
+        return subprocess.check_output(
+            ["git", "--no-optional-locks", "status", "--porcelain", "--branch"],
+            cwd=tmp_path / "project",
+        )
+
+    status = git_status()
+    before = snapshot()
+    acquire = ["lock", "acquire", str(spec), "--command", "review-plan"]
+    render = ["prompt", "review-plan", "--stdin", "--", str(spec)]
+    acquired = run(acquire)
+    assert acquired.returncode == 0, acquired.stderr
+    owner = json.loads(acquired.stdout)["owner"]
+    monkeypatch.setenv(SESSION_ENV, owner)
+    try:
+        result = run(render)
+        assert owner not in result.stdout + result.stderr
+        if failed_render:
+            assert result.returncode != 0 and not result.stdout
+        else:
+            assert result.returncode == 0, result.stderr
+            # The render process has exited. Hold the review open during contention.
+            write = run([
+                "todo-helper", "transaction", "start", "--todo-file", str(spec / "todo.json"),
+            ], debug=False)
+            assert write.returncode != 0 and "read-only" in write.stderr
+            with monkeypatch.context() as competitor:
+                competitor.delenv(SESSION_ENV)
+                for args in (acquire, render):
+                    denied = run(args)
+                    assert denied.returncode != 0 and "locked by review-plan" in denied.stderr
+                    assert owner not in denied.stdout + denied.stderr
+    finally:
+        released = run(["lock", "release", str(spec)])
+        assert released.returncode == 0 and json.loads(released.stdout)["released"]
+    assert git_status() == status
+    assert snapshot() == before
 
 
 @pytest.mark.slow
@@ -290,6 +350,8 @@ def test_review_plan_rejects_incomplete_publication_even_for_owner(
     update_session(spec, active["owner"], staged=True)
     monkeypatch.setenv(SESSION_ENV, active["owner"])
     before = snapshot()
+    denied = run(["lock", "acquire", str(spec), "--command", "review-plan"])
+    assert denied.returncode != 0 and not denied.stdout
     result = run(["prompt", "review-plan", str(spec)])
     assert result.returncode == 1 and result.stdout == ""
     assert str(spec / ".spex-session.json") in result.stderr

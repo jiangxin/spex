@@ -59,7 +59,7 @@ def _check_owner(spec_dir, owner, *, write, commands, require_idle):
         # Keep legacy state transitions separate from lock-authorized helpers.
         return {**lock, "kind": "lock"}
     record = read_session(spec_dir)
-    if record is not None and (require_idle or owner != record["owner"]):
+    if record is not None and (require_idle or commands is not None or owner != record["owner"]):
         diagnostic = (
             f"{spec_dir}: occupied by {record['kind']} session {record['owner']}. "
             f"Inspect {spec_dir / SESSION_FILE}."

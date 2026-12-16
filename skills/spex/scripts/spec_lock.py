@@ -12,7 +12,7 @@ from pathlib import Path
 
 from cli import ArgumentParser
 from common import atomic_json_text, get_spex_root, local_iso_timestamp, resolve_spec_dir
-from spec_session import SESSION_ENV, SessionError, _directory_lock
+from spec_session import SESSION_ENV, SessionError, _directory_lock, read_session
 
 LOCK_FILE = ".spex.lock"
 MAX_LOCK_BYTES = 1024
@@ -93,6 +93,8 @@ def acquire(spec_dir: Path, command: str):
         active = read_lock(spec_dir)
         if active:
             raise conflict(spec_dir, active)
+        if read_session(spec_dir) is not None:
+            raise SessionError(f"{spec_dir}: an existing session must finish first")
         return _publish(spec_dir, command, replace=False)
 
 
@@ -134,8 +136,7 @@ def release(spec_dir: Path, owner: str):
         return {"released": True}
 
 
-def main(argv=None):
-    """Manage ownership without initializing storage or tracing credentials."""
+def _build_parser():
     parser = ArgumentParser(prog="spex lock")
     actions = parser.add_subparsers(dest="action", required=True)
     for action in ("acquire", "status", "release", "takeover"):
@@ -147,6 +148,12 @@ def main(argv=None):
             sub.add_argument("--expected", required=True, help="Lock id returned by status")
             sub.add_argument("--confirm-stopped", action="store_true", required=True,
                              help="Confirm the previous agent and its children have stopped")
+    return parser
+
+
+def main(argv=None):
+    """Manage ownership without initializing storage or tracing credentials."""
+    parser = _build_parser()
     args = parser.parse_args(argv)
     try:
         directory = Path(args.spec)
