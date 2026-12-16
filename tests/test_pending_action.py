@@ -5,6 +5,7 @@ import os
 from types import SimpleNamespace
 from unittest.mock import Mock
 
+import apply_hooks
 import common
 import pending_action as actions
 import pytest
@@ -98,7 +99,9 @@ def test_final_completion_and_hook(spec, monkeypatch):
     args = SimpleNamespace(id=1, commit_title=None, acceptance_evidence_stdin=False)
     write = Mock(wraps=common.atomic_write_json)
     monkeypatch.setattr(actions, "atomic_write_json", write)
-    action = actions.queue_post_action(spec, args)
+    monkeypatch.setattr("apply_helper.has_apply_post_action", lambda spec: True)
+    assert actions.complete_step(spec, args) == 0
+    action = {"kind": "post-action", "started": False}
     write.assert_called_once()
     task, = common.load_todo(spec)
     assert task["completed_at"] and task["pending_action"] == action
@@ -110,6 +113,22 @@ def test_final_completion_and_hook(spec, monkeypatch):
     with pytest.raises(ValueError, match="retry"):
         actions.authorize_attempt(spec, 1, started)
     actions.resolve_action(spec, 1, started)
+    assert common.is_spec_completed(spec)
+
+
+def test_final_hook_with_already_completed_suffix(spec, monkeypatch):
+    suffix = dict(TASK, id=2, completed_at="2026-12-15T10:00:00+08:00", skip_commit="true")
+    common.atomic_write_json(spec / "todo.json", [dict(TASK, skip_commit="true"), suffix])
+    monkeypatch.setattr("apply_helper.has_apply_post_action", lambda spec: True)
+    run = Mock(side_effect=lambda spec, **kwargs: kwargs["before_execute"]())
+    monkeypatch.setattr("apply_helper._run_post_action", run)
+    args = SimpleNamespace(id=1, commit_title=None, acceptance_evidence_stdin=False)
+    assert actions.complete_step(spec, args) == 0
+    assert actions.inspect_action(spec) == (2, {"kind": "post-action", "started": False})
+    apply_hooks.recover_hook(spec, "post-action")
+    run.assert_called_once()
+    first, last = common.load_todo(spec)
+    assert first["completed_at"] and last == suffix
     assert common.is_spec_completed(spec)
 
 
@@ -138,3 +157,71 @@ def test_transaction_edit_and_publication_conflicts(spec):
     with pytest.raises(ValueError, match="transaction"):
         actions.authorize_attempt(spec, 1, action)
     assert path.read_bytes() == original
+
+
+@pytest.mark.parametrize("kind", ["pre-action", "post-action"])
+@pytest.mark.parametrize("retry", [False, True])
+def test_hook_interruption_and_takeover(spec, monkeypatch, kind, retry):
+    path = spec / "todo.json"
+    path.write_text(json.dumps([dict(TASK, skip_commit="true")]))
+    meta = common.SpecMeta(workdir=str(spec))
+    monkeypatch.setattr(apply_hooks, "load_meta", lambda spec: meta)
+    called = Mock(side_effect=[KeyboardInterrupt, None])
+
+    def run(*args, before_execute, **kwargs):
+        before_execute()
+        assert actions.inspect_action(spec) == (1, {"kind": kind, "started": True})
+        called()
+
+    if kind == "post-action":
+        monkeypatch.setattr("apply_helper.has_apply_post_action", lambda spec: True)
+        monkeypatch.setattr("apply_helper._run_post_action", run)
+        args = SimpleNamespace(id=1, commit_title=None, acceptance_evidence_stdin=False)
+        assert actions.complete_step(spec, args) == 0
+        with pytest.raises(ValueError, match="not started"):
+            apply_hooks.recover_hook(spec, kind, confirm_succeeded=True)
+        with pytest.raises(KeyboardInterrupt):
+            apply_hooks.recover_hook(spec, kind)
+    else:
+        monkeypatch.setattr("hooks.run_pre_action", run)
+        with pytest.raises(KeyboardInterrupt):
+            apply_hooks.pre_action(spec, meta, spec)
+
+    original = path.read_bytes()
+    lock = spec_lock.takeover(spec, spec_lock.status(spec)["id"], confirm_stopped=True)
+    monkeypatch.setenv(SESSION_ENV, lock["owner"])
+    with pytest.raises(ValueError, match="verify external"):
+        apply_hooks.recover_hook(spec, kind)
+    with pytest.raises(ValueError, match="abandon"):
+        apply_hooks.recover_hook(spec, kind, abandon=True)
+    with pytest.raises(ValueError, match="pending_action"):
+        apply_hooks.pre_action(spec, meta, spec)
+    assert path.read_bytes() == original
+    called.assert_called_once()
+    apply_hooks.recover_hook(spec, kind, retry=retry, confirm_succeeded=not retry)
+    assert called.call_count == 1 + retry
+    assert actions.inspect_action(spec) is None
+    assert common.is_spec_completed(spec) == (kind == "post-action")
+
+
+def test_empty_and_finished_hooks(spec, monkeypatch):
+    run = Mock()
+    monkeypatch.setattr("hooks.run_pre_action", run)
+    for tasks in ([], [dict(TASK, completed_at="done")]):
+        (spec / "todo.json").write_text(json.dumps(tasks))
+        apply_hooks.pre_action(spec, common.SpecMeta(), spec)
+        with pytest.raises(ValueError, match="no matching"):
+            apply_hooks.recover_hook(spec, "post-action")
+    run.assert_not_called()
+
+
+def test_unstarted_pre_hook_missing_then_restored(spec, monkeypatch):
+    action = actions.begin_action(spec, 1)
+    monkeypatch.setattr(apply_hooks, "load_meta", lambda spec: common.SpecMeta(workdir=str(spec)))
+    monkeypatch.setattr("hooks.run_pre_action", Mock(return_value=False))
+    with pytest.raises(ValueError, match="restore"):
+        apply_hooks.recover_hook(spec, "pre-action")
+    assert actions.inspect_action(spec) == (1, action)
+    monkeypatch.setattr("hooks.run_pre_action", lambda *a, **kw: kw["before_execute"]())
+    apply_hooks.recover_hook(spec, "pre-action")
+    assert actions.inspect_action(spec) is None

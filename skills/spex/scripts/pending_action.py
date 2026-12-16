@@ -87,17 +87,21 @@ def begin_action(spec_dir, step, *, git=None):
         return action
 
 
-def queue_post_action(spec_dir, args):
-    """Complete the final task and reserve the hook without an intervening write."""
+def complete_step(spec_dir, args):
+    """Complete one task and reserve any final hook without an intervening write."""
+    from apply_helper import has_apply_post_action
+
     with _tasks(spec_dir) as tasks:
         task = first_unfinished(tasks)
-        if not task or task is not tasks[-1] or task["id"] != args.id:
-            raise ValueError("expected the final unfinished task")
+        if not task or task["id"] != args.id:
+            raise ValueError("expected the first unfinished task")
         if args.commit_title is not None and args.commit_title != task["commit_title"]:
             raise ValueError("cannot replace the commit title at completion")
         prepare_completion(spec_dir / "todo.json", tasks, task, args, allow_implemented=True)
-        task["pending_action"] = {"kind": "post-action", "started": False}
-        return task["pending_action"]
+        remaining = sum(not item["completed_at"] for item in tasks)
+        if not remaining and has_apply_post_action(spec_dir):
+            tasks[-1]["pending_action"] = {"kind": "post-action", "started": False}
+        return remaining
 
 
 def _match(tasks, step, expected):
