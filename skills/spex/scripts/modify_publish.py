@@ -236,6 +236,13 @@ def rollback(spec_dir, active, *, restore_branch):
     """Restore the frozen baseline before releasing its publication guard."""
     phase = active["phase"]
     owner = active["owner"]
+    if phase == "selected":
+        from modify_stage import read_stage
+
+        if read_stage(spec_dir) is not None:
+            raise ValueError(f"{spec_dir}: another pending modify candidate")
+        finish_session(spec_dir, owner)
+        return
     stage = stage_root(spec_dir, active)
     before = active.get("baseline_files")
     after = active.get("publish_files")
@@ -268,7 +275,7 @@ def rollback(spec_dir, active, *, restore_branch):
             if directory.is_dir() and not any(directory.iterdir()):
                 directory.rmdir()
     elif phase not in (
-        "selected", "stage-copy", "stage-ready", "stage-request-running",
+        "stage-copy", "stage-ready", "stage-request-running",
         "stage-request-saving", "editing", "rolled-back",
     ):
         raise ValueError(f"{spec_dir}: cannot roll back during phase {phase}; use resume-modify")

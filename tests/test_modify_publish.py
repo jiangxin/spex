@@ -11,7 +11,7 @@ import todo_helper
 from common import SpecMeta
 from config import ProjectContext
 from modify_publish import prepare_publication
-from modify_stage import bundle_files, fingerprint, materialize
+from modify_stage import begin_stage, bundle_files, fingerprint, materialize
 from spec_artifacts import DEFAULT_MAIN, DESIGN_FORMAT, ArtifactError
 from spec_session import SESSION_ENV, read_session, start_session, update_session
 
@@ -29,6 +29,7 @@ def draft(tmp_path):
 
     def stage():
         active = start_session(live, "modify", phase="editing")
+        active = update_session(live, active["owner"], stage_id=begin_stage(live)["stage_id"])
         candidate, files = materialize(live, active)
         active.update(staged=True, baseline_files=files, pre_action="not_needed")
         return candidate, active

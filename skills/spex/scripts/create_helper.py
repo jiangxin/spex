@@ -147,30 +147,47 @@ def _do_modify_session(args):
 
 
 def _prepare_staged_modify(spec_dir, active, request):
-    from modify_stage import materialize, read_staged_meta, verify_baseline
+    from modify_stage import (
+        begin_stage,
+        materialize,
+        read_staged_meta,
+        update_stage,
+        verify_editing,
+    )
 
     phase = active.get("phase")
-    owner = active["owner"]
     if phase == "selected":
-        active = update_session(spec_dir, owner, phase="stage-copy", staged=True)
+        active = update_session(
+            spec_dir, active["owner"], phase="stage-copy", staged=True,
+            stage_id=begin_stage(spec_dir)["stage_id"],
+        )
         phase = "stage-copy"
     if not active.get("staged") or phase not in (
         "stage-copy", "stage-ready", "stage-request-saving", "editing",
     ):
         raise ValueError(f"{spec_dir}: cannot prepare staged modify in phase {phase}")
+    digest = _request_digest(request) if request is not None else None
     if phase == "stage-copy":
-        _, files = materialize(spec_dir, active)
-        active = update_session(spec_dir, owner, phase="stage-ready", baseline_files=files)
+        _, files = materialize(spec_dir, {**active, "request_digest": digest})
+        active = update_stage(
+            spec_dir, active, phase="stage-ready", baseline_files=files, request_digest=digest,
+        )
         phase = "stage-ready"
-    baseline, candidate = verify_baseline(spec_dir, active)
+    if phase == "stage-ready" and active.get("request_digest", "") != digest:
+        raise ValueError("retry with the original staged request")
+    baseline, candidate = verify_editing(spec_dir, active)
     meta = read_staged_meta(candidate)
     if phase == "stage-ready":
         if request is None:
-            update_session(spec_dir, owner, phase="editing", pre_action="not_needed")
+            update_stage(spec_dir, active, phase="editing", pre_action="not_needed")
         else:
             active = _run_staged_pre_action(spec_dir, active, meta, request)
             phase = "stage-request-saving"
             meta = read_staged_meta(candidate)
+    if phase in ("stage-request-saving", "editing") and active.get("pre_action") not in (
+        "succeeded", "not_needed",
+    ):
+        raise ValueError("unverified modify pre-action")
     if phase == "stage-request-saving":
         from meta_helper import write_modify_request
 
@@ -181,10 +198,13 @@ def _prepare_staged_modify(spec_dir, active, request):
             write_modify_request(meta, request, candidate)
         elif not isinstance(recorded, dict) or recorded.get("text") != request:
             raise ValueError(f"{candidate / META_FILE}: request differs from staged preparation")
-        update_session(spec_dir, owner, phase="editing")
-    elif request:
+        update_stage(spec_dir, active, phase="editing")
+    elif phase == "editing" and (request is not None or active.get("request_digest") is not None):
         recorded = _staged_request(baseline, meta)
-        if not isinstance(recorded, dict) or recorded.get("text") != request:
+        original = recorded.get("text") if isinstance(recorded, dict) else None
+        if (not isinstance(original, str)
+                or _request_digest(original) != active.get("request_digest")
+                or request is not None and original != request):
             raise ValueError(f"{candidate / META_FILE}: request differs from staged preparation")
     main = manifest_entries(meta.artifacts)[0]
     print(json.dumps({"staging_path": str(candidate), "main_path": main.path}))
@@ -207,14 +227,14 @@ def _staged_request(baseline, meta):
 
 def _run_staged_pre_action(spec_dir, active, meta, request):
     from meta_helper import run_metadata_pre_action
+    from modify_stage import update_stage
 
-    owner = active["owner"]
     started = False
 
     def before_execute():
-        nonlocal started
-        update_session(
-            spec_dir, owner, phase="stage-request-running", pre_action="started",
+        nonlocal started, active
+        active = update_stage(
+            spec_dir, active, phase="stage-request-running", pre_action="started",
             request_digest=_request_digest(request),
         )
         started = True
@@ -223,10 +243,10 @@ def _run_staged_pre_action(spec_dir, active, meta, request):
         ran = run_metadata_pre_action(spec_dir, meta, "modify", before_execute=before_execute)
     except (Exception, SystemExit):
         if started:
-            update_session(spec_dir, owner, pre_action="failed")
+            update_stage(spec_dir, active, pre_action="failed")
         raise
-    return update_session(
-        spec_dir, owner, phase="stage-request-saving",
+    return update_stage(
+        spec_dir, active, phase="stage-request-saving",
         pre_action="succeeded" if ran else "not_needed", request_digest=_request_digest(request),
     )
 
@@ -1214,9 +1234,8 @@ def sync_staged_branch_description(spec_dir, state, *, restore=False):
 
 def _resume_modify(spec_dir, args, active):
     phase = active["phase"]
-    owner = active["owner"]
     if phase == "stage-request-running":
-        from modify_stage import verify_baseline
+        from modify_stage import update_stage, verify_editing
 
         if active.get("pre_action") not in ("started", "failed"):
             raise ValueError("invalid pre-action state for interrupted request")
@@ -1228,9 +1247,9 @@ def _resume_modify(spec_dir, args, active):
         request = sys.stdin.read() if args.stdin_flag else None
         if request is None or _request_digest(request) != active.get("request_digest"):
             raise ValueError("supply the original request using --stdin")
-        verify_baseline(spec_dir, active)
-        active = update_session(
-            spec_dir, owner, phase="stage-request-saving", pre_action="succeeded",
+        verify_editing(spec_dir, active)
+        active = update_stage(
+            spec_dir, active, phase="stage-request-saving", pre_action="succeeded",
         )
         _prepare_staged_modify(spec_dir, active, request)
     elif phase in ("selected", "stage-copy", "stage-ready", "stage-request-saving", "editing"):

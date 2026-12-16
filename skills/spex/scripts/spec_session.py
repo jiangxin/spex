@@ -225,7 +225,7 @@ def start_session(
         if active:
             raise SessionError(f"{spec_dir}: {active['kind']} session is already active")
         record = {
-            "kind": kind, "owner": secrets.token_hex(16), "session_id": secrets.token_hex(16),
+            "kind": kind, "owner": secrets.token_hex(16),
         }
         if phase is not None:
             record["phase"] = phase
@@ -252,7 +252,7 @@ def finish_session(spec_dir: Path, owner: str) -> None:
 
 
 def rotate_owner(spec_dir: Path, owner: str, owner_pid: int | None) -> dict:
-    """Replace the private owner while preserving the public session identifier."""
+    """Replace the private owner while preserving ongoing work."""
     with guard_spec(spec_dir, write=True, owner=owner) as active:
         record = {**active, "owner": secrets.token_hex(16)}
         record.pop("owner_pid", None)

@@ -12,6 +12,7 @@ import meta_helper
 import modify_session
 import modify_stage
 import pytest
+import spec_lock
 import todo_helper
 from published_revision import fingerprint, install
 from spec_session import SESSION_ENV, guard_spec, read_session
@@ -332,6 +333,59 @@ def _meta(spec_dir):
     return json.loads((spec_dir / "meta.json").read_text())
 
 
+@pytest.mark.parametrize("problem", [
+    None, "multiple", "live-backup", "candidate-backup", "drift", "pending", "request",
+])
+def test_modify_candidate_after_lock_takeover(spec_dir, monkeypatch, capsys, problem):
+    calls = []
+
+    def pre_action(*args, before_execute, **kwargs):
+        before_execute()
+        assert modify_stage.read_stage(spec_dir)["pre_action"] == "started"
+        calls.append("executed")
+        return True
+
+    monkeypatch.setattr(hooks, "run_pre_action", pre_action)
+    original = spec_lock.acquire(spec_dir, "modify")
+    with guard_spec(spec_dir, write=True, owner=original["owner"], commands={"modify"}):
+        create_helper._prepare_staged_modify(spec_dir, modify_stage.begin_stage(spec_dir), "Revise")
+    candidate = Path(json.loads(capsys.readouterr().out)["staging_path"])
+    (candidate / "spec.md").write_text("# Edited")
+    record = candidate.parent / modify_stage.STAGE_RECORD
+    evidence = record.read_bytes()
+    assert original["owner"].encode() not in evidence
+    if problem == "multiple":
+        shutil.copytree(candidate.parent, spec_dir / (".modify-" + "a" * 32))
+    elif problem == "live-backup":
+        (spec_dir / "todo.json.lock").touch()
+    elif problem == "candidate-backup":
+        (candidate / "todo.json.lock").touch()
+    elif problem == "drift":
+        (spec_dir / "spec.md").write_text("# External edit")
+    elif problem == "pending":
+        (spec_dir / "modify-pending.json").touch()
+    elif problem == "request":
+        meta = _meta(candidate)
+        meta["prompts"][-1]["text"] = "Replacement"
+        (candidate / "meta.json").write_text(json.dumps(meta))
+    new = spec_lock.takeover(spec_dir, original["id"], confirm_stopped=True)
+    with guard_spec(spec_dir, write=True, owner=new["owner"], commands={"modify"}):
+        def resume():
+            active = modify_stage.read_stage(spec_dir)
+            create_helper._prepare_staged_modify(spec_dir, active, None)
+
+        if problem:
+            with pytest.raises(ValueError, match="multiple|unfinished|changed|request differs"):
+                resume()
+        else:
+            resume()
+            assert Path(json.loads(capsys.readouterr().out)["staging_path"]) == candidate
+            assert len(_meta(candidate)["prompts"]) == 1
+    assert calls == ["executed"]
+    assert record.read_bytes() == evidence
+    assert (candidate / "spec.md").read_text() == "# Edited"
+
+
 @pytest.fixture
 def owned_modify(spec_dir, monkeypatch, capsys):
     monkeypatch.setattr(create_helper, "resolve_spec_dir", lambda *_args, **_kwargs: spec_dir)
@@ -589,6 +643,48 @@ def test_resume_interrupted_pre_action_verifies_outcome_and_request(
     assert recovered["phase"] == "editing"
     assert _meta(candidate)["prompts"][0]["text"] == "Original request"
     assert attempts == [True]
+
+
+@pytest.mark.parametrize("phase", ["stage-copy", "stage-ready"])
+@pytest.mark.parametrize("request_text", ["Revise", None])
+def test_takeover_before_pre_action(spec_dir, monkeypatch, phase, request_text):
+    calls = []
+
+    def pre_action(*args, before_execute, **kwargs):
+        before_execute()
+        calls.append("executed")
+        return True
+
+    monkeypatch.setattr(hooks, "run_pre_action", pre_action)
+    original = spec_lock.acquire(spec_dir, "modify")
+    with guard_spec(spec_dir, write=True, owner=original["owner"], commands={"modify"}):
+        active = modify_stage.begin_stage(spec_dir)
+        operation = "_assemble_stage" if phase == "stage-copy" else "update_stage"
+        install = getattr(modify_stage, operation)
+
+        def interrupt(*args, **kwargs):
+            install(*args, **kwargs)
+            raise KeyboardInterrupt
+
+        with monkeypatch.context() as patch:
+            patch.setattr(modify_stage, operation, interrupt)
+            with pytest.raises(KeyboardInterrupt):
+                create_helper._prepare_staged_modify(spec_dir, active, request_text)
+
+    new = spec_lock.takeover(spec_dir, original["id"], confirm_stopped=True)
+    with guard_spec(spec_dir, write=True, owner=new["owner"], commands={"modify"}):
+        active = modify_stage.read_stage(spec_dir)
+        assert active["phase"] == phase
+        for wrong in ([None, "Changed"] if request_text else ["Added"]):
+            with pytest.raises(ValueError, match="original staged request"):
+                create_helper._prepare_staged_modify(spec_dir, active, wrong)
+            assert modify_stage.read_stage(spec_dir) == active
+            assert not calls
+        create_helper._prepare_staged_modify(spec_dir, active, request_text)
+        editing = modify_stage.read_stage(spec_dir)
+        assert editing["phase"] == "editing"
+        create_helper._prepare_staged_modify(spec_dir, editing, None)
+        assert calls == (["executed"] if request_text else [])
 
 
 def test_stage_prepare_reuses_verified_interrupted_copy(spec_dir, owned_modify, monkeypatch):
