@@ -962,7 +962,7 @@ def _build_spec_metadata(
                 metadata["artifact_recovery"] = (
                     "Read each omitted source before acting. Use the exact reference with "
                     f"`spex prompt task-source {name} --ref '<reference>'` "
-                    "under the current apply session."
+                    "under the current apply lock."
                 )
                 if context.binary:
                     metadata["artifact_recovery"] += (

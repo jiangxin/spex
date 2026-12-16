@@ -1,4 +1,4 @@
-"""Ensure standalone commands cannot overwrite another specification session."""
+"""Ensure standalone commands cannot overwrite a locked specification."""
 
 import json
 import shlex
@@ -17,7 +17,7 @@ import review_helper
 import spec_lock
 import spec_session
 import todo_helper
-from spec_session import SESSION_ENV, SessionError, guard_spec, start_session
+from spec_session import SESSION_ENV, SessionError, guard_spec
 
 
 @pytest.fixture
@@ -45,9 +45,9 @@ def bundle(tmp_path, monkeypatch):
     (create_helper.main, ["finalize", "example"]),
 ])
 def test_active_apply_blocks_standalone_mutations(bundle, command, argv):
-    owner = start_session(bundle, "apply")["owner"]
+    spec_lock.acquire(bundle, "apply")
     before = {path: path.read_bytes() for path in bundle.iterdir()}
-    with pytest.raises(SystemExit, match=f"occupied by apply session {owner}"):
+    with pytest.raises(SystemExit, match="locked by apply"):
         command(argv)
     assert {path: path.read_bytes() for path in bundle.iterdir()} == before
 
@@ -181,13 +181,11 @@ def test_admitted_hook_reader_protects_full_read_scope(bundle, monkeypatch):
 
 
 def test_archive_force_leaves_owned_or_uncommitted_specs_untouched(bundle, caplog):
-    from spec_session import finish_session
-
-    owner = start_session(bundle, "apply")["owner"]
+    owner = spec_lock.acquire(bundle, "apply")["owner"]
     archives = bundle.parents[1] / "archives"
     assert archive.archive_single_spec(bundle.name, bundle.parent, archives, force=True) is None
-    assert "occupied by apply session" in caplog.text
-    finish_session(bundle, owner)
+    assert "locked by apply" in caplog.text
+    spec_lock.release(bundle, owner)
     assert archive.archive_single_spec(bundle.name, bundle.parent, archives, force=True) is None
     assert "open todo transaction" in caplog.text
     assert bundle.is_dir()

@@ -17,7 +17,7 @@ from export_sources import (
 )
 from spec_artifacts import ArtifactError
 from spec_lock import acquire
-from spec_session import SessionError, start_session
+from spec_session import SessionError
 
 
 @pytest.fixture
@@ -231,10 +231,10 @@ def test_loads_native_candidate_without_changes(tmp_path, export_metadata):
     with open_native_candidate(tmp_path) as meta:
         assert meta.name == "Legacy"
     assert (tmp_path / "meta.json").read_bytes() == original
-    start_session(tmp_path, "modify")
-    with pytest.raises(SessionError, match="occupied"):
+    acquire(tmp_path, "modify")
+    with pytest.raises(SessionError, match="locked by modify"):
         with open_native_candidate(tmp_path):
-            pytest.fail("Session was not enforced")
+            pytest.fail("Lock was not enforced")
 
 
 @pytest.mark.parametrize("name", [

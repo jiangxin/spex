@@ -1,51 +1,23 @@
-"""Serialize access to a specification directory and persist its session owner."""
+"""Serialize access to a specification directory and verify lock ownership."""
 
 from __future__ import annotations
 
 import fcntl
 import json
 import os
-import secrets
 import stat
 import tempfile
 from contextlib import contextmanager
 from contextvars import ContextVar
 from pathlib import Path
 
-from common import atomic_write_json
-from spec_artifacts import SESSION_FILE
-
 SESSION_ENV = "SPEX_SPEC_SESSION"
 _HOOK_LOCKS_ENV = "SPEX_HOOK_READ_LOCKS"
 _HELD = ContextVar("spex_held_spec_guards", default={})
-_KINDS = ("apply", "modify")
 
 
 class SessionError(ValueError):
-    """A specification session prevents the requested operation."""
-
-
-def read_session(spec_dir: Path) -> dict | None:
-    """Inspect a single atomic session record without acquiring ownership."""
-    path = spec_dir / SESSION_FILE
-    try:
-        descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-        try:
-            if not stat.S_ISREG(os.fstat(descriptor).st_mode):
-                raise ValueError("expected a regular file")
-            with os.fdopen(descriptor, encoding="utf-8", closefd=False) as handle:
-                record = json.load(handle)
-        finally:
-            os.close(descriptor)
-    except FileNotFoundError:
-        return None
-    except (OSError, ValueError) as exc:
-        raise SessionError(f"{path}: cannot read specification session: {exc}") from exc
-    if not isinstance(record, dict) or record.get("kind") not in _KINDS or (
-        not isinstance(record.get("owner"), str) or not record["owner"]
-    ):
-        raise SessionError(f"{path}: invalid specification session record")
-    return record
+    """A specification guard prevents the requested operation."""
 
 
 def require_settled(spec_dir, *, editing_allowed=False):
@@ -88,22 +60,9 @@ def _check_owner(spec_dir, owner, *, write, commands, require_idle):
         from modify_stage import guard_no_stage
 
         guard_no_stage(spec_dir)
-    record = read_session(spec_dir)
-    if record is not None and (require_idle or commands is not None or owner != record["owner"]):
-        diagnostic = (
-            f"{spec_dir}: occupied by {record['kind']} session {record['owner']}. "
-            f"Inspect {spec_dir / SESSION_FILE}."
-        )
-        if record["kind"] == "apply":
-            diagnostic += " Use apply-helper resume to recover execution."
-        elif record.get("staged") or record.get("phase") == "selected":
-            diagnostic += (
-                " Use create-helper resume-modify or rollback-modify with the recorded owner."
-            )
-        raise SessionError(diagnostic)
-    if record is None and owner is not None:
+    if owner is not None:
         raise SessionError(f"{spec_dir}: specification ownership is no longer active")
-    return record
+    return None
 
 
 @contextmanager
@@ -234,7 +193,7 @@ def guard_spec_command(
     spec_dir: Path, *, write: bool = False, require_idle=False,
     commands=None,
 ):
-    """Use the session guard with a CLI diagnostic on ownership failures."""
+    """Use the specification guard with a CLI diagnostic on ownership failures."""
     try:
         with guard_spec(
             spec_dir, write=write, require_idle=require_idle,
@@ -243,50 +202,3 @@ def guard_spec_command(
             yield active
     except SessionError as exc:
         raise SystemExit(str(exc)) from exc
-
-
-def start_session(
-    spec_dir: Path, kind: str, *, phase: str | None = None, owner_pid: int | None = None,
-) -> dict:
-    """Record ownership across successive commands."""
-    if kind not in _KINDS:
-        raise SessionError(f"{spec_dir}: unknown specification session kind {kind!r}")
-    with guard_spec(spec_dir, write=True) as active:
-        if active:
-            raise SessionError(f"{spec_dir}: {active['kind']} session is already active")
-        record = {
-            "kind": kind, "owner": secrets.token_hex(16),
-        }
-        if phase is not None:
-            record["phase"] = phase
-        if owner_pid is not None:
-            record["owner_pid"] = owner_pid
-        atomic_write_json(spec_dir / SESSION_FILE, record)
-        return record
-
-
-def update_session(spec_dir: Path, owner: str, **changes) -> dict:
-    """Update durable phase data while preserving ownership."""
-    if "kind" in changes:
-        raise SessionError(f"{spec_dir}: cannot change the session kind")
-    with guard_spec(spec_dir, write=True, owner=owner) as active:
-        record = {**active, **changes}
-        atomic_write_json(spec_dir / SESSION_FILE, record)
-        return record
-
-
-def finish_session(spec_dir: Path, owner: str) -> None:
-    """Clear the durable session after its owner finishes."""
-    with guard_spec(spec_dir, write=True, owner=owner):
-        (spec_dir / SESSION_FILE).unlink()
-
-
-def rotate_owner(spec_dir: Path, owner: str, owner_pid: int | None) -> dict:
-    """Replace the private owner while preserving ongoing work."""
-    with guard_spec(spec_dir, write=True, owner=owner) as active:
-        record = {**active, "owner": secrets.token_hex(16)}
-        record.pop("owner_pid", None)
-        if owner_pid is not None:
-            record["owner_pid"] = owner_pid
-        atomic_write_json(spec_dir / SESSION_FILE, record)
-        return record

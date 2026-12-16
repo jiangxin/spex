@@ -1,6 +1,8 @@
 """Tests for read-only plan review and spec discovery."""
 
 import json
+import multiprocessing
+import os
 import shutil
 import subprocess
 import sys
@@ -9,7 +11,8 @@ from pathlib import Path
 
 import pytest
 from spec_artifacts import DEFAULT_MAIN
-from spec_session import SESSION_ENV, start_session, update_session
+from spec_lock import COMMANDS, acquire, release, status
+from spec_session import SESSION_ENV, guard_spec
 
 SPEX_DIR = Path(__file__).resolve().parents[1] / "skills" / "spex"
 
@@ -153,6 +156,106 @@ def plan_prompt_project(tmp_path, monkeypatch):
         }
 
     return roots, run, snapshot
+
+
+def _hold_spec(spec, command, barrier):
+    owner = acquire(spec, command)["owner"]
+    os.environ[SESSION_ENV] = owner
+    try:
+        if command == "review-plan":
+            subprocess.run(
+                [sys.executable, str(SPEX_DIR / "scripts/spex"),
+                 "prompt", "review-plan", str(spec)],
+                cwd=spec.parents[2] / "project", capture_output=True, check=True,
+            )
+        else:
+            with guard_spec(spec, write=True, commands=(command,)):
+                assert json.loads((spec / "todo.json").read_text())
+        # Wait between helper calls, with no directory descriptor held.
+        barrier.wait(timeout=15)
+        barrier.wait(timeout=15)
+    finally:
+        release(spec, owner)
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("holder", COMMANDS)
+@pytest.mark.parametrize("contender", COMMANDS)
+def test_command_exclusion(plan_prompt_project, tmp_path, monkeypatch, holder, contender):
+    (root, second), run, snapshot = plan_prompt_project
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("SPEX_CONFIG_FILE", str(tmp_path / "caller.toml"))
+    monkeypatch.delenv(SESSION_ENV, raising=False)
+    spec = root / "specs/review-target"
+    other = second / "specs/review-target"
+    alias = tmp_path / "alias"
+    alias.symlink_to(spec.parent, target_is_directory=True)
+    ctx = multiprocessing.get_context("spawn")
+    barrier = ctx.Barrier(2)
+    process = ctx.Process(target=_hold_spec, args=(spec, holder, barrier))
+    args = ["lock", "acquire", str(alias / spec.name), "--command", contender]
+    process.start()
+    barrier.wait(timeout=15)
+    try:
+        before = snapshot()
+        denied = run(args)
+        assert denied.returncode != 0 and not denied.stdout
+        assert f"locked by {holder}" in denied.stderr
+        assert snapshot() == before
+        parallel = run(["lock", "acquire", str(other), "--command", contender])
+        assert parallel.returncode == 0, parallel.stderr
+        release(other, json.loads(parallel.stdout)["owner"])
+    finally:
+        barrier.wait(timeout=15)
+        process.join(15)
+    assert process.exitcode == 0
+    assert not status(spec)["locked"]
+    retry = run(args)
+    assert retry.returncode == 0, retry.stderr
+    release(spec, json.loads(retry.stdout)["owner"])
+
+
+@pytest.mark.slow
+def test_apply_all_releases_each_spec_on_early_exit(plan_prompt_project, tmp_path, monkeypatch):
+    (root, _), run, _ = plan_prompt_project
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.delenv(SESSION_ENV, raising=False)
+    specs = root / "specs"
+    names = {"empty", "cancel", "failed"}
+    for name in names:
+        spec = specs / name
+        shutil.copytree(specs / "review-target", spec)
+        task = {"id": 1, "name": "Task", "completed_at": "", "commit_title": "", "details": ""}
+        (spec / "todo.json").write_text(json.dumps([task]))
+    selected = run(["list", "--json", "--must-undone-or-locked"])
+    assert selected.returncode == 0, selected.stderr
+    entries = json.loads(selected.stdout)
+    assert {entry["spec_name"] for entry in entries} == names
+    # The list is only a snapshot. Recheck progress under each new lock.
+    (specs / "empty/todo.json").write_text("[]")
+    (specs / "failed/todo.json").write_text('[{"id": 1}]')
+    for entry in entries:
+        assert not any(status(specs / name)["locked"] for name in names)
+        path, name = entry["spec_path"], entry["spec_name"]
+        lock = run(["lock", "acquire", path, "--command", "apply"])
+        assert lock.returncode == 0, lock.stderr
+        with monkeypatch.context() as owned:
+            owned.setenv(SESSION_ENV, json.loads(lock.stdout)["owner"])
+            try:
+                action = "abandon" if name == "cancel" else "resume"
+                result = run(["apply-helper", action, name])
+                if name != "failed":
+                    assert result.returncode == 0, result.stderr
+                if name == "failed":
+                    assert result.returncode != 0 and "missing required field" in result.stderr
+                elif name == "empty":
+                    assert json.loads(result.stdout)["all_done"]
+                else:
+                    assert json.loads(result.stdout)["resume_phase"] == "precheck"
+            finally:
+                released = run(["lock", "release", path])
+                assert released.returncode == 0 and json.loads(released.stdout)["released"]
+    assert not any(status(specs / name)["locked"] for name in names)
 
 
 @pytest.mark.slow
@@ -341,21 +444,20 @@ def test_review_plan_resolves_main_nested_links_and_full_conflicting_design(plan
 
 
 @pytest.mark.slow
-def test_review_plan_rejects_incomplete_publication_even_for_owner(
+def test_review_plan_rejects_modify_owner(
     plan_prompt_project, monkeypatch,
 ):
     (_, other), run, snapshot = plan_prompt_project
     spec = other / "specs" / "review-target"
-    active = start_session(spec, "modify", phase="publishing")
-    update_session(spec, active["owner"], staged=True)
-    monkeypatch.setenv(SESSION_ENV, active["owner"])
+    acquired = run(["lock", "acquire", str(spec), "--command", "modify"])
+    assert acquired.returncode == 0, acquired.stderr
+    monkeypatch.setenv(SESSION_ENV, json.loads(acquired.stdout)["owner"])
     before = snapshot()
     denied = run(["lock", "acquire", str(spec), "--command", "review-plan"])
     assert denied.returncode != 0 and not denied.stdout
     result = run(["prompt", "review-plan", str(spec)])
     assert result.returncode == 1 and result.stdout == ""
-    assert str(spec / ".spex-session.json") in result.stderr
-    assert "resume-modify" in result.stderr and "rollback-modify" in result.stderr
+    assert "modify lock cannot authorize" in result.stderr
     assert snapshot() == before
 
 

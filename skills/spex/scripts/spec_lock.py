@@ -12,7 +12,7 @@ from pathlib import Path
 
 from cli import ArgumentParser
 from common import atomic_json_text, get_spex_root, local_iso_timestamp, resolve_spec_dir
-from spec_session import SESSION_ENV, SessionError, _directory_lock, read_session
+from spec_session import SESSION_ENV, SessionError, _directory_lock
 
 LOCK_FILE = ".spex.lock"
 MAX_LOCK_BYTES = 1024
@@ -93,8 +93,6 @@ def acquire(spec_dir: Path, command: str):
         active = read_lock(spec_dir)
         if active:
             raise conflict(spec_dir, active)
-        if read_session(spec_dir) is not None:
-            raise SessionError(f"{spec_dir}: an existing session must finish first")
         if command != "modify":
             from modify_stage import guard_no_stage
 

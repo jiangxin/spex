@@ -1,6 +1,7 @@
 # Spex CLI Contract
 
 Follow these rules for every Spex invocation. See `SKILL.md` for instruction priority.
+For protected commands use the [specification lock contract](spec-lock.md).
 Both apply commands retain [ownership](apply-task-phases.md#phase-2-validate-branch)
 through resume and completion until explicit [release](apply-task-phases.md#cleanup).
 

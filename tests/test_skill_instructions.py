@@ -1893,6 +1893,25 @@ class TestCliContractReference:
         _index(_read(APPLY_TASK_PHASES), needle)
         _index(_read(APPLY_REVIEW_LOOP), needle)
 
+    def test_shared_spec_lock_contract(self):
+        from spec_lock import COMMANDS
+
+        _index(_skill_body(), "references/spec-lock.md")
+        _index(_read(self.CLI_CONTRACT), "(spec-lock.md)")
+        contract = _read(self.CLI_CONTRACT.with_name("spec-lock.md"))
+        for command in COMMANDS:
+            _index(contract, f"`{command}`")
+        for action in ("acquire", "status", "takeover", "release"):
+            _index(contract, f'spex lock {action} "$spec_path"')
+        _index(contract, "SPEX_SPEC_SESSION")
+        _index(contract, "cancellation, failure and no work")
+        _index(contract, "released=true")
+        assert _index(contract, "operator confirms") < _index(
+            contract, '--expected "$lock_id" --confirm-stopped'
+        )
+        cleanup = _read(APPLY_TASK_PHASES).split("### Cleanup", 1)[1]
+        assert _index(cleanup, "lock release") < _index(cleanup, "next spec in `--all`")
+
     def test_modify_phase9_uses_json_spex_result_fence(self):
         phase9 = _h3_section(_read(MODIFY_MD), "Phase 9: Output")
         _index(phase9, "plan-command-common.md")
