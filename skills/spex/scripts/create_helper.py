@@ -1260,11 +1260,17 @@ def _resume_modify(spec_dir, args, active):
             _prepare_staged_modify(spec_dir, active, request)
         else:
             print(json.dumps({"phase": phase}))
-    elif phase in ("publishing", "publish-hook", "publish-commit", "published"):
+    elif phase in ("publishing", "publish-hook", "publish-commit", "published", "retired"):
         if args.stdin_flag:
             raise ValueError(f"unexpected request input during {phase}")
         if args.confirm_hook_succeeded:
-            raise ValueError(f"no pre-action to confirm during {phase}")
+            if phase != "publish-hook" or active.get("post_action") != "started":
+                raise ValueError(f"no post-action to confirm during {phase}")
+            from modify_stage import update_stage
+
+            active = update_stage(
+                spec_dir, active, phase="publish-commit", post_action="succeeded",
+            )
         _finalize_staged(spec_dir, args, active, recover=True)
     else:
         raise ValueError(f"cannot resume during {phase}; use rollback-modify")
@@ -1299,6 +1305,7 @@ def _recover_modify(args, *, rollback=False):
             if rollback:
                 rollback_publication(
                     spec_dir, active,
+                    confirm_hook_no_effect=args.confirm_hook_no_effect,
                     restore_branch=lambda path, state: sync_staged_branch_description(
                         path, state, restore=True,
                     ),
@@ -1551,6 +1558,10 @@ def _build_parser():
     )
     rollback = subs.add_parser("rollback-modify", help="Restore an owned unpublished baseline")
     rollback.add_argument("name", type=nonempty_spec_name, metavar="<spec-name>")
+    rollback.add_argument(
+        "--confirm-hook-no-effect", action="store_true",
+        help="Cancel after verifying the interrupted hook had no external effect",
+    )
 
     return parser
 

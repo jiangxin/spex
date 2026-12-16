@@ -3,6 +3,7 @@
 import json
 import subprocess
 from dataclasses import asdict
+from pathlib import Path
 from types import SimpleNamespace
 
 import modify_publish
@@ -11,6 +12,7 @@ import pytest
 import todo_helper
 from common import SpecMeta
 from config import ProjectContext
+from hooks import PostActionFailed
 from modify_publish import prepare_publication
 from modify_stage import begin_stage, bundle_files, fingerprint, materialize
 from spec_artifacts import DEFAULT_MAIN, DESIGN_FORMAT, ArtifactError
@@ -121,7 +123,7 @@ def test_publication_retains_progress_without_repeating_hook(owned_draft, monkey
         before_execute()
         hooks.append(True)
         if failure == "hook":
-            raise RuntimeError("post-action exited with status 8")
+            raise PostActionFailed("post-action exited with status 8")
         if failure == "unknown-hook":
             raise KeyboardInterrupt
 
@@ -154,10 +156,17 @@ def test_publication_retains_progress_without_repeating_hook(owned_draft, monkey
     }[failure]
     assert (candidate / "todo.json.lock").exists()
     assert not (live / "versions/2").exists()
-    finalize()
+    if failure == "unknown-hook":
+        import create_helper
+
+        with pytest.raises(SystemExit, match="verify post-action"):
+            finalize()
+        create_helper.main(["resume-modify", live.name, "--confirm-hook-succeeded"])
+    else:
+        finalize()
     assert read_session(live) is None
     assert (live / "versions/2").is_dir()
-    assert hooks == ([] if failure == "install" else [True])
+    assert hooks == [True]
 
 
 def test_staged_finalize_without_numbered_snapshots(owned_draft, monkeypatch):
@@ -188,7 +197,6 @@ def test_recover_around_publication_marker(owned_draft, monkeypatch, phase, caps
     attempts = []
 
     def interrupt_post(*_args, before_execute, require_success):
-        before_execute()
         attempts.append(True)
         raise KeyboardInterrupt
 
@@ -237,7 +245,8 @@ def test_recover_around_publication_marker(owned_draft, monkeypatch, phase, caps
     assert json.loads(capsys.readouterr().out.splitlines()[-1]) == {"already_clean": True}
 
 
-def test_recover_interrupted_post_action_skips_the_hook(owned_draft, monkeypatch):
+@pytest.mark.parametrize("error", [KeyboardInterrupt, OSError])
+def test_recover_interrupted_post_action_requires_confirmation(owned_draft, monkeypatch, error):
     import create_helper
 
     live, candidate, finalize = owned_draft
@@ -247,12 +256,16 @@ def test_recover_interrupted_post_action_skips_the_hook(owned_draft, monkeypatch
     def interrupt(*_args, before_execute, require_success):
         before_execute()
         attempts.append(True)
-        raise KeyboardInterrupt
+        raise error
 
     monkeypatch.setattr("hooks.run_post_action", interrupt)
-    with pytest.raises(KeyboardInterrupt):
+    with pytest.raises(KeyboardInterrupt if error is KeyboardInterrupt else SystemExit):
         finalize()
-    create_helper.main(["resume-modify", live.name])
+    assert modify_stage.read_stage(live)["post_action"] == "started"
+    for command in ("resume-modify", "rollback-modify"):
+        with pytest.raises(SystemExit, match="verify"):
+            create_helper.main([command, live.name])
+    create_helper.main(["resume-modify", live.name, "--confirm-hook-succeeded"])
     assert attempts == [True]
     assert read_session(live) is None
     assert not candidate.exists()
@@ -285,6 +298,168 @@ def test_recover_after_publication_boundary(owned_draft, monkeypatch, save_versi
     create_helper.main(["resume-modify", live.name])
     assert target.exists() is save_versions
     assert read_session(live) is None
+
+
+@pytest.mark.parametrize("rollback", [True, False])
+def test_partial_install_rechecks_every_live_file(owned_draft, monkeypatch, rollback):
+    import create_helper
+
+    live, candidate, finalize = owned_draft
+    original = fingerprint(live, bundle_files(live))
+    document = live / "spec.md"
+    (candidate / "spec.md").write_text("# Changed")
+    replace = modify_publish.os.replace
+
+    def interrupt(source, target):
+        replace(source, target)
+        if target == document:
+            raise KeyboardInterrupt
+
+    with monkeypatch.context() as patch:
+        patch.setattr(modify_publish.os, "replace", interrupt)
+        with pytest.raises(KeyboardInterrupt):
+            finalize()
+    record = modify_stage.read_stage(live)
+    assert record["phase"] == "publishing"
+    assert document.read_text() == "# Changed"
+    assert fingerprint(live, ["meta.json"])["meta.json"] == original["meta.json"]
+    command = ["rollback-modify" if rollback else "resume-modify", live.name]
+    todo = live / "todo.json"
+    saved = todo.read_bytes()
+    todo.write_text("external")
+    with pytest.raises(SystemExit, match="changed unexpectedly"):
+        create_helper.main(command)
+    assert todo.read_text() == "external" and document.read_text() == "# Changed"
+    todo.write_bytes(saved)
+    if rollback:
+        with monkeypatch.context() as patch:
+            patch.setattr(modify_publish.os, "replace", interrupt)
+            with pytest.raises(KeyboardInterrupt):
+                create_helper.main(command)
+        assert modify_stage.read_stage(live)["phase"] == "rolling-back"
+    inode = document.stat().st_ino
+    create_helper.main(command)
+    assert document.stat().st_ino == inode
+    assert fingerprint(live, bundle_files(live)) == (
+        original if rollback else record["publish_files"]
+    )
+    assert modify_stage.read_stage(live) is None
+
+
+@pytest.mark.parametrize("save_versions", [True, False])
+def test_terminal_cleanup_verifies_live_or_snapshot(owned_draft, monkeypatch, save_versions):
+    live, candidate, finalize = owned_draft
+    settings = {"save_spec_versions": save_versions}
+    monkeypatch.setattr(modify_publish, "load_config", lambda: settings)
+    remove = modify_publish.shutil.rmtree
+    calls = []
+
+    def notify(*args, before_execute, **kwargs):
+        before_execute()
+        calls.append(True)
+
+    def interrupt(path):
+        remove(path)
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr("hooks.run_post_action", notify)
+    with monkeypatch.context() as patch:
+        patch.setattr(modify_publish.shutil, "rmtree", interrupt)
+        with pytest.raises(KeyboardInterrupt):
+            finalize()
+    record = modify_stage.read_stage(live)
+    assert record["phase"] == "published" and record["post_action"] == "succeeded"
+    path = (live / "versions/2" if save_versions else live) / "spec.md"
+    saved = path.read_bytes()
+    path.write_text("external")
+    with pytest.raises(SystemExit, match="cannot verify published"):
+        finalize()
+    assert path.read_text() == "external"
+    path.write_bytes(saved)
+    finalize()
+    assert not candidate.parent.exists() and calls == [True]
+
+
+@pytest.mark.parametrize("boundary", ["unlink", "rmdir"])
+@pytest.mark.parametrize("rollback", [True, False])
+def test_retired_stage_blocks_new_candidate(owned_draft, monkeypatch, boundary, rollback):
+    import create_helper
+
+    live, candidate, finalize = owned_draft
+    monkeypatch.setattr(modify_publish, "load_config", lambda: {"save_spec_versions": False})
+    original = fingerprint(live, bundle_files(live))
+    calls = []
+
+    def notify(*args, before_execute, **kwargs):
+        before_execute()
+        calls.append(True)
+        if rollback:
+            raise KeyboardInterrupt
+
+    monkeypatch.setattr("hooks.run_post_action", notify)
+    command = ["rollback-modify" if rollback else "resume-modify", live.name]
+    if rollback:
+        with pytest.raises(KeyboardInterrupt):
+            finalize()
+        with pytest.raises(SystemExit, match="verify"):
+            create_helper.main(command)
+    operation = getattr(Path, boundary)
+    retired = candidate.parent.with_name(candidate.parent.name + "-retired")
+
+    def interrupt(path, *args, **kwargs):
+        if path in (retired, retired / modify_stage.STAGE_RECORD):
+            raise KeyboardInterrupt
+        return operation(path, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, boundary, interrupt)
+        with pytest.raises(KeyboardInterrupt):
+            if rollback:
+                create_helper.main([*command, "--confirm-hook-no-effect"])
+            else:
+                finalize()
+    terminal = "rolled-back" if rollback else "published"
+    expected = terminal if boundary == "unlink" else "retired"
+    assert modify_stage.read_stage(live)["phase"] == expected
+    with pytest.raises(ValueError, match="another pending"):
+        begin_stage(live)
+    create_helper.main(command)
+    assert not retired.exists() and modify_stage.read_stage(live) is None
+    assert calls == [True]
+    if rollback:
+        assert fingerprint(live, bundle_files(live)) == original
+
+
+def test_rollback_rechecks_branch_description(owned_draft, monkeypatch):
+    import create_helper
+
+    live, _, finalize = owned_draft
+    state = {"worktree": str(live), "branch": "topic", "before": "old", "after": "new"}
+    values = ["old"]
+    monkeypatch.setattr(create_helper, "capture_branch_description", lambda plan: state)
+    meta = SimpleNamespace(spex_branch="topic")
+    monkeypatch.setattr(create_helper, "load_meta", lambda path: meta)
+    monkeypatch.setattr(create_helper, "_description_worktree", lambda meta, env: live)
+    monkeypatch.setattr("branch.has_local_branch", lambda *args, **kwargs: True)
+    monkeypatch.setattr("branch.get_branch_description", lambda *args, **kwargs: values[-1])
+    monkeypatch.setattr("branch.set_branch_description",
+                        lambda branch, value, *args, **kwargs: values.append(value))
+
+    def interrupt(*args):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(modify_publish, "_run_publication_hook", interrupt)
+    with pytest.raises(KeyboardInterrupt):
+        finalize()
+    assert values == ["old", "new"]
+    assert modify_stage.read_stage(live)["branch_description"] == state
+    values.append("external")
+    with pytest.raises(SystemExit, match="branch description changed"):
+        create_helper.main(["rollback-modify", live.name])
+    assert values[-1] == "external"
+    values.pop()
+    create_helper.main(["rollback-modify", live.name])
+    assert values == ["old", "new", "old"]
 
 
 @pytest.mark.parametrize("failure", ["omitted", "corrupted"])

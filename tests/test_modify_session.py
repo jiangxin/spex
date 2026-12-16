@@ -611,6 +611,28 @@ def test_stage_request_write_failure_preserves_hook_outcome(
     assert len(calls) == int(hook_exists)
 
 
+def test_cancel_failed_pre_action_requires_verified_no_effect(spec_dir, owned_modify, monkeypatch):
+    monkeypatch.setenv(SESSION_ENV, owned_modify)
+    attempts = []
+    original = fingerprint(spec_dir)
+
+    def veto(*args, before_execute, **kwargs):
+        before_execute()
+        attempts.append(True)
+        raise SystemExit("veto")
+
+    monkeypatch.setattr(hooks, "run_pre_action", veto)
+    monkeypatch.setattr("sys.stdin", StringIO("Original request"))
+    with pytest.raises(SystemExit):
+        _command("begin-modify", "--staged", "--stdin")
+    assert modify_stage.read_stage(spec_dir)["pre_action"] == "failed"
+    with pytest.raises(SystemExit, match="verify"):
+        _command("rollback-modify")
+    _command("rollback-modify", "--confirm-hook-no-effect")
+    assert fingerprint(spec_dir) == original and attempts == [True]
+    assert modify_stage.read_stage(spec_dir) is None
+
+
 def test_resume_interrupted_pre_action_verifies_outcome_and_request(
     spec_dir, owned_modify, monkeypatch,
 ):

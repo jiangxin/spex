@@ -26,7 +26,7 @@ from spec_artifacts import (
 from spec_session import SessionError
 
 STAGE_RECORD = "transaction.json"
-STAGE_NAME = re.compile(rf"{re.escape(MODIFY_STAGE_PREFIX)}([0-9a-f]{{32}})(-copy)?")
+STAGE_NAME = re.compile(rf"{re.escape(MODIFY_STAGE_PREFIX)}([0-9a-f]{{32}})(-copy|-retired)?")
 
 
 def _unique_stage_id(spec_dir):
@@ -48,7 +48,9 @@ def stage_root(spec_dir: Path, active: dict) -> Path:
         raise ValueError("invalid modification stage identifier")
     if _unique_stage_id(spec_dir) not in (None, stage_id):
         raise ValueError(f"{spec_dir}: another pending modify candidate")
-    return spec_dir / f"{MODIFY_STAGE_PREFIX}{stage_id}"
+    root = spec_dir / f"{MODIFY_STAGE_PREFIX}{stage_id}"
+    retired = root.with_name(root.name + "-retired")
+    return retired if retired.exists() else root
 
 
 def _check_pending(directory, *names):
@@ -68,10 +70,15 @@ def read_stage(spec_dir):
     root = stage_root(spec_dir, active)
     if not root.exists():
         return {**active, "phase": "stage-copy"}
+    retired = root.name.endswith("-retired")
+    if retired and not any(root.iterdir()):
+        # The final unlink succeeded. Only an empty directory may be removed.
+        return {**active, "phase": "retired"}
     path, _ = locate_bundle_file(root, PurePosixPath(STAGE_RECORD))
     record = json.loads(path.read_text(encoding="utf-8"))
     if (not isinstance(record, dict) or not isinstance(record.get("phase"), str)
-            or "owner" in record):
+            or "owner" in record
+            or retired and record["phase"] not in ("published", "rolled-back")):
         raise ValueError(f"invalid modify transaction at {path}")
     return {**record, **active}
 
@@ -79,8 +86,11 @@ def read_stage(spec_dir):
 def update_stage(spec_dir, active, **changes):
     """Persist only modification evidence, independent of the current lock."""
     root = stage_root(spec_dir, active)
-    record = {key: value for key, value in active.items()
-              if key in ("phase", "baseline_files", "request_digest", "pre_action")}
+    record = {key: value for key, value in active.items() if key in (
+        "phase", "baseline_files", "request_digest", "pre_action", "post_action",
+        "baseline_version", "publish_files", "branch_description", "repository_worktree",
+        "repository_oid", "save_spec_versions", "created_directories", "created_versions",
+    )}
     record.update(changes)
     atomic_write_json(root / STAGE_RECORD, record)
     if "owner" in active:
