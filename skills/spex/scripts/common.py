@@ -15,6 +15,7 @@ from dataclasses import dataclass, field, fields
 from datetime import datetime
 from pathlib import Path
 
+import step_timing
 from config import (
     clear_config_cache,
     generate_default_toml,
@@ -1130,23 +1131,37 @@ STEP_STATUS_LABELS = {
 }
 
 
-def format_step_status(step: dict) -> str:
-    """Render one step summary as a short bracketed status line.
-
-    The completion timestamp is shortened to its date part so a per-step
-    line stays near the 80-column target; ``Spec.step_summary()`` keeps the
-    full ISO timestamp for machine-readable output.
-    """
-    completed_at = step["completed_at"]
-    completed_date = completed_at.split("T", 1)[0] if completed_at else None
-    return " | ".join(
-        value for value in (
-            STEP_STATUS_LABELS[step["status"]], step["commit_title"], completed_date,
-        ) if value
-    )
+def format_duration(seconds):
+    hours, remainder = divmod(seconds, 3600)
+    minutes, seconds = divmod(remainder, 60)
+    parts = []
+    if hours:
+        parts.append(f"{hours}h")
+    if minutes or (hours and seconds):
+        parts.append(f"{minutes:02d}m" if hours else f"{minutes}m")
+    if seconds or not parts:
+        parts.append(f"{seconds:02d}s" if parts else f"{seconds}s")
+    return " ".join(parts)
 
 
-def format_spec_metadata(summary: dict, *, full: bool = False, worktree: bool = False) -> list:
+def format_step_status(step: dict, *, task=None, now=None) -> str:
+    """Render a human-readable phase and time without changing the JSON summary."""
+    phase = step["status"]
+    label = STEP_STATUS_LABELS[phase]
+    data = step_timing.timing_of(task or {})
+    duration = None
+    if data and not (phase == "completed" and data["running_since"]):
+        running = bool(data["running_since"])
+        if phase == "pending":
+            label = "In progress" if running else "Paused"
+        elif phase != "completed" and not running:
+            label += " | Paused"
+        seconds = step_timing.elapsed_seconds(data, now or local_iso_timestamp())
+        duration = ("~" if data["estimated"] else "") + format_duration(seconds)
+    return " | ".join(filter(None, (label, step.get("commit_title"), duration)))
+
+
+def format_spec_metadata(summary: dict, *, full=False, worktree=False, todo=None, now=None) -> list:
     """Render a ``Spec.summary()`` payload as unindented metadata lines.
 
     Args:
@@ -1175,7 +1190,9 @@ def format_spec_metadata(summary: dict, *, full: bool = False, worktree: bool = 
     step = summary["next_step"]
     if step:
         label = todo_step_label(step["id"], summary["total_steps"])
-        next_text = f'{label}: {step["name"]} [{STEP_STATUS_LABELS[step["status"]]}]'
+        task = todo[step["id"] - 1] if todo else None
+        status = format_step_status(step, task=task, now=now)
+        next_text = f'{label}: {step["name"]} [{status}]'
     else:
         next_text = "Completed" if summary["total_steps"] else "No tasks"
     lines.append(f"Next: {next_text}")
@@ -1183,7 +1200,7 @@ def format_spec_metadata(summary: dict, *, full: bool = False, worktree: bool = 
 
 
 def format_spec(
-    spec, verbose: int = 0, show_repo: bool = False, *, metadata: bool = False,
+    spec, verbose: int = 0, show_repo: bool = False, *, metadata: bool = False, now=None,
 ) -> str:
     """Format a single spec with progress, description, and optional todo steps.
 
@@ -1191,6 +1208,7 @@ def format_spec(
         spec: A Spec instance or a Path to a spec directory.
         verbose: 0 = icon+progress+name, 1 = +description, 2 = +todo steps.
         show_repo: If True, prepend a ``[repo]`` label from the spec's workdir.
+        now: Shared ISO timestamp for all steps in one refresh.
         metadata: If True, append the ``[task_mode]`` suffix to the header at
             every verbosity, add the metadata block (including ``Next:``) only
             at ``verbose >= 1``, and render per-step status only at
@@ -1230,7 +1248,9 @@ def format_spec(
             lines.append(f"    {display_text}")
 
     if summary is not None:
-        lines.extend(f"    {line}" for line in format_spec_metadata(summary, worktree=verbose >= 2))
+        now = now or local_iso_timestamp()
+        fields = format_spec_metadata(summary, worktree=verbose >= 2, todo=todo, now=now)
+        lines.extend(f"    {line}" for line in fields)
 
     if verbose >= 2 and todo:
         lines.append("")
@@ -1239,7 +1259,10 @@ def format_spec(
                 continue
             step_label = todo_step_label(item["id"], len(todo))
             step_name = item.get("name", "")
-            suffix = f" [{format_step_status(t.step_summary(item))}]" if metadata else ""
+            suffix = ""
+            if metadata:
+                status = format_step_status(t.step_summary(item), task=item, now=now)
+                suffix = f" [{status}]"
             lines.append(f"    {step_label}: {step_name}{suffix}")
 
     return "\n".join(lines)

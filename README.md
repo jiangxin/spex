@@ -233,7 +233,11 @@ spex show [spec-name] --list  # Brief list view (the -vv layout without the spec
 spex show [spec-name] --json  # Machine-readable summary and steps on stdout
 ```
 
-The detailed view starts with a metadata block: task mode, description, spec path, creation time, project workdir, base branch, spex branch, lifecycle (active or archived), whether a linked worktree is enabled, and the worktree path. Each TODO step ends with its status: `Pending`, `Review pending` (implementation committed but not yet marked complete), or `Completed` together with the commit title and completion date. The `Next:` line names the first unfinished step as `step-N/total`, or reports `Completed` / `No tasks`.
+The detailed view starts with a metadata block: task mode, description, spec path, creation time, project workdir, base branch, spex branch, lifecycle (active or archived), whether a linked worktree is enabled, and the worktree path. The `Next:` line names the first unfinished step as `step-N/total`, or reports `Completed` / `No tasks`.
+
+`spex list -vv` and `spex show` display the step status, any commit title and elapsed time, for example `[In progress | 3m 05s]`. Steps without timing records omit both the duration and completion date. Timing starts when an apply session renders the task. Waiting while holding the lock counts. Releasing the lock pauses unfinished work until execution resumes. A paused step keeps its `Commit pending` or `Review pending` label when applicable.
+
+After an interruption, the timer can keep advancing until recovery. Spex uses the last recorded activity to estimate when execution stopped. A leading `~` marks this estimate, which can miss work after that activity. Refreshing the display does not update the timer record. JSON output retains the original statuses and timestamps.
 
 `--json` prints the metadata summary (including `next_step`) plus a `steps` array with `id`, `name`, `status`, `commit_title`, and `completed_at` for every step. `--json` and `--list` are mutually exclusive. Neither `--json` nor `--list` output is paged.
 

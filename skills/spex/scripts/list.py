@@ -17,6 +17,7 @@ from common import (
     display_width,
     format_spec,
     gather_specs,
+    local_iso_timestamp,
     repo_label,
 )
 
@@ -152,8 +153,9 @@ def format_verbose_output(
 
     specs.sort(key=lambda t: t.created_at, reverse=True)
 
+    now = local_iso_timestamp()
     blocks = [
-        format_spec(spec, verbose=verbosity, show_repo=show_repo, metadata=metadata)
+        format_spec(spec, verbose=verbosity, show_repo=show_repo, metadata=metadata, now=now)
         for spec in specs
     ]
 

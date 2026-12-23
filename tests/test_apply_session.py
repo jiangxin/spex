@@ -337,7 +337,15 @@ def test_apply_review_rejects_unrelated_head_and_accepts_verified_amend(
 @pytest.mark.parametrize("owned_checkout", ["linked", "in-place"], indirect=True)
 def test_hold_across_steps_and_resume_tail(bundle, capsys, monkeypatch, owned_checkout):
     repo = owned_checkout
+    with apply_helper.guard_apply(bundle, write=True, required=True) as active:
+        monkeypatch.setattr(todo_helper, "local_iso_timestamp", lambda: "2026-12-23T10:00:00+08:00")
+        todo_helper.start_step(bundle, active, 1)
+    monkeypatch.setattr(common, "local_iso_timestamp", lambda: "2026-12-23T10:05:00+08:00")
     result = commit_first(repo, capsys, monkeypatch)
+    timing = common.load_todo(bundle)[0]["timing"]
+    assert timing["last_active_at"] == "2026-12-23T10:05:00+08:00"
+    assert timing["estimated"] is False
+    monkeypatch.setattr(todo_helper, "local_iso_timestamp", lambda: "2026-12-23T10:08:00+08:00")
     head = result["commit_oid"]
     args = ["--name", "example", "--head", head]
     lock = spec_lock.status(bundle)
@@ -346,6 +354,9 @@ def test_hold_across_steps_and_resume_tail(bundle, capsys, monkeypatch, owned_ch
     apply_helper.main(["complete-step", *args, "--id", "1"])
     assert json.loads(capsys.readouterr().out)["remaining"] == 1
     assert spec_lock.status(bundle) == lock
+    timing = common.load_todo(bundle)[0]["timing"]
+    assert timing["elapsed_seconds"] == 480
+    assert timing["running_since"] is None
     assert prompt._build_metadata("apply-one-task", "example")["current_task_id"] == 2
     spec_lock.release(bundle, os.environ[SESSION_ENV])
     owner = spec_lock.acquire(bundle, "apply-one-step")["owner"]

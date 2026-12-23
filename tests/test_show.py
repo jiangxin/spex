@@ -50,6 +50,50 @@ def _make_ctx(top_workdir):
     )
 
 
+def test_timed_views_are_read_only_and_preserve_json(tmp_path, monkeypatch, capsys):
+    import step_timing
+
+    tasks = [
+        {"name": "Legacy", "completed_at": "2026-01-01", "commit_title": "abc: old"},
+        {"name": "Done", "completed_at": "2026-01-02", "commit_title": "def: new"},
+        {"name": "Run"},
+        {"name": "Hold", "implemented_at": "2026-01-02T08:00:00+00:00"},
+        {"name": "Review", "commit_title": "123: work"},
+        {"name": "Later"},
+    ]
+    spec = _make_topic(tmp_path, todo=tasks)
+    monkeypatch.setattr(spex_show, "resolve_spec", lambda *a, **kw: spec)
+
+    def machine_views():
+        t = spex_common.Spec.from_dir(spec)
+        spex_show.main(["my-topic", "--json"])
+        return (capsys.readouterr().out, format_json_output([t]),
+                format_json_output([t], details=True))
+
+    original = machine_views()
+    tasks[1]["timing"] = {"elapsed_seconds": 480, "estimated": True, "running_since": None}
+    step_timing.start(tasks[2], "2026-12-23T10:00:00+08:00", "session")
+    tasks[3]["timing"] = {"elapsed_seconds": 185, "estimated": False, "running_since": None}
+    tasks[4]["timing"] = tasks[3]["timing"]
+    path = spec / "todo.json"
+    path.write_text(json.dumps(tasks))
+    before = path.read_bytes()
+    assert machine_views() == original
+    for minute in (3, 4):
+        for module in ("common", "show", "list"):
+            monkeypatch.setattr(f"{module}.local_iso_timestamp",
+                                lambda: f"2026-12-23T10:0{minute}:05+08:00")
+        for output in (spex_show._format_default(spec), spex_show._format_verbose(spec),
+                       format_verbose_output([spex_common.Spec.from_dir(spec)], 2, metadata=True)):
+            assert "[Completed | abc: old]" in output
+            assert "[Completed | def: new | ~8m]" in output
+            assert output.count(f"[In progress | {minute}m 05s]") == 2
+            assert "[Commit pending | Paused | 3m 05s]" in output
+            assert "[Review pending | Paused | 123: work | 3m 05s]" in output
+            assert "[Pending]" in output
+    assert path.read_bytes() == before
+
+
 class TestFormatDefault:
     def test_shows_icon_progress_name(self, tmp_path):
         spec_dir = _make_topic(

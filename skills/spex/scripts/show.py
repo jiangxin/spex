@@ -15,6 +15,7 @@ from common import (
     format_spec_metadata,
     format_step_status,
     get_archives_dir,
+    local_iso_timestamp,
     resolve_spec,
     same_path,
     select_spec_interactive,
@@ -54,7 +55,8 @@ def _format_verbose(spec_dir, *, archived=False):
     todo = t.todo_data or []
     parts.append(f"{t.icon} ({t.done}/{t.total}) {t.name} [{t.meta.task_mode}]")
     parts.append("")
-    parts.extend(format_spec_metadata(t.summary(todo), full=True))
+    now = local_iso_timestamp()
+    parts.extend(format_spec_metadata(t.summary(todo), full=True, todo=todo, now=now))
     parts.append("")
     parts.append("# **Specification**")
     parts.append("")
@@ -77,7 +79,7 @@ def _format_verbose(spec_dir, *, archived=False):
             step_label = todo_step_label(item["id"], total_steps)
             step_name = item.get("name", "")
             details = item.get("details", "")
-            status = format_step_status(t.step_summary(item))
+            status = format_step_status(t.step_summary(item), task=item, now=now)
             parts.append(f"- **{step_label}: {step_name}** [{status}]")
             parts.append("")
             if details:

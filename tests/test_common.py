@@ -1721,7 +1721,7 @@ class TestStepSummary:
 
     def test_format_step_status(self):
         completed = Spec.step_summary(DEMO_TODO[0])
-        assert format_step_status(completed) == "Completed | 2026-01-01"
+        assert format_step_status(completed) == "Completed"
         review = Spec.step_summary(DEMO_TODO[1])
         assert format_step_status(review) == "Review pending | abc1234: add code"
         pending = Spec.step_summary(DEMO_TODO[2])
@@ -1933,7 +1933,7 @@ class TestFormatSpecWithMetadata:
     def test_verbose_2_step_status_suffixes(self, tmp_path):
         spec = Spec.from_dir(self._make_spec_dir(tmp_path))
         out = format_spec(spec, verbose=2, metadata=True)
-        assert "step-1/3: Design [Completed | 2026-01-01]" in out
+        assert "step-1/3: Design [Completed]" in out
         assert "step-2/3: Code [Review pending | abc1234: add code]" in out
         assert "step-3/3: Test [Pending]" in out
 

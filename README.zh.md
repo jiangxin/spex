@@ -229,7 +229,11 @@ spex show [spec-name] --list  # 简洁列表视图（与 -vv 布局一致，但�
 spex show [spec-name] --json  # stdout 输出机器可读的 summary 与 steps
 ```
 
-详细视图开头是元信息块：任务模式、描述、spec 路径、创建时间、项目 workdir、基线分支、spex 分支、生命周期（active 或 archived）、是否启用 linked worktree 以及 worktree 路径。每个 TODO 步骤末尾显示其状态：`Pending`、`Review pending`（已提交实现但尚未标记完成）或 `Completed` 连同提交标题与完成日期。`Next:` 行以 `step-N/total` 指出第一个未完成的步骤，否则显示 `Completed` / `No tasks`。
+详细视图开头是元信息块：任务模式、描述、spec 路径、创建时间、项目 workdir、基线分支、spex 分支、生命周期（active 或 archived）、是否启用 linked worktree 以及 worktree 路径。`Next:` 行以 `step-N/total` 指出第一个未完成的步骤，否则显示 `Completed` 或 `No tasks`。
+
+`spex list -vv` 和 `spex show` 显示步骤状态、已有的提交标题和累计执行时长，例如 `[In progress | 3m 05s]`。没有计时记录的步骤省略时长和完成日期。执行会话渲染任务提示词时开始计时，持锁等待也计入时长。释放执行锁时，未完成的步骤暂停计时，再次执行时继续累计。暂停时会保留已有的 `Commit pending` 或 `Review pending` 阶段。
+
+意外中断后，显示的时长可能持续增长到恢复时。Spex 根据最后一次活动记录估算停止时间，用 `~` 标记估算值，可能少计该次活动之后的工作。刷新显示不会更新计时记录。JSON 输出保留原有的状态和时间戳。
 
 `--json` 输出元信息 summary（含 `next_step`），并附带 `steps` 数组，逐项给出 `id`、`name`、`status`、`commit_title` 与 `completed_at`。`--json` 与 `--list` 互斥；`--json` 与 `--list` 的输出都不会分页。
 
