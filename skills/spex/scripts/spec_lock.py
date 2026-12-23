@@ -140,6 +140,10 @@ def release(spec_dir: Path, owner: str):
         record = read_lock(spec_dir)
         if not record or not owner or not secrets.compare_digest(record["owner"], _digest(owner)):
             raise SessionError(f"{spec_dir}: no matching lock owner")
+        if record["command"] in ("apply", "apply-one-step"):
+            from todo_helper import settle_session
+
+            settle_session(spec_dir, record, releasing=True)
         (spec_dir / LOCK_FILE).unlink()
         return {"released": True}
 

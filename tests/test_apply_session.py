@@ -51,6 +51,47 @@ def test_activity_and_completion_share_task_writes(bundle, monkeypatch):
     assert not todo_helper.record_activity(task, lock, task["completed_at"])
 
 
+@pytest.mark.parametrize("interrupt", [True, False])
+def test_prompt_timing_across_sessions(bundle, monkeypatch, capsys, interrupt):
+    import apply_recovery
+
+    monkeypatch.setattr(prompt, "bind_task", lambda *_: {"base_head": "1" * 40})
+    monkeypatch.setattr(apply_commit, "task_source_checkout", lambda *_: {})
+    monkeypatch.setattr(apply_recovery, "recover", lambda *_a, **_kw: {"resume_phase": "implement"})
+    clock = ["2026-12-23T10:00:00+08:00"]
+    monkeypatch.setattr(todo_helper, "local_iso_timestamp", lambda: clock[0])
+    args = ["apply-one-task", "example", "--json"]
+    prompt.main(args)
+    assert "timing" not in common.load_todo(bundle)[0]
+    first = spec_lock.acquire(bundle, "apply")
+    monkeypatch.setenv(SESSION_ENV, first["owner"])
+    prompt.main(args)
+    clock[0] = "2026-12-23T10:05:00+08:00"
+    prompt.main(args)
+    tasks = common.load_todo(bundle)
+    assert tasks[0]["timing"]["session_id"] == first["id"]
+    assert tasks[0]["timing"]["running_since"].startswith("2026-12-23T10:00")
+    todo_helper.record_activity(tasks[0], spec_lock.read_lock(bundle), clock[0])
+    common.atomic_write_json(bundle / "todo.json", tasks)
+    if interrupt:
+        second = spec_lock.takeover(bundle, first["id"], confirm_stopped=True)
+    else:
+        spec_lock.release(bundle, first["owner"])
+        second = spec_lock.acquire(bundle, "apply-one-step")
+    clock[0] = "2026-12-23T10:35:00+08:00"
+    monkeypatch.setenv(SESSION_ENV, second["owner"])
+    apply_helper.main(["resume", "example"])
+    apply_helper.main(["resume", "example"])
+    assert common.load_todo(bundle)[0]["timing"]["elapsed_seconds"] == 300
+    prompt.main(args)
+    clock[0] = "2026-12-23T10:38:00+08:00"
+    spec_lock.release(bundle, second["owner"])
+    tasks = common.load_todo(bundle)
+    assert tasks[0]["timing"]["elapsed_seconds"] == 480
+    assert tasks[0]["timing"]["estimated"] is interrupt
+    assert "timing" not in tasks[1]
+
+
 def _git(repo, *args):
     return subprocess.check_output(["git", "-C", str(repo), *args], text=True).strip()
 

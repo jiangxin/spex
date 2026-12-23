@@ -41,7 +41,7 @@ from config import get_project_context
 from plan_review import build_plan_review_context
 from repo_artifacts import bound_repository_worktree
 from spec_artifacts import DEFAULT_MAIN, ArtifactError, manifest_entries, read_main_artifact
-from spec_session import guard_spec_command
+from spec_session import SESSION_ENV, guard_spec_command
 from task_mode import GENERAL, SOFTWARE, template_filename
 from template import TemplateError
 from template import render as render_template
@@ -1365,7 +1365,20 @@ def _do_review_plan(args):
 
 
 def _do_apply_one_task(args):
-    """Handle apply-one-task subcommand."""
+    """Keep owned selection, rendering and timing under the same write guard."""
+    if args.name and os.environ.get(SESSION_ENV):
+        from todo_helper import start_step
+
+        directory = resolve_spec_dir(args.name)
+        with guard_apply(directory, write=True, required=True) as lock:
+            task_id = _render_one_task(args)
+            if task_id:
+                start_step(directory, lock, task_id)
+    else:
+        _render_one_task(args)
+
+
+def _render_one_task(args):
     import json
 
 
@@ -1424,6 +1437,7 @@ def _do_apply_one_task(args):
         }), args.output)
     else:
         _output_rendered(rendered, args.output)
+    return task_id
 
 
 def cli_apply_one_task(argv=None):

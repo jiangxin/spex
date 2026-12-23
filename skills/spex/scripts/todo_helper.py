@@ -364,6 +364,46 @@ def cmd_edit(todo_path, args):
     _emit_todo_edit_apply_anchor(todo_path, args, item)
 
 
+def start_step(spec_dir, lock, task_id):
+    """Start only the selected step under the prompt's apply write guard."""
+    from apply_recovery import apply_tasks
+    from common import first_unfinished
+    from spec_lock import lock_id
+
+    tasks = apply_tasks(spec_dir)
+    task = first_unfinished(tasks)
+    if not task or task["id"] != task_id:
+        raise ValueError("expected the first unfinished step")
+    if step_timing.start(task, local_iso_timestamp(), lock_id(lock)):
+        atomic_write_json(spec_dir / "todo.json", tasks)
+
+
+def settle_session(spec_dir, lock, *, releasing=False):
+    """Close a previous owner's interval, or our own on verified release."""
+    from common import load_todo
+    from spec_lock import lock_id
+
+    path = spec_dir / "todo.json"
+    if path.is_symlink() or os.path.lexists(_backup_path(path)):
+        return
+    tasks = load_todo(spec_dir)
+    if not tasks:
+        return
+    current = lock_id(lock)
+    changed = False
+    now = local_iso_timestamp()
+    for task in tasks:
+        if not isinstance(task, dict) or task.get("completed_at"):
+            continue
+        data = step_timing.timing_of(task)
+        if data and data["running_since"]:
+            interrupted = data.get("session_id") != current
+            if releasing or interrupted:
+                changed |= step_timing.stop(task, now, interrupted=interrupted)
+    if changed:
+        atomic_write_json(path, tasks)
+
+
 def record_activity(task, lock, now):
     """Update timing alongside a verified implementation or commit write."""
     from spec_lock import lock_id

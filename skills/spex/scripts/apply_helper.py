@@ -1084,10 +1084,13 @@ def _do_commit_task(args):
 def _do_recover(args):
     from apply_recovery import recover
     from common import resolve_spec_dir
+    from todo_helper import settle_session
 
     spec_dir = resolve_spec_dir(args.name)
-    with guard_apply(spec_dir, write=True, required=True):
-        print(json.dumps(recover(spec_dir, abandon=args.subcmd == "abandon")))
+    with guard_apply(spec_dir, write=True, required=True) as lock:
+        result = recover(spec_dir, abandon=args.subcmd == "abandon")
+        settle_session(spec_dir, lock)
+        print(json.dumps(result))
 
 
 def _finalize_completed_spec(spec_dir, step_id, changed):
