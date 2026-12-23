@@ -841,13 +841,13 @@ def _do_record_implementation(args):
         if not lock:
             sys.exit(f"{spec_dir}: an apply lock is required")
         try:
-            result = _record_implementation(spec_dir, args)
+            result = _record_implementation(spec_dir, args, lock)
         except (OSError, ValueError, subprocess.CalledProcessError) as exc:
             sys.exit(f"{spec_dir}: cannot record implementation: {exc}")
     print(json.dumps(result))
 
 
-def _record_implementation(spec_dir, args):
+def _record_implementation(spec_dir, args, lock):
     """Recheck the commit decision under the owner's write lock before staging."""
     from branch import get_current_branch
     from common import (
@@ -858,7 +858,7 @@ def _record_implementation(spec_dir, args):
         task_phase,
     )
     from config import get_project_context
-    from todo_helper import normalize_skip_commit
+    from todo_helper import normalize_skip_commit, record_activity
 
     path = spec_dir / "todo.json"
     todo = apply_tasks(spec_dir)
@@ -885,8 +885,12 @@ def _record_implementation(spec_dir, args):
         raise ValueError("commit required but the working tree is clean")
     if dirty and skip == "true":
         raise ValueError("skip_commit=true requires a clean working tree")
+    now = local_iso_timestamp()
+    changed = record_activity(task, lock, now)
     if dirty and not task.get("implemented_at"):
-        task["implemented_at"] = local_iso_timestamp()
+        task["implemented_at"] = now
+        changed = True
+    if changed:
         atomic_write_json(path, todo)
     return {
         "task_id": args.id, "skip_commit": not dirty,

@@ -10,7 +10,7 @@ from common import load_meta, load_todo, sha_from_commit_title
 from config import get_project_context
 from repo_artifacts import bound_git_environment
 from spec_session import guard_spec
-from todo_helper import normalize_skip_commit
+from todo_helper import normalize_skip_commit, record_activity
 
 
 def _git(cwd, *args, message=None):
@@ -113,7 +113,7 @@ def _run_commit(spec_dir, cwd, message):
 def commit_step(spec_dir, task_id, message, *, base_head):
     """Commit staged work, or record an agent-verified HEAD when message is None."""
     from apply_recovery import apply_tasks
-    from common import atomic_write_json, first_unfinished, task_phase
+    from common import atomic_write_json, first_unfinished, local_iso_timestamp, task_phase
     from debug_log import emit_apply_task
 
     with guard_spec(spec_dir, write=True, commands=("apply", "apply-one-step")) as lock:
@@ -142,6 +142,7 @@ def commit_step(spec_dir, task_id, message, *, base_head):
         if git_checkout(spec_dir) != {**checkout, "base_head": head}:
             raise ValueError("checkout changed before recording commit")
         task["commit_title"] = title
+        record_activity(task, lock, local_iso_timestamp())
         atomic_write_json(spec_dir / "todo.json", tasks)
         sha = sha_from_commit_title(title)
         emit_apply_task(spec_dir, "committed", id=task_id, sha=sha)

@@ -14,6 +14,7 @@ from argparse import ArgumentTypeError
 from contextlib import nullcontext
 from pathlib import Path, PurePosixPath
 
+import step_timing
 from acceptance import validate_acceptance_evidence
 from cli import ArgumentParser
 from common import (
@@ -124,6 +125,9 @@ def _guard_implementation(before, after, *, completion_id=None):
         if (position == completion_id and old.get("commit_title")
                 and not old.get("completed_at") and new.get("completed_at")):
             old = old.copy()
+            if step_timing.timing_of(old):
+                old["timing"] = old["timing"].copy()
+                step_timing.stop(old, new["completed_at"])
             old["completed_at"] = new["completed_at"]
             if "acceptance_evidence" in new:
                 old["acceptance_evidence"] = new["acceptance_evidence"]
@@ -360,6 +364,18 @@ def cmd_edit(todo_path, args):
     _emit_todo_edit_apply_anchor(todo_path, args, item)
 
 
+def record_activity(task, lock, now):
+    """Update timing alongside a verified implementation or commit write."""
+    from spec_lock import lock_id
+
+    data = step_timing.timing_of(task)
+    if not data or not data["running_since"]:
+        return False
+    if data.get("session_id") != lock_id(lock):
+        return step_timing.stop(task, now, interrupted=True)
+    return step_timing.touch(task, now)
+
+
 def prepare_completion(todo_path, data, task, args, *, allow_implemented):
     """Validate and fill completion fields before publishing the task list."""
     if task.get("implemented_at") and (not allow_implemented or not task["commit_title"]):
@@ -374,6 +390,7 @@ def prepare_completion(todo_path, data, task, args, *, allow_implemented):
             raise ValueError("--acceptance-evidence-stdin is for general tasks")
         task["acceptance_evidence"] = validate_acceptance_evidence(json.load(sys.stdin))
     task["completed_at"] = local_iso_timestamp()
+    step_timing.stop(task, task["completed_at"])
     if args.commit_title is not None:
         task["commit_title"] = args.commit_title
 

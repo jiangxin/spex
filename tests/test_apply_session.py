@@ -34,6 +34,23 @@ def bundle(tmp_path, monkeypatch):
     return spec
 
 
+def test_activity_and_completion_share_task_writes(bundle, monkeypatch):
+    import step_timing
+
+    session = spec_lock.acquire(bundle, "apply")
+    task = common.load_todo(bundle)[0]
+    step_timing.start(task, "2026-12-23T10:00:00+08:00", session["id"])
+    lock = spec_lock.read_lock(bundle)
+    assert todo_helper.record_activity(task, lock, "2026-12-23T10:05:00+08:00")
+    assert task["timing"]["last_active_at"] == "2026-12-23T10:05:00+08:00"
+    monkeypatch.setattr(todo_helper, "local_iso_timestamp", lambda: "2026-12-23T10:08:00+08:00")
+    args = SimpleNamespace(acceptance_evidence_stdin=False, commit_title=None)
+    todo_helper.prepare_completion(bundle / "todo.json", [task], task, args, allow_implemented=True)
+    assert task["timing"]["elapsed_seconds"] == 480
+    assert task["timing"]["running_since"] is None
+    assert not todo_helper.record_activity(task, lock, task["completed_at"])
+
+
 def _git(repo, *args):
     return subprocess.check_output(["git", "-C", str(repo), *args], text=True).strip()
 

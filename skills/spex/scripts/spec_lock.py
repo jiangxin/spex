@@ -54,12 +54,18 @@ def read_lock(spec_dir: Path):
         os.close(fd)
 
 
+def lock_id(record):
+    """Return the public session identifier for a lock or enriched guard record."""
+    fields = {key: value for key, value in record.items() if key != "kind"}
+    return _digest(atomic_json_text(fields))
+
+
 def _status(record):
     if record is None:
         return {"locked": False}
     return {
         "locked": True, "command": record["command"], "created_at": record["created_at"],
-        "id": _digest(atomic_json_text(record)),
+        "id": lock_id(record),
     }
 
 
