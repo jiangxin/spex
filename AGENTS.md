@@ -65,6 +65,9 @@ Specification documented in `references/SKILLS-SPEC.md`.
 
 ## Python Environments
 
+- All skill scripts and tests MUST run on Python 3.9. Avoid syntax that
+  requires a newer interpreter. Provide a Python 3.9 fallback when using
+  newer standard library APIs or behavior.
 - Run repository skills, including `spex`, `git-commit`, and `spex-eval`,
   with the system `python3` (3.9+, with 3.11+ recommended for full TOML
   support) and the Python standard library. Do not

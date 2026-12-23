@@ -171,7 +171,14 @@ def test_archive_roundtrip(external, tmp_path, kind):
     else:
         with tarfile.open(target) as archive:
             names = archive.getnames()
-            archive.extractall(unpacked, filter="data")
+            if hasattr(tarfile, "data_filter"):
+                archive.extractall(unpacked, filter="data")
+            else:
+                # Validate this test's archive on Python 3.9 builds without filters.
+                for member in archive:
+                    assert member.isfile() or member.isdir()
+                    assert (unpacked / member.name).resolve().is_relative_to(unpacked.resolve())
+                archive.extractall(unpacked)
     assert {name.split("/")[0] for name in names} == {"portable"}
     assert not any(EXPORT_MARKER in name for name in names)
     expected = ["assets/image.bin", "design/plan.md", "meta.json", "spec.md", "todo.json"]

@@ -196,7 +196,8 @@ def _parse_json(text: str):
 def _check_collisions(mapping: dict[PurePosixPath, PurePosixPath]) -> None:
     entries = {}
     for source, path in sorted(mapping.items()):
-        for part in (path, *path.parents[:-1]):
+        # Python 3.9 does not support slicing path.parents directly.
+        for part in (path, *tuple(path.parents)[:-1]):
             key = unicodedata.normalize("NFC", part.as_posix()).casefold()
             previous = entries.get(key)
             if previous is None:
