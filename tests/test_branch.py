@@ -199,8 +199,9 @@ class TestMergeBranch:
             capture_output=True, text=True, check=True, cwd=None,
         )
         mock_run.assert_any_call(
-                ["git", "-c", "merge.branchdesc=true", "-c", "merge.log=true",
-                 "merge", "spex/feature", "--no-ff", "--no-edit"],
+            ["git", "-c", "merge.branchdesc=true", "-c", "merge.log=true",
+             "-c", "merge.suppressDest=**",
+             "merge", "spex/feature", "--no-ff", "--no-edit"],
             capture_output=True, text=True, check=True, cwd=None,
         )
 

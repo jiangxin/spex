@@ -163,10 +163,15 @@ class TestWorktreeGitOps:
         assert is_registered_worktree(wt_path, cwd=main)
         remove_worktree(wt_path, cwd=main)
 
+    @pytest.mark.parametrize(
+        "target", ["main", "master", "release/test", "release/v1/test"],
+    )
     def test_merge_without_switch_in_target_worktree(
-        self, tmp_path, monkeypatch,
+        self, tmp_path, monkeypatch, target,
     ):
-        """Merge into main while feature is locked in another worktree."""
+        """Omit the destination while the source is checked out elsewhere."""
+        monkeypatch.setenv("LC_ALL", "C")
+        monkeypatch.setenv("GIT_CONFIG_GLOBAL", "/dev/null")
         home = tmp_path / "home"
         home.mkdir()
         monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
@@ -174,6 +179,8 @@ class TestWorktreeGitOps:
         main = tmp_path / "repo"
         _git_init_with_commit(main)
 
+        if target != "main":
+            subprocess.run(["git", "branch", "-m", target], cwd=main, check=True)
         wt_path = resolve_spex_worktree_path(main, "feat-spec")
         add_worktree(wt_path, "spex/feat", cwd=main)
         (wt_path / "feature.txt").write_text("feat\n", encoding="utf-8")
@@ -186,9 +193,18 @@ class TestWorktreeGitOps:
             cwd=wt_path, check=True, capture_output=True,
         )
 
-        # Must succeed without switching main away (feature holds spex/feat)
-        merge_branch("main", "spex/feat", cwd=main)
-        assert get_current_branch(main) == "main"
+        subprocess.run(
+            ["git", "config", "branch.spex/feat.description", "Feature description"],
+            cwd=main, check=True,
+        )
+        merge_branch(target, "spex/feat", cwd=main)
+        assert get_current_branch(main) == target
         assert (main / "feature.txt").is_file()
+        message = subprocess.check_output(
+            ["git", "log", "-1", "--format=%B"], cwd=main, text=True,
+        ).splitlines()
+        assert message[0] == "Merge branch 'spex/feat'"
+        assert "  : Feature description" in message
+        assert "  feature" in message
 
         remove_worktree(wt_path, force=True, cwd=main)

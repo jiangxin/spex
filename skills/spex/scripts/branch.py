@@ -233,6 +233,7 @@ def merge_branch(
         ["git",
          "-c", "merge.branchdesc=true",
          "-c", "merge.log=true",
+         "-c", "merge.suppressDest=**",
          "merge", source,
          "--no-ff",
          "--no-edit"],
